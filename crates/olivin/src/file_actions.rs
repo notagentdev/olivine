@@ -254,7 +254,9 @@ impl Workspace {
         self.close_path_tabs(path, window, cx);
         self.closed.forget(path);
         let name = path.file_name().to_string();
-        let change = self.session.delete_as(path, trash).map_err(|error| format!("cannot delete {path}: {error}"))?;
+        let mut change =
+            self.session.delete_as(path, trash).map_err(|error| format!("cannot delete {path}: {error}"))?;
+        self.delete_widget_state(path, trash, &mut change, cx);
         let deleted = change.paths.clone();
         self.bookmarks_forget(path, cx);
         self.folds_removed(path, cx);
