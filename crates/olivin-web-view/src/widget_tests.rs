@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{Entity, TestAppContext, VisualTestContext, div, point, prelude::*, px, size};
-use olivin_widgets::{Look, Message, Op, Post};
+use olivin_widgets::{Look, Message, Op, Post, Reply};
 use serde_json::json;
 
 use super::*;
@@ -193,6 +193,17 @@ fn messages_of_the_page_are_kept_or_emitted(cx: &mut TestAppContext) {
 
     update(&frame, cx, |frame, cx| frame.settle(1, Err("No".into()), cx));
     assert_eq!(posts(&frame, cx).last(), Some(&Post::Settled { id: 1, error: Some("No".into()) }));
+}
+
+#[gpui::test]
+fn a_fetched_answer_or_refusal_is_posted_as_given(cx: &mut TestAppContext) {
+    let (frame, cx) = cx.add_window_view(WidgetFrame::new);
+    let reply =
+        Reply { url: "https://a.b/".into(), status: 404, headers: vec![("x".into(), "y".into())], body: "AQI=".into() };
+    update(&frame, cx, |frame, cx| frame.fetched(1, Ok(reply.clone()), cx));
+    assert_eq!(posts(&frame, cx).last(), Some(&Post::Fetched { id: 1, reply: Some(reply), error: None }));
+    update(&frame, cx, |frame, cx| frame.fetched(2, Err("No".into()), cx));
+    assert_eq!(posts(&frame, cx).last(), Some(&Post::Fetched { id: 2, reply: None, error: Some("No".into()) }));
 }
 
 #[test]

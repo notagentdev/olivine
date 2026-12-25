@@ -12,6 +12,8 @@
   const describe = (value) => {
     try {
       if (typeof value === "string") return value;
+      // A DOMException, for one, is no Error everywhere, and JSON would make "{}" of it.
+      if (!(value instanceof Error) && value && typeof value.message === "string") return String(value.name || "Error") + ": " + value.message;
       if (value instanceof Error) {
         // JavaScriptCore's stack has no message, V8's begins with it.
         const head = String(value);
@@ -206,6 +208,39 @@
     return ask({ kind: "send", value: JSON.parse(json) });
   };
 
+  // `fetch`: the app does the request, so the page needs no permission of a server and sends no cookie. `data:` and
+  // `blob:` stay with the browser's own.
+  const FETCH_BODY_MAX = 512 * 1024;
+  const nativeFetch = window.fetch.bind(window);
+  const base64 = (bytes) => {
+    let text = "";
+    for (let at = 0; at < bytes.length; at += 8192) text += String.fromCharCode(...bytes.subarray(at, at + 8192));
+    return btoa(text);
+  };
+  window.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    if (/^(data|blob):/i.test(request.url)) return nativeFetch(request);
+    const { signal, method } = request;
+    if (signal.aborted) throw signal.reason;
+    const body = request.body ? new Uint8Array(await request.arrayBuffer()) : null;
+    if (body && body.length > FETCH_BODY_MAX) throw new TypeError("fetch: the body is larger than 512 KB.");
+    if (signal.aborted) throw signal.reason;
+    const answer = ask({ kind: "fetch", request: { url: request.url, method, headers: [...request.headers], body: body && base64(body) } });
+    const id = ids;
+    let abort;
+    const aborted = new Promise((_, reject) => {
+      abort = () => { answers.delete(id); reject(signal.reason); };
+      signal.addEventListener("abort", abort);
+    });
+    let reply;
+    try { reply = await Promise.race([answer, aborted]); } finally { signal.removeEventListener("abort", abort); }
+    const bytes = Uint8Array.from(atob(reply.body), (c) => c.charCodeAt(0));
+    const empty = method === "HEAD" || [204, 205, 304].includes(reply.status);
+    const response = new Response(empty ? null : bytes, { status: reply.status, headers: reply.headers });
+    Object.defineProperty(response, "url", { value: reply.url });
+    return response;
+  };
+
   // Code of the app, the body of an async function.
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
   const run = async (id, code) => {
@@ -234,6 +269,12 @@
       if (message.error == null) answer.resolve();
       else answer.reject(new Error(String(message.error)));
       show();
+    } else if (message.kind === "fetched") {
+      const answer = answers.get(message.id);
+      if (!answer) return;
+      answers.delete(message.id);
+      if (message.reply && message.error == null) answer.resolve(message.reply);
+      else answer.reject(new TypeError(String(message.error || "fetch failed")));
     } else if (message.kind === "look") {
       look(message.look);
     } else if (message.kind === "run" && typeof message.code === "string") {

@@ -264,6 +264,32 @@ mod tests {
     }
 
     #[test]
+    fn a_fetch_is_read_with_or_without_a_body_and_dropped_when_a_member_is_missing() {
+        let with = r#"{"kind":"fetch","id":1,"request":{"url":"https://a.b/","method":"POST","headers":[["a","b"]],"body":"AQI="}}"#;
+        let request = Request {
+            url: "https://a.b/".into(),
+            method: "POST".into(),
+            headers: vec![("a".into(), "b".into())],
+            body: Some("AQI=".into()),
+        };
+        assert_eq!(message(with), Some(Message::Fetch { id: 1, request }));
+        let without = r#"{"kind":"fetch","id":2,"request":{"url":"https://a.b/","method":"GET"}}"#;
+        let request = Request { url: "https://a.b/".into(), method: "GET".into(), headers: vec![], body: None };
+        assert_eq!(message(without), Some(Message::Fetch { id: 2, request: request.clone() }));
+        let null =
+            r#"{"kind":"fetch","id":3,"request":{"url":"https://a.b/","method":"GET","headers":[],"body":null}}"#;
+        assert_eq!(message(null), Some(Message::Fetch { id: 3, request }));
+        for text in [
+            r#"{"kind":"fetch","id":4,"request":{"method":"GET"}}"#,
+            r#"{"kind":"fetch","id":5,"request":{"url":"https://a.b/"}}"#,
+            r#"{"kind":"fetch","request":{"url":"https://a.b/","method":"GET"}}"#,
+            r#"{"kind":"fetch","id":6}"#,
+        ] {
+            assert_eq!(message(text), None, "{text}");
+        }
+    }
+
+    #[test]
     fn messages_are_read_and_anything_else_is_dropped() {
         assert_eq!(message(r#"{"kind":"ready"}"#), Some(Message::Ready));
         assert!(matches!(
