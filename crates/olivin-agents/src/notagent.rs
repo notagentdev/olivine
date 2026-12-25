@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use crate::claude::{SYSTEM_PROMPT, output_text};
 use crate::driver::{Driver, ReadFile};
+use crate::picture;
 use crate::{
     AgentError, Answer, Ask, Change, Command, Doing, Event, Image, Model, Question, QuestionOption, Request, Rights,
     StartOptions, StepKind, TurnEnd,
@@ -785,6 +786,8 @@ impl Driver for Notagent {
                 let id = text(line, "toolCallId");
                 let ok = !line.get("isError").and_then(Value::as_bool).unwrap_or(false);
                 events.extend(output(line, "result", !ok));
+                let content = line.pointer("/result/content");
+                events.extend(picture::events(&id, picture::blocks(content)));
                 let started = self.started.remove(&id);
                 let change = started.filter(|_| ok).and_then(|started| {
                     let after = file(&started.path)?;

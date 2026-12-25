@@ -7,6 +7,7 @@ use std::sync::LazyLock;
 use base64::Engine;
 use serde_json::{Map, Value, json};
 
+use crate::picture;
 use crate::{
     Answer, Ask, Change, Command, Doing, Event, Image, Model, OUTPUT_MAX, Question, QuestionOption, Request, Rights,
     StartOptions, StepKind, TurnEnd,
@@ -321,6 +322,7 @@ impl Claude {
                         if !output.is_empty() {
                             events.push(Event::Output { id: id.clone(), text: output_text(&output) });
                         }
+                        events.extend(picture::events(&id, image_data(block)));
                         events.push(Event::StepDone { id, ok, change });
                     }
                 }
@@ -494,6 +496,16 @@ fn result_text(block: &Value) -> String {
         }
         _ => String::new(),
     }
+}
+
+/// The base64 data of the `image` blocks in the `content` of a `tool_result`.
+fn image_data(block: &Value) -> impl Iterator<Item = &str> {
+    let items = block.get("content").and_then(Value::as_array).into_iter().flatten();
+    let images = items.filter(|item| item.get("type").and_then(Value::as_str) == Some("image"));
+    images
+        .filter_map(|item| item.get("source"))
+        .filter(|source| source.get("type").and_then(Value::as_str) == Some("base64"))
+        .filter_map(|source| source.get("data")?.as_str())
 }
 
 /// `stdout` and `stderr` of the `tool_use_result` of `Bash`; `None` when it has neither.

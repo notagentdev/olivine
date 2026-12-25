@@ -981,3 +981,105 @@ fn pictures_go_before_the_text_as_base64() {
         ])
     );
 }
+
+fn picture_line(content: Value) -> String {
+    json!({"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "t1", "content": content}]}})
+    .to_string()
+}
+
+fn png_base64() -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(crate::picture::TEST_PNG)
+}
+
+fn png_block() -> Value {
+    json!({"type": "image", "source": {"type": "base64", "media_type": "image/gif", "data": png_base64()}})
+}
+
+#[test]
+fn claude_pictures_come_before_the_step_is_done() {
+    let mut claude = Claude::default();
+    let started = json!({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": "t1", "name": "mcp__shot__take", "input": {}}]}});
+    events_of(&mut claude, &started.to_string());
+    let events = events_of(&mut claude, &picture_line(json!([{"type": "text", "text": "seen"}, png_block()])));
+    let bytes = crate::picture::TEST_PNG.to_vec();
+    assert_eq!(
+        events,
+        vec![
+            Event::Output { id: "t1".into(), text: "seen".into() },
+            // The type comes from the first bytes, not from what the program says.
+            Event::Picture { id: "t1".into(), picture: Picture::Bytes { mime: "image/png".into(), bytes } },
+            Event::StepDone { id: "t1".into(), ok: true, change: None },
+        ]
+    );
+}
+
+#[test]
+fn claude_leaves_out_what_is_no_picture_and_keeps_ten() {
+    let mut claude = Claude::default();
+    let wrong = json!({"type": "image", "source": {"type": "base64", "data": "no base64!"}});
+    let text = json!({"type": "image", "source": {"type": "base64", "data": "aGVsbG8="}});
+    let url = json!({"type": "image", "source": {"type": "url", "url": "https://x/a.png"}});
+    let events = events_of(&mut claude, &picture_line(json!([wrong, text, url])));
+    assert_eq!(events, vec![Event::StepDone { id: "t1".into(), ok: true, change: None }]);
+    let events = events_of(&mut claude, &picture_line(Value::Array(vec![png_block(); 11])));
+    assert_eq!(events.len(), 11, "ten pictures and the end of the step");
+    let mut big = crate::picture::TEST_PNG.to_vec();
+    big.resize(10 * 1024 * 1024 + 1, 0);
+    use base64::Engine;
+    let data = base64::engine::general_purpose::STANDARD.encode(&big);
+    let big = json!({"type": "image", "source": {"type": "base64", "data": data}});
+    let events = events_of(&mut claude, &picture_line(json!([big])));
+    assert_eq!(events.len(), 1, "one over 10 MB is left out");
+}
+
+#[test]
+fn a_started_session_turns_bytes_into_a_file_named_by_its_hash_and_passes_files_on() {
+    let dir = tempfile::tempdir().expect("dir");
+    let home = crate::picture::Home { folder: dir.path().to_owned(), data: dir.path().join("data") };
+    std::fs::write(dir.path().join("seen.png"), crate::picture::TEST_PNG).expect("write");
+    let (session, _lines) = Session::script_in(AgentKind::ClaudeCode, home);
+    let events = session.read_line(&picture_line(json!([png_block(), png_block()])));
+    let files: Vec<&PathBuf> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Picture { picture: Picture::File(file), .. } => Some(file),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(files.len(), 2);
+    assert_eq!(files[0], files[1], "the same bytes, one file");
+    assert!(files[0].starts_with(dir.path().join("data").join("pictures")));
+    assert_eq!(std::fs::read(files[0]).expect("read"), crate::picture::TEST_PNG);
+    assert!(matches!(events.last(), Some(Event::StepDone { .. })));
+}
+
+#[test]
+fn the_history_keeps_the_paths_of_pictures_and_loads_a_file_from_before() {
+    let dir = tempfile::tempdir().expect("dir");
+    let history = History::open(dir.path());
+    let mut conversation = Conversation::new(AgentKind::ClaudeCode);
+    conversation.ask("Look".into(), Vec::new());
+    conversation.apply(Event::Step { id: "s".into(), step: StepKind::Read("/v/a.png".into()) });
+    conversation.apply(Event::Picture { id: "s".into(), picture: Picture::File("/d/pictures/a.png".into()) });
+    conversation.apply(Event::StepDone { id: "s".into(), ok: true, change: None });
+    conversation.apply(Event::TurnEnded(TurnEnd::Done));
+    history.save(&conversation).expect("save");
+    let loaded = history.load(&conversation.id).expect("load");
+    let pictures = |c: &Conversation| {
+        c.turns.iter().flat_map(|t| t.steps.iter()).flat_map(|s| s.pictures.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(pictures(&loaded), vec![PathBuf::from("/d/pictures/a.png")]);
+
+    // A file written before steps had pictures has no such field.
+    let mut value = serde_json::to_value(&conversation).expect("value");
+    for turn in value["turns"].as_array_mut().expect("turns") {
+        for step in turn["steps"].as_array_mut().expect("steps") {
+            step.as_object_mut().expect("step").remove("pictures");
+        }
+    }
+    std::fs::write(dir.path().join(format!("{}.json", conversation.id)), value.to_string()).expect("write");
+    assert!(pictures(&history.load(&conversation.id).expect("load")).is_empty());
+}

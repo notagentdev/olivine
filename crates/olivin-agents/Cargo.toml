@@ -15,6 +15,7 @@ olivin-core.workspace = true
 olivin-widgets.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.11"
 sysinfo = { version = "0.31", default-features = false, features = ["system"] }
 
 [target.'cfg(unix)'.dependencies]

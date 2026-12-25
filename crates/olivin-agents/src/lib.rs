@@ -8,6 +8,7 @@ mod driver;
 mod find;
 mod history;
 mod notagent;
+mod picture;
 mod session;
 mod snapshot;
 
