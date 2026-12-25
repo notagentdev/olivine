@@ -1,7 +1,9 @@
 use gpui::{TestAppContext, VisualTestContext, size};
 use olivin_core::Edit;
 use olivin_editor::{Editor, Mode};
-use olivin_widgets::Message;
+use olivin_widgets::{Message, Post, Request};
+
+use super::super::widget_net::REFUSED;
 
 use super::*;
 use crate::root::Launch;
@@ -186,4 +188,44 @@ fn the_same_note_in_two_panes_has_a_frame_in_each(cx: &mut TestAppContext) {
     click(cx, "widget-embed-name");
     repaint(cx);
     assert_eq!(active_path(cx, &ws).as_deref(), Some("Trip.widget"));
+}
+
+#[gpui::test]
+fn the_question_grows_the_embed_shows_in_the_tab_too_and_one_answer_takes_it_away_everywhere(cx: &mut TestAppContext) {
+    let fixture = fixture("Host\n\n![[Trip.widget]]\n\nBelow\n");
+    let (ws, cx) = open(cx, &fixture, &["Host.md"]);
+    let frame = hosted(cx, &ws)[0].2.clone();
+    let chrome = BAR + BORDER;
+    let fetch = |cx: &mut VisualTestContext, id: u64| {
+        let url = "https://api.coinbase.com/v2/prices".to_owned();
+        let request = Request { url, method: "GET".into(), headers: Vec::new(), body: None };
+        frame.update(cx, |frame, cx| frame.receive(Message::Fetch { id, request }, cx));
+        repaint(cx);
+    };
+    fetch(cx, 1);
+    fetch(cx, 2);
+    assert_eq!(bounds(cx, "widget-embed").size.height, px(chrome + QUESTION + UNKNOWN));
+    assert_eq!(bounds(cx, "widget-embed-question").size.height, px(QUESTION));
+
+    cx.update(|window, app| ws.update(app, |ws, cx| ws.open_path(&path("Trip.widget"), window, cx)));
+    repaint(cx);
+    bounds(cx, "widget-question");
+    cx.update(|window, app| ws.update(app, |ws, cx| ws.open_path(&path("Host.md"), window, cx)));
+    repaint(cx);
+    click(cx, "widget-embed-deny");
+    repaint(cx);
+    let refused: Vec<_> = cx.read(|app| {
+        frame
+            .read(app)
+            .posts()
+            .iter()
+            .filter_map(|post| match post {
+                Post::Fetched { id, error, .. } => Some((*id, error.clone())),
+                _ => None,
+            })
+            .collect()
+    });
+    assert_eq!(refused, [(1, Some(REFUSED.to_owned())), (2, Some(REFUSED.to_owned()))]);
+    assert_eq!(bounds(cx, "widget-embed").size.height, px(chrome + UNKNOWN));
+    assert_eq!(cx.read(|app| ws.read(app).widgets.net.question(&path("Trip.widget"))), None, "gone in the tab too");
 }

@@ -47,6 +47,8 @@ pub(super) struct Widgets {
     versions: Option<Sender<Job>>,
     /// The widths of the tabs' bars as last painted, by frame.
     pub(super) widths: std::rc::Rc<RefCell<HashMap<EntityId, f32>>>,
+    /// The internet: what the user answered and the requests.
+    pub(super) net: super::widget_net::Net,
     #[cfg(test)]
     pub(super) writes: usize,
 }
@@ -190,6 +192,7 @@ impl Workspace {
     ) -> Entity<WidgetFrame> {
         let frame = cx.new(|cx| WidgetFrame::new(window, cx));
         let id = frame.entity_id();
+        self.load_widget_internet();
         if !self.widgets.docs.contains_key(path) {
             let doc = self.read_widget(path);
             let html = doc.html.clone();
@@ -249,6 +252,7 @@ impl Workspace {
             self.widgets.open = None;
         }
         self.widgets.widths.borrow_mut().remove(&id);
+        self.widget_requests_end(id, cx);
         let Some(path) = self.widgets.doc_of(id).map(|(path, _)| path.clone()) else { return };
         let last = self.widgets.docs.get_mut(&path).is_some_and(|doc| {
             doc.frames.retain(|joined| joined.id != id);
@@ -300,6 +304,8 @@ impl Workspace {
                 }
             }
             Message::Wheel { dx, dy } => self.scroll_widget_host(frame, *dx, *dy, cx),
+            // An older version uses the same answer: it counts for the widget.
+            Message::Fetch { id: fetch, request } => self.widget_fetch(&path, frame, *fetch, request, cx),
             _ => {}
         }
     }
@@ -419,6 +425,9 @@ impl Workspace {
 
     /// A widget moved from `from` to `to`, or a folder with widgets.
     pub(super) fn widgets_moved(&mut self, moves: &[(VaultPath, VaultPath)], cx: &mut Context<Self>) {
+        if moves.iter().any(|(from, _)| olivin_widgets::is_widget(from)) {
+            self.widget_internet_moved(moves, cx);
+        }
         for (from, to) in moves.iter().filter(|(from, _)| olivin_widgets::is_widget(from)) {
             if let Some(doc) = self.widgets.docs.remove(from) {
                 self.widgets.docs.insert(to.clone(), doc);
@@ -462,6 +471,7 @@ impl Workspace {
         change: &mut Change,
         cx: &mut Context<Self>,
     ) {
+        self.widget_internet_deleted(path, cx);
         let Some(state) = state_path(path) else { return };
         if !self.session.entries().iter().any(|entry| entry.path == state) {
             return;
