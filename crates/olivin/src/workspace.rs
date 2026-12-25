@@ -3346,6 +3346,7 @@ impl Workspace {
         if !self.save_before_leaving(cx) {
             return Err(format!("cannot save pending edits before {action} {from}"));
         }
+        self.widget_move_free(from, to, action)?;
         let renamed = self.session.rename(from, to).map_err(|error| format!("cannot {action} {from}: {error}"))?;
         self.move_snapshots(from, to, cx);
         self.widgets_moved(&renamed.moves, cx);
