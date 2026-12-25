@@ -122,7 +122,7 @@ fn every_host_method_in_methods_list_has_an_answer(cx: &mut TestAppContext) {
             res
         );
     }
-    assert_eq!(host_methods, 42);
+    assert_eq!(host_methods, 44);
 }
 
 #[gpui::test]
