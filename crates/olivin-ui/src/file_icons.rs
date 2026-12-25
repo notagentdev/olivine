@@ -36,6 +36,10 @@ use seti::RULES;
 /// Try the whole name first, then each dot suffix, longest first.
 pub fn file_icon(file_name: &str) -> FileIcon {
     let name = file_name.to_ascii_lowercase();
+    // Our own kind of file, which Seti does not know: the icon a widget has everywhere.
+    if name.ends_with(".widget") {
+        return FileIcon { path: "icons/extensions.svg", color: FileIconColor::Muted };
+    }
     std::iter::once(name.as_str())
         .chain(name.match_indices('.').filter_map(|(i, _)| name.get(i..)))
         .find_map(|key| {
@@ -66,6 +70,9 @@ mod tests {
         assert_eq!(file_icon("Note.MD"), file_icon(".md"));
         assert_eq!(file_icon("unknown"), file!("default", Muted));
         assert_eq!(file_icon("main.rs"), file!("rust", Muted));
+        let widget = file_icon("Trip.widget");
+        assert!(Assets.load(widget.path).unwrap().is_some(), "{}", widget.path);
+        assert_eq!(file_icon("Trip.widget.json"), file_icon("a.json"));
     }
 
     #[test]
