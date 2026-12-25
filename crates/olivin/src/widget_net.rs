@@ -111,7 +111,7 @@ fn answers_file(root: &Path) -> Option<PathBuf> {
 }
 
 /// Writes `text` to `file` whole or not at all.
-fn write_whole(file: &Path, text: &str) -> io::Result<()> {
+pub(super) fn write_whole(file: &Path, text: &str) -> io::Result<()> {
     let folder = file.parent().ok_or(io::ErrorKind::NotFound)?;
     fs::create_dir_all(folder)?;
     let mut temporary = tempfile::NamedTempFile::new_in(folder)?;
