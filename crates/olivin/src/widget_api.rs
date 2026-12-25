@@ -10,7 +10,7 @@ use olivin_web_view::WidgetFrame;
 use serde_json::{Value, json};
 
 use super::Workspace;
-use super::web_control::first;
+use super::agent_api::web_control::first;
 
 const RUN_LIMIT: Duration = Duration::from_secs(10);
 const NO_ANSWER: &str = "the widget gave no answer in 10 seconds";

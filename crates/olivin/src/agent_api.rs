@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 use super::{Tab, TabKind, Target, Workspace, base_tab};
 
 #[path = "web_control.rs"]
-mod web_control;
+pub(super) mod web_control;
 
 /// Signal that the agent API switch changed in the profiles file:
 /// every open workspace observes it and starts or stops its own server.
