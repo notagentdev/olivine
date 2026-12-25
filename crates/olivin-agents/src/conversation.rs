@@ -19,6 +19,11 @@ pub enum Attached {
         text: String,
     },
     Folder(VaultPath),
+    /// The widget the user has open, with what it hit since its last change.
+    Widget {
+        path: VaultPath,
+        errors: Vec<String>,
+    },
     /// A picture, by the absolute path of its file.
     Image(PathBuf),
 }
@@ -27,7 +32,7 @@ impl Attached {
     /// The name on its chip.
     pub fn name(&self) -> String {
         match self {
-            Attached::Note(path) => path.stem().to_owned(),
+            Attached::Note(path) | Attached::Widget { path, .. } => path.stem().to_owned(),
             Attached::Lines { first, last, .. } => {
                 let count = last.saturating_sub(*first) + 1;
                 if count == 1 { "1 line".to_owned() } else { format!("{count} lines") }
@@ -362,6 +367,7 @@ fn compose(message: &str, attached: &[Attached]) -> String {
                 text.push_str(&format!("Selected lines {first}-{last} of {path}:\n{lines}\n"));
             }
             Attached::Folder(path) => text.push_str(&format!("Folder: {path}\n")),
+            Attached::Widget { path, .. } => text.push_str(&format!("Open widget: {path}\n")),
             Attached::Image(_) => {}
         }
     }

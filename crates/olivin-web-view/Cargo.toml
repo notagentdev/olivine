@@ -21,6 +21,7 @@ gpui = { workspace = true, features = ["test-support"] }
 [dependencies]
 async-channel = "2"
 olivin-ui.workspace = true
+olivin-widgets.workspace = true
 gpui.workspace = true
 serde_json.workspace = true
 url = "2.5.9"

@@ -105,6 +105,7 @@ pub(super) fn tab_kind_name(tab: &Tab) -> &'static str {
         TabKind::Panel(_) => "panel",
         TabKind::Empty => "empty",
         TabKind::File(_) => "file",
+        TabKind::Widget(_) => "widget",
         TabKind::Parked => match &tab.target {
             Target::Graph => "graph",
             Target::Web(_) => "web",
@@ -116,6 +117,8 @@ pub(super) fn tab_kind_name(tab: &Tab) -> &'static str {
             Target::File(path) => {
                 if base_tab::is_base(path) {
                     "base"
+                } else if olivin_widgets::is_widget(path) {
+                    "widget"
                 } else {
                     match path.kind() {
                         olivin_core::FileKind::Note => "note",
@@ -233,6 +236,9 @@ impl Workspace {
         if web_control::answers_later(call.method().name) {
             return self.handle_web_call(call, cx);
         }
+        if call.method().name == "widgets.run" {
+            return self.api_widgets_run(call, cx);
+        }
         let result = self.dispatch_agent_call(&call, window, cx);
         call.reply(result);
     }
@@ -276,6 +282,7 @@ impl Workspace {
             "workspace.open" => self.api_workspace_open(call, window, cx),
             "editor.insert" => self.api_editor_insert(call, cx),
             "web.open" => self.api_web_open(call, window, cx),
+            "widgets.errors" => self.api_widgets_errors(call),
             "settings.get" => self.api_settings_get(cx),
             "settings.set" => self.api_settings_set(call, window, cx),
             other => Err(ApiError::new(ErrorCode::MethodNotFound, format!("unknown method: {other}"))),

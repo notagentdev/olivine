@@ -314,6 +314,7 @@ impl Workspace {
                 }
                 TabKind::Graph(_)
                 | TabKind::Web(_)
+                | TabKind::Widget(_)
                 | TabKind::Terminal(_)
                 | TabKind::Agent(_)
                 | TabKind::Tasks(_)

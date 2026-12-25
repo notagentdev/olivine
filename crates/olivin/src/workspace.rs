@@ -121,6 +121,18 @@ mod web_tab;
 mod web_tab_tests;
 #[path = "whiteboard_files.rs"]
 mod whiteboard_files;
+#[path = "widget_agent.rs"]
+mod widget_agent;
+#[path = "widget_api.rs"]
+mod widget_api;
+#[path = "widget_embed.rs"]
+mod widget_embed;
+#[path = "widget_tab.rs"]
+mod widget_tab;
+#[path = "widgets.rs"]
+mod widgets;
+#[path = "widgets_panel.rs"]
+mod widgets_panel;
 
 use std::borrow::Borrow;
 use std::collections::{BTreeSet, HashMap};
@@ -292,6 +304,7 @@ enum TabKind {
     Panel(PanelKind),
     Empty,
     File(Entity<FileView>),
+    Widget(widget_tab::WidgetTab),
 }
 
 struct Tab {
@@ -306,6 +319,7 @@ struct Tab {
     file_texts: HashMap<String, String>,
     file_images: whiteboard_files::Images,
     note_bases: base_embed::NoteBases,
+    note_widgets: widget_embed::NoteWidgets,
     inline_title: Option<inline_title::InlineTitle>,
     terminal_title: Option<String>,
     /// The hidden editor that holds a board's text, for undo and the indent of the file (`kanban_hooks.rs`).
@@ -330,6 +344,7 @@ impl Tab {
             file_texts: HashMap::new(),
             file_images: whiteboard_files::Images::default(),
             note_bases: base_embed::NoteBases::default(),
+            note_widgets: widget_embed::NoteWidgets::default(),
             inline_title: None,
             terminal_title: None,
             kanban_source: None,
@@ -372,6 +387,7 @@ impl Tab {
             | TabKind::Panel(_)
             | TabKind::Empty
             | TabKind::File(_)
+            | TabKind::Widget(_)
             | TabKind::Parked => None,
         }
     }
@@ -477,6 +493,8 @@ pub struct Workspace {
     next_terminal: u32,
     /// The open conversations of the agent window (`agent_window.rs`).
     agents: agent_window::Agents,
+    widgets: widgets::Widgets,
+    library: widgets_panel::Library,
     /// Whether the front matter block is hidden in the note editors.
     properties_hidden: bool,
     /// The width of a tab character, in spaces.
@@ -737,6 +755,8 @@ impl Workspace {
             title_bar,
             recovery: recovery::Recovery::new(session.vault().root(), cx),
             agents: agent_window::Agents::new(session.vault().root()),
+            widgets: widgets::Widgets::default(),
+            library: widgets_panel::Library::default(),
             slides: None,
             epub: epub_tab::Positions::load(session.vault(), cx),
             folds: folds::Folds::load(session.vault().root()),
@@ -933,6 +953,9 @@ impl Workspace {
         if base_tab::is_base(path) {
             return Some(self.build_base(path, cx));
         }
+        if olivin_widgets::is_widget(path) {
+            return Some((TabKind::Widget(self.build_widget(path, window, cx)), SaveState::default()));
+        }
         let peer = self.index_of(target).and_then(|index| self.tabs.get(index));
         if parked && (path.kind() == FileKind::Other || peer.is_some()) {
             let disk = path.to_fs(self.session.vault().root());
@@ -1031,6 +1054,7 @@ impl Workspace {
     /// Writes every unsaved tab now.
     pub fn save_all(&mut self, cx: &mut Context<Self>) {
         self.flush_folds(cx);
+        self.flush_widgets(cx);
         self.flush_graph(cx);
         self.save_passages(cx);
         for index in self.dirty_documents() {
@@ -1124,7 +1148,7 @@ impl Workspace {
                 })
                 .detach();
             }
-            TabKind::Panel(_) | TabKind::Empty | TabKind::Parked => {}
+            TabKind::Panel(_) | TabKind::Empty | TabKind::Widget(_) | TabKind::Parked => {}
         }
         let base = match kind {
             TabKind::Base(base) => Some(base.view.entity_id()),
@@ -1357,6 +1381,7 @@ impl Workspace {
     /// Applies what a session change means for the views.
     fn changed(&mut self, change: Change, cx: &mut Context<Self>) {
         self.base_records_changed(&change.paths, cx);
+        self.widgets_changed(&change.paths, cx);
         self.tasks_changed(&change.paths, false, cx);
         self.refresh_pdf_highlights(cx);
         self.refresh_epub_highlights(cx);
@@ -2307,6 +2332,7 @@ impl Workspace {
             | TabKind::Kanban(_)
             | TabKind::Tasks(_)
             | TabKind::File(_)
+            | TabKind::Widget(_)
             | TabKind::Parked => {}
         }
         entries
@@ -2682,7 +2708,13 @@ impl Workspace {
             Some(Tab { kind: TabKind::Kanban(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Tasks(tab), .. }) => task_tab::focus(tab, cx),
             Some(Tab {
-                kind: TabKind::Web(_) | TabKind::Panel(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked,
+                kind:
+                    TabKind::Web(_)
+                    | TabKind::Panel(_)
+                    | TabKind::Empty
+                    | TabKind::File(_)
+                    | TabKind::Widget(_)
+                    | TabKind::Parked,
                 ..
             })
             | None => self.chrome.clone(),
@@ -3316,6 +3348,7 @@ impl Workspace {
         }
         let renamed = self.session.rename(from, to).map_err(|error| format!("cannot {action} {from}: {error}"))?;
         self.move_snapshots(from, to, cx);
+        self.widgets_moved(&renamed.moves, cx);
         self.bookmarks_follow(from, to, cx);
         self.folds_moved(from, to, cx);
         // A tab that was on a moved file stays on it, caret and undo history included.
@@ -3594,6 +3627,10 @@ impl Workspace {
             return;
         }
         let dirty = tab.save.dirty;
+        if matches!(tab.kind, TabKind::Widget(_)) {
+            // Its document follows the file by `widgets_changed`.
+            return;
+        }
         if matches!(tab.kind, TabKind::File(_)) {
             return self.reload_file_tabs(path, cx);
         }
@@ -3637,6 +3674,7 @@ impl Workspace {
             | TabKind::Panel(_)
             | TabKind::Empty
             | TabKind::File(_)
+            | TabKind::Widget(_)
             | TabKind::Parked => return,
         }
         self.set_save_base(&Target::File(path.clone()), text);
@@ -4062,7 +4100,13 @@ impl Workspace {
         let isolated = self.toolbar.note && self.note_shown();
         crate::commands::toolbar_actions(
             Self::pdf_actions(
-                Self::task_actions(Self::kanban_actions(Self::base_actions(Self::web_actions(div(), cx), cx), cx), cx),
+                Self::task_actions(
+                    Self::kanban_actions(
+                        Self::base_actions(Self::widget_actions(Self::web_actions(div(), cx), cx), cx),
+                        cx,
+                    ),
+                    cx,
+                ),
                 cx,
             ),
             cx,
@@ -4783,7 +4827,11 @@ const AGENT_RIBBON: (&str, &str, &str) = ("agent", "ribbon-agent", "Agent");
 /// What the tab bar calls a tab.
 fn title(target: &Target) -> String {
     match target {
-        Target::File(path) if path.kind() == FileKind::Note || base_tab::is_base(path) => path.stem().to_string(),
+        Target::File(path)
+            if path.kind() == FileKind::Note || base_tab::is_base(path) || olivin_widgets::is_widget(path) =>
+        {
+            path.stem().to_string()
+        }
         Target::File(path) => path.file_name().to_string(),
         Target::Graph => "Graph".to_string(),
         Target::Web(address) => web_tab::address_title(address),
@@ -4800,6 +4848,7 @@ fn tab_icon(target: &Target) -> Option<IconName> {
     match target {
         Target::File(path) if path.kind() == FileKind::Canvas => Some(IconName::Layout),
         Target::File(path) if base_tab::is_base(path) => Some(IconName::Table),
+        Target::File(path) if olivin_widgets::is_widget(path) => Some(IconName::Extensions),
         Target::Graph => Some(IconName::RepoForked),
         Target::Web(_) => Some(IconName::Window),
         Target::Terminal(_) => Some(IconName::Terminal),

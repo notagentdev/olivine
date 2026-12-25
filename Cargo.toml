@@ -22,6 +22,7 @@ olivin-editor = { path = "crates/olivin-editor" }
 olivin-bases = { path = "crates/olivin-bases" }
 olivin-base-view = { path = "crates/olivin-base-view" }
 olivin-web-view = { path = "crates/olivin-web-view" }
+olivin-widgets = { path = "crates/olivin-widgets" }
 olivin-terminal = { path = "crates/olivin-terminal" }
 olivin-extract = { path = "crates/olivin-extract" }
 olivin-terminal-view = { path = "crates/olivin-terminal-view" }

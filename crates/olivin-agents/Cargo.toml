@@ -12,6 +12,7 @@ workspace = true
 async-channel = "2.5"
 base64 = "0.23"
 olivin-core.workspace = true
+olivin-widgets.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sysinfo = { version = "0.31", default-features = false, features = ["system"] }

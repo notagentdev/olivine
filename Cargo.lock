@@ -5312,6 +5312,7 @@ dependencies = [
  "olivin-vault",
  "olivin-web-view",
  "olivin-whiteboard",
+ "olivin-widgets",
  "percent-encoding",
  "regex",
  "roxmltree 0.20.0",
@@ -5362,6 +5363,7 @@ dependencies = [
  "base64 0.23.1",
  "nix 0.29.0",
  "olivin-core",
+ "olivin-widgets",
  "serde",
  "serde_json",
  "sysinfo",
@@ -5660,6 +5662,7 @@ dependencies = [
  "gpui",
  "lb-wry",
  "olivin-ui",
+ "olivin-widgets",
  "serde_json",
  "url",
 ]
@@ -5674,6 +5677,15 @@ dependencies = [
  "olivin-core",
  "olivin-editor",
  "olivin-ui",
+]
+
+[[package]]
+name = "olivin-widgets"
+version = "0.1.0"
+dependencies = [
+ "olivin-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

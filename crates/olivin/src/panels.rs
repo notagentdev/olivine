@@ -13,6 +13,8 @@ pub(super) enum PanelKind {
     Files,
     Search,
     Bookmarks,
+    /// The widgets of the vault (`widgets_panel.rs`).
+    Widgets,
     Links,
     Outline,
     Tags,
@@ -23,7 +25,7 @@ pub(super) enum PanelKind {
     Agent,
 }
 
-const LEFT: [PanelKind; 3] = [PanelKind::Files, PanelKind::Search, PanelKind::Bookmarks];
+const LEFT: [PanelKind; 4] = [PanelKind::Files, PanelKind::Search, PanelKind::Bookmarks, PanelKind::Widgets];
 const RIGHT: [PanelKind; 7] = [
     PanelKind::Links,
     PanelKind::Outline,
@@ -40,6 +42,7 @@ impl PanelKind {
             Self::Files => (IconName::Files, "files-toggle", "Files"),
             Self::Search => (IconName::Search, "search-toggle", "Search"),
             Self::Bookmarks => (IconName::Bookmark, "bookmarks-toggle", "Bookmarks"),
+            Self::Widgets => (IconName::Extensions, "widgets-toggle", "Widgets"),
             Self::Links => (IconName::Link, "right-tab-links", "Links"),
             Self::Outline => (IconName::ListTree, "right-tab-outline", "Outline"),
             Self::Tags => (IconName::Tag, "right-tab-tags", "Tags"),
@@ -55,6 +58,7 @@ impl PanelKind {
             Self::Files => "files",
             Self::Search => "search",
             Self::Bookmarks => "bookmarks",
+            Self::Widgets => "widgets",
             Self::Links => "links",
             Self::Outline => "outline",
             Self::Tags => "tags",
@@ -296,6 +300,7 @@ impl Workspace {
         match panel {
             PanelKind::Git => self.git_enabled(),
             PanelKind::Agent => self.agents_on(),
+            PanelKind::Widgets => self.widgets_on(),
             _ => true,
         }
     }
@@ -433,7 +438,8 @@ impl Workspace {
     }
 
     pub(super) fn toggle_dock(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
-        if self.docks.groups(side).is_empty() {
+        // A dock that holds only panels that are not there now is as good as empty.
+        if self.dock_top(side).is_none() {
             let defaults = side.defaults();
             self.remove_panel_tabs(|panel| defaults.contains(&panel));
             for panel in defaults {
@@ -509,7 +515,7 @@ impl Workspace {
                 }
             }
             self.docks.remove(panel);
-            if self.docks.groups(from).is_empty() {
+            if self.dock_top(from).is_none() {
                 self.set_dock_open(from, false);
             }
         } else if let Some(index) = tab {
@@ -548,7 +554,7 @@ impl Workspace {
     ) {
         let Some((side, _, _)) = self.docks.location(panel) else { return };
         self.docks.remove(panel);
-        if self.docks.groups(side).is_empty() {
+        if self.dock_top(side).is_none() {
             self.set_dock_open(side, false);
         }
         let place = pins::insert_place(false, self.pinned_count(group), self.tab_indexes(group).count(), place);
@@ -566,6 +572,7 @@ impl Workspace {
             PanelKind::Files => self.sidebar.clone().into_any_element(),
             PanelKind::Search => self.search.as_ref()?.clone().into_any_element(),
             PanelKind::Bookmarks => self.bookmarks.clone().into_any_element(),
+            PanelKind::Widgets => self.widgets_panel(cx),
             PanelKind::Links => self.links.clone().into_any_element(),
             PanelKind::Outline => self.outline.clone().into_any_element(),
             PanelKind::Tags => self.tags.clone().into_any_element(),

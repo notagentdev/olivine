@@ -21,6 +21,7 @@ olivin-ui.workspace = true
 olivin-graph-view.workspace = true
 olivin-whiteboard.workspace = true
 olivin-web-view.workspace = true
+olivin-widgets.workspace = true
 olivin-bases.workspace = true
 olivin-base-view.workspace = true
 olivin-editor.workspace = true

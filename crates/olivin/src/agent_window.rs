@@ -125,6 +125,18 @@ impl Workspace {
         self.agent_kind().is_some()
     }
 
+    /// Whether an agent is on and its program is on this computer: only then widgets are made and changed.
+    pub(super) fn agents_ready(&self) -> bool {
+        let stored = self.agent_setting();
+        self.agents.found.iter().flatten().any(|(kind, found)| found.is_ok() && agent_on(&stored, *kind))
+    }
+
+    /// Whether the panel of the widgets is there: an agent can make one, or the vault has one.
+    pub(super) fn widgets_on(&self) -> bool {
+        self.agents_ready()
+            || self.session.entries().iter().any(|entry| !entry.is_dir && olivin_widgets::is_widget(&entry.path))
+    }
+
     /// What the settings page starts from.
     pub(super) fn agent_settings_initial(&self) -> (serde_json::Map<String, serde_json::Value>, Option<Found>) {
         (self.agent_setting(), self.agents.found.clone())
@@ -345,6 +357,12 @@ impl Workspace {
         if matches!(tab, Some(Tab { kind: TabKind::Agent(_) | TabKind::Panel(PanelKind::Agent), .. })) {
             return None;
         }
+        if let Some(Tab { target: Target::File(path), kind: TabKind::Widget(_), .. }) = tab {
+            let errors = self.widget_errors(path);
+            let widget = Attached::Widget { path: path.clone(), errors };
+            self.agents.context = None;
+            return Some(vec![widget]);
+        }
         let Some(Tab { target: Target::File(path), kind: TabKind::Note(editor), .. }) = tab else {
             self.agents.context = None;
             return Some(Vec::new());
@@ -533,6 +551,7 @@ impl Workspace {
                     self.keep_agent_models(kind, models, cx);
                 }
                 self.title_agent_tab(view, cx);
+                self.show_new_widgets(view, window, cx);
                 cx.notify();
             }
             AgentViewEvent::Undo { turn } => self.undo_agent_turn(view, *turn, window, cx),

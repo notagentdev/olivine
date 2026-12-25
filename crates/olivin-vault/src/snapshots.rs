@@ -111,7 +111,9 @@ impl Snapshots {
     /// Whether this path holds a document that can be snapshotted and restored as text.
     pub fn supports(path: &VaultPath) -> bool {
         path.kind() != FileKind::Other
-            || path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("base") || ext.eq_ignore_ascii_case("svg"))
+            || path
+                .extension()
+                .is_some_and(|ext| ["base", "svg", "widget"].iter().any(|known| ext.eq_ignore_ascii_case(known)))
     }
 
     /// Whether this text of this path can be kept: like `supports`, but a `.svg` only if it is

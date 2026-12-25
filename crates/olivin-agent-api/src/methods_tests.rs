@@ -5,7 +5,7 @@ use crate::{EVENT_KINDS, ParamKind, method, methods};
 #[test]
 fn method_list_matches_contract_invariants() {
     let all = methods();
-    assert_eq!(all.len(), 45);
+    assert_eq!(all.len(), 47);
 
     let mut seen = HashSet::new();
     for entry in all {

@@ -47,6 +47,7 @@ pub(crate) fn opens_in_app(path: &VaultPath) -> bool {
         || is_picture(path)
         || is_pdf(path)
         || is_epub(path)
+        || olivin_widgets::is_widget(path)
 }
 
 /// The size a picture of `natural` size is shown in, inside a tab of `tab` size: its own size, or as large

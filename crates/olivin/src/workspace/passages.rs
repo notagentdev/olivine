@@ -128,6 +128,7 @@ impl Workspace {
         self.refresh_base_embeds(index, &mut embeds, cx);
         self.refresh_kanban_embeds(index, &mut embeds, cx);
         self.refresh_pdf_embeds(index, &mut embeds, cx);
+        self.refresh_widget_embeds(index, &mut embeds, cx);
         #[cfg(test)]
         self.embeds_trace.clone_from(&embeds);
         view.update(cx, |view, cx| view.set_embeds(embeds, cx));

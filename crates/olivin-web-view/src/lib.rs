@@ -19,8 +19,10 @@ mod native;
 #[path = "unsupported.rs"]
 mod native;
 mod page;
+mod widget;
 
 use page::{NativeHost, Page};
+pub use widget::WidgetFrame;
 
 const BLANK: &str = "about:blank";
 

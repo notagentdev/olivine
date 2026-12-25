@@ -1053,6 +1053,7 @@ impl Workspace {
             TabKind::Base(base) => Some(self.base_document(base, cx)),
             TabKind::Graph(view) => Some(view.clone().into_any_element()),
             TabKind::Web(web) => Some(web.page.clone().into_any_element()),
+            TabKind::Widget(tab) => Some(self.widget_document(tab, cx)),
             TabKind::Terminal(view) => Some(super::terminal_tab::document(view, cx)),
             TabKind::Agent(view) => Some(self.agent_tab_document(view, cx)),
             TabKind::Kanban(view) => Some(super::kanban_tab::document(view, cx)),
@@ -1129,7 +1130,8 @@ impl Workspace {
     pub(super) fn group_documents(&self, widths: &[f32], window: &Window, cx: &mut Context<Self>) -> Div {
         const STATUS_HEIGHT: f32 = 24.;
         let footer = self.tabs.iter().enumerate().any(|(index, tab)| {
-            matches!(tab.kind, TabKind::Web(_) | TabKind::Terminal(_)) && self.tab_is_shown(index, tab)
+            matches!(tab.kind, TabKind::Web(_) | TabKind::Widget(_) | TabKind::Terminal(_))
+                && self.tab_is_shown(index, tab)
         });
         let status = self.status_box(footer, STATUS_HEIGHT, cx);
         let height = (centre_height(window) - if footer && status.is_some() { STATUS_HEIGHT } else { 0. }).max(0.);

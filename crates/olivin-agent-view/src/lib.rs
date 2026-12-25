@@ -1895,6 +1895,7 @@ impl AgentView {
                     Attached::Note(_) => IconName::FileText,
                     Attached::Lines { .. } => IconName::Quote,
                     Attached::Folder(_) => IconName::Folder,
+                    Attached::Widget { .. } => IconName::Extensions,
                     Attached::Image(_) => IconName::FileMedia,
                 };
                 let group: SharedString = format!("agent-chip-{index}").into();

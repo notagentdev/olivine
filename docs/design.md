@@ -919,3 +919,24 @@ in the middle). All (c).
 - **Pictures**, pasted or dropped: a chip with `FileMedia`; after sending under the message.
 - `Ellipsis` has "Summarize conversation" between two turns: a card without a message, "Conversation summarized".
 - Nothing yet: in the middle "Ask about your vault" in `text_muted`.
+
+## Widgets
+
+The icon of a widget everywhere is `Extensions`. All (c).
+
+- **Tab.** Under the view header a bar, 36 high, `background`, a line of 1 in `border` below, padding 8. Left: `ChevronLeft`,
+  "Version 3" in `text_muted` at `FONT_UI_SMALL`, `ChevronRight` (a step that is not possible is faint); for an older version
+  "Restore" and "Newest" as text buttons in `accent_text`. With one version there are no arrows and no number. Right: the errors as
+  `Error` and "2 errors" in `error`, "Change" with `Robot`, `Ellipsis`. Under 420 wide the buttons have only their icons.
+  The widget fills the rest.
+- **The list of errors** hangs under its button, 360 wide, 240 high at most, `surface`, `RADIUS_M`, a border of 1: one row per error,
+  monospace 12, three lines at most; below, after a line, "Ask the agent to fix it".
+- **In a note.** The frame of a card: a border of 1 in `border`, `RADIUS_M`. Its bar, 28 high, `surface`: the icon of 14 in `text_muted`,
+  the name in `text` at `FONT_UI_SMALL`, then the name of its state in `text_muted`. Below it the widget.
+- **Panel.** The head and the filter field as in the panel "Bookmarks", at the right of the head `Add` ("New widget"). A row, 28 high:
+  the icon, the name, at the right its folder in `text_faint` when it is not `Widgets`; under the pointer instead `Note`
+  ("Insert into note") and `Ellipsis`. A widget that is open in the active tab has the fill of a selected row.
+- **The empty panel**: the icon at 32 in `text_faint`, "No widgets yet", in `text_muted` "An agent builds small tools for your vault: a habit
+  tracker, a packing list, a chart of your notes.", and a button "New widget". Without an agent that is ready the sentence says "An
+  agent makes the widgets. Install Claude Code, Codex or notagent-lite and turn it on." and the button "Open settings".
+- **Loading or no web view**: the stand-in of a page with the icon and the reason, no address.

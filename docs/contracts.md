@@ -6646,3 +6646,136 @@ impl CanvasDoc {
 - A drawing is hit only within 8 board units of its ink, or anywhere in its box while it is selected. Cards behind a
   drawing stay usable.
 
+
+## Stage 22: widgets (olivin-widgets, olivin-web-view, olivin-agents, olivin-agent-api, olivin)
+
+A widget is a small tool an agent writes for the user: a tracker, a checklist, a form, a chart. It is a file of the
+vault, runs in a tab or in a note, keeps what the user enters, and is used again. The idea comes from the HTML widgets
+of Pi Roam (MIT, `apps/roam/plugins/html-widgets`): one HTML document in a sandboxed frame, one JSON state that
+outlives its versions, every version kept, errors that go back to the agent. Different here: files of the vault instead
+of a server, no network, one user, several states for one widget.
+
+**An agent must be there.** Making and changing widgets needs an agent that is on and whose program is on this computer
+(`Workspace::agents_ready`). Without one the app offers no new widget and says what is missing. A widget that is in the
+vault opens and works without an agent.
+
+**Files.**
+
+| File | What it is |
+|---|---|
+| `Widgets/Trip.widget` | The widget: one whole HTML document, written by the agent. A widget works in any folder; `Widgets` is where new ones go. |
+| `Widgets/Trip.widget.json` | Its state, written by the app and by agents: `{"default": {…}, "Lisbon": {…}}`. Made with the first change. The member `default` is the state of the tab and of `![[Trip.widget]]`; `![[Trip.widget#Lisbon]]` uses `Lisbon`. |
+| `<data folder>/widget-versions/<vault id>/` | Every version, a store of `olivin_vault::Snapshots` that is never pruned; beside the snapshots, outside the vault. |
+
+A state file that is no JSON object of objects is never written over: the widget is shown with a sentence instead of
+its content until the file is repaired. A widget over `HTML_MAX` is not run and says so.
+
+### olivin-widgets
+
+No gpui, no window, no file access. `lib.rs` has the model: `is_widget`, `state_path`, `widget_of_state`, `States`, `Op`,
+`Message` (from the page), `Look`, `GUIDE`. `shell.rs` has the page: `shell()`, `Post` (to the page), `script(&Post)`.
+
+**The shell.** One constant HTML page, the same for every widget. It holds one `<iframe sandbox="allow-scripts">` whose
+document is the bridge, the base style and then the widget's own HTML; a doctype of the widget stays in front, so that
+the page is not in quirks mode.
+
+- **Sealed off.** The Content Security Policy of the shell and of the frame: `default-src 'none'`; scripts and styles
+  inline and `'unsafe-eval'`; pictures, media and fonts `data:` and `blob:`; workers `blob:`. No address of the network, no
+  frame in the frame, no form action, no base. The frame is not `allow-same-origin`: it cannot read the shell. The widget
+  can send any message a bridge can send, so nothing a message does may need trust.
+- **`olivine`**, frozen, is there before the first script of the widget:
+  - `state.value` (`undefined` until loaded), `state.get()` (a promise), `state.watch(fn)` (calls `fn(state)` at once when loaded and after
+    every change; gives a function that ends it), `state.change(fn)` (`fn` gets a draft; what it changed is shown at once
+    and sent as ops; the promise is fulfilled when it is saved, and rejected and taken back when it is refused).
+  - A change is what differs between the draft and the state before: a member that is new or different is a `set`, one that
+    is gone a `delete`, objects are compared member by member, an array counts as one value. Changes that wait for their
+    answer stay on top of a state that comes in.
+  - `send(value)`: a promise, fulfilled when the value stands in the message field of the agent.
+- `console.error`, uncaught errors, rejected promises and resources the policy blocked become `Error`, 2,000 characters at most.
+- `Height` when the height of the content changes, measured so that it also gets smaller. `Wheel` for a wheel that nothing
+  in the widget scrolls.
+- The base style: the variables of `Look` (`--background`, `--surface`, `--control`, `--border`, `--text`, `--text-muted`, `--accent`,
+  `--error`, `--font`), `color-scheme`, the font at 14 px, the text and background of the app, a margin of 16. `Post::Look`
+  changes them without a reload.
+- `Post::Place`: in a note only a part of the widget may be seen. The native view covers that part, and the shell moves the
+  frame inside it, so that the widget is cut and not squeezed.
+
+### olivin-web-view: the frame of a widget
+
+`WidgetFrame` (`widget.rs`) is an entity beside `WebView` and shares with it the native view, the three-way rule of being
+shown, the place and the stand-in. Its API stands in the file.
+
+- The native view is made when the frame is painted the first time while it may be shown: a note with ten widgets does not
+  start ten pages at once.
+- Its page is `shell()`. It loads nothing else: every navigation, new window and download is refused. `WebView` gets none
+  of this: a web page still has no way to send a message to the app.
+- The frame keeps the HTML, the look and the state it was given last and posts them after `Ready`; `open` with other HTML runs
+  the new one, `open` with the same HTML does nothing.
+- It keeps `Ready`, `Height` and `Answer` for itself (`height()` changes with `cx.notify()`), and emits the other messages.
+- The stand-in of a widget has no address: `Extensions` and the reason there is no native view.
+- With the feature `test-support` a frame has no native view; `WidgetFrame::posts` gives what was posted, and
+  `WidgetFrame::receive` takes a message as from the page.
+
+### olivin (the app): the documents
+
+`widgets.rs`. One document per widget file, made with its first frame, gone with its last: the HTML, the `States`, the
+errors, the frames with the name of their state.
+
+- **The file changes** (an agent, another program, a restored version): every frame runs the new HTML; the errors are
+  cleared; the state stays. **The state file changes** from outside: every frame gets the new state, nothing runs again.
+- **A change of the page** goes into `States`, then to every frame with the same state name, then `settle`. The state file is
+  written at most 500 ms after the first change that is not written, at `save_all`, and before the last frame goes. A state file
+  that changed on disk since it was read is not lost: the ops that wait are applied to the new text.
+- **Look** from `theme(cx)` and the font of the interface, for every frame whenever they change.
+- **Versions.** The text of a widget is kept in the store when its document is made and when the file changes; the same
+  text twice in a row is one version. The oldest is version 1.
+- **Moving** a widget moves its state file and its versions; **deleting** it deletes its state file the same way (trash or not);
+  the versions stay.
+- A `Send` goes to `ask_agent` as `From the widget Trip:` and the JSON; without an agent that is ready it is refused with
+  "No agent is on". A `Wheel` scrolls the note a widget stands in and does nothing in a tab.
+
+### olivin (the app): the tab
+
+`TabKind::Widget(WidgetTab)`, target `Target::File`. Look: `docs/design.md`, "Widgets".
+
+- The bar steps through the versions; an older version is run read-only for its data (`Change` is refused with "This is an
+  older version") and has a button "Restore", which writes its text to the file as the newest version.
+- With errors: their count; a click opens the list, with "Ask the agent to fix it": `ask_agent("Fix the errors of this
+  widget.")`. "Change" is `ask_agent("Change this widget: ")`. Both only while `agents_ready()`.
+- The menu: "Insert into note", "Duplicate", "Clear saved data" (a second click clears the state `default` and writes),
+  "Delete".
+
+### olivin (the app): in a note
+
+`widget_embed.rs`. `![[Trip.widget]]` shows the widget in the note, as high as its content, at least 60 and at most 900, then it scrolls inside; 240 until the
+height is known. Over it a bar with its name, and the name of its state when it has one; a click on the name opens the tab.
+The frame of a link stays while the note is edited around it. In a page preview, on a whiteboard, in slides and in a
+printed note a widget is its name.
+
+### olivin (the app): the library
+
+`widgets_panel.rs`, the panel "Widgets" at the left, there while `Workspace::widgets_on()`.
+
+- All widgets of the vault by name, a field that filters them, for each: open (click; with the secondary key in a new tab), "Insert into
+  note", and the menu with "Open", "Insert into note", "Duplicate", "Delete".
+- "New widget" (`widget:new`, also in the head of the panel): `ask_agent("Make a widget: ")` in a new conversation. Without an
+  agent that is ready: the settings page "Agents", and the notice "An agent makes the widgets: install Claude Code, Codex
+  or notagent-lite and turn it on here".
+- "Insert into note" writes `![[Name.widget]]` (or the link format of the settings) on a line of its own at the caret of the note that is active
+  or was active last; without one, a notice.
+- "Duplicate" copies the HTML to a free name in the same folder, without the state, and opens the copy.
+
+### olivin (the app): with the agent
+
+`widget_agent.rs`. `ask_agent` shows the panel with its conversation and puts the text behind what is written there; nothing is sent
+by itself, because a widget may come from somebody else's vault. A widget that a running turn made is shown once, in a tab
+at the right when the active tab is the conversation, else in the focused group. The active widget goes along as
+`Attached::Widget` with its errors.
+
+The system prompt of all three agents holds `olivin_widgets::GUIDE` after its first lines, the same text in every start.
+
+### The agent API
+
+`widgets.errors(path)`: `{"errors": ["…"]}`, empty also when the widget is not open. `widgets.run(path, code)`: runs the body of an async
+function in an open widget and answers `{"value": …}`; `failed` when it throws, when no place shows the widget, or after 10 seconds.
+Files are read and written with `files.*`. The skill has the guide as `skills/olivine/widgets.md`, the same text as `GUIDE`.

@@ -282,6 +282,8 @@ impl Workspace {
             || self.tab_menu_open()
             || (self.panel_shown(PanelKind::Search) && self.search.as_ref().is_some_and(|panel| panel.read(cx).menu_open()))
             || (self.panel_shown(PanelKind::Bookmarks) && self.bookmarks.read(cx).covers_content())
+            || (self.panel_shown(PanelKind::Widgets) && self.library.covers_content())
+            || self.widgets.covers_content()
             || (self.panel_shown(PanelKind::Files) && self.sidebar.read(cx).covers_content())
             || (self.panel_shown(PanelKind::Properties) && self.properties.read(cx).all.menu_open())
             || self.preview_shown()
@@ -314,10 +316,14 @@ impl Workspace {
     }
 
     pub(super) fn sync_web_visibility(&self, cx: &mut Context<Self>) {
-        if !self.tabs.iter().any(|tab| matches!(tab.kind, TabKind::Web(_))) {
+        let native = |tab: &Tab| {
+            matches!(tab.kind, TabKind::Web(_) | TabKind::Widget(_)) || tab.note_widgets.frames().next().is_some()
+        };
+        if !self.tabs.iter().any(native) {
             return;
         }
         let covered = self.content_covered(cx);
+        self.sync_widget_visibility(covered, cx);
         for (index, tab) in self.tabs.iter().enumerate() {
             if let TabKind::Web(web) = &tab.kind {
                 let shown = self.tab_is_shown(index, tab) && !covered;

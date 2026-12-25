@@ -116,7 +116,7 @@ fn opening_an_empty_dock_restores_its_default_panels_without_duplicates(cx: &mut
         drop_panel(view, id, middle);
     }
     let empty = layout(view, &ws);
-    assert_eq!(empty["docks"]["left"], json!([]));
+    assert_eq!(empty["docks"]["left"][0]["panels"], json!(["widgets"]), "only the panel that is not there");
     assert_eq!(empty["docks"]["left_shown"], false);
     assert_eq!(empty["docks"]["right"][0]["panels"].as_array().unwrap().len(), 10);
 

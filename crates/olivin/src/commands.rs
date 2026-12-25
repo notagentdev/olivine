@@ -117,6 +117,8 @@ commands! {
     AgentOpenTab, "agent:open-tab", "Agent: Open conversation in a tab", None;
     AgentAskSelection, "agent:ask-selection", "Agent: Ask about the selection", None;
     AgentStop, "agent:stop", "Agent: Stop", None;
+    NewWidget, "widget:new", "Widgets: New widget", None;
+    ShowWidgets, "widget:show", "Widgets: Show widgets", None;
     ShowBookmarks, "bookmarks:open", "Show bookmarks", None;
     BookmarkCurrentView, "bookmarks:bookmark-current-view", "Bookmark the active tab", None;
     BookmarkCurrentSearch, "bookmarks:bookmark-current-search", "Bookmark the current search", None;

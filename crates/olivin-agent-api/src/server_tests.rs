@@ -612,7 +612,7 @@ fn built_in_methods_and_event_filtering_and_queuing() {
     let mut client = h.connect();
 
     let list = client.call("app.methods", Map::new()).unwrap();
-    assert_eq!(list.as_array().unwrap().len(), 45);
+    assert_eq!(list.as_array().unwrap().len(), 47);
 
     // Unknown event kind refused.
     assert!(matches!(
@@ -681,7 +681,7 @@ fn changed_agents_file_takes_effect_without_restart() {
     agents.save_to(&h.agents_file).unwrap();
 
     let list = client.call("app.methods", Map::new()).unwrap();
-    assert_eq!(list.as_array().unwrap().len(), 45);
+    assert_eq!(list.as_array().unwrap().len(), 47);
 
     agents.profiles.clear();
     agents.save_to(&h.agents_file).unwrap();

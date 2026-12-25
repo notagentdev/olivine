@@ -368,6 +368,21 @@ const METHODS: &[Method] = &[
             param("attribute", ParamKind::Text, false, None, "Name of the attribute"),
         ],
     },
+    Method {
+        name: "widgets.errors",
+        access: Access::Read,
+        summary: "Read what a widget hit since its last change",
+        params: &[param("path", ParamKind::Text, true, Some(Resource::Path), "Widget path")],
+    },
+    Method {
+        name: "widgets.run",
+        access: Access::Control,
+        summary: "Run JavaScript in an open widget and read what it returns",
+        params: &[
+            param("path", ParamKind::Text, true, Some(Resource::Path), "Widget path"),
+            param("code", ParamKind::Text, true, None, "Body of an async function"),
+        ],
+    },
     Method { name: "settings.get", access: Access::Read, summary: "Read app settings", params: &[] },
     Method {
         name: "settings.set",
