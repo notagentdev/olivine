@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use base64::Engine;
 use serde_json::{Map, Value, json};
@@ -11,11 +12,16 @@ use crate::{
     StartOptions, StepKind, TurnEnd,
 };
 
-/// The same text in every start, so that the prompt cache holds. What changes goes into the message.
-pub(crate) const SYSTEM_PROMPT: &str = "You work inside an Olivine vault: a folder of Markdown notes. \
+/// The lines the drivers had before the widgets, then the guide to them.
+const SYSTEM_LINES: &str = "You work inside an Olivine vault: a folder of Markdown notes. \
 Name a note as [[Name]], the file name without .md. \
 When the folder has a CLAUDE.md or an AGENTS.md, read it first. \
-A message may start with an <olivine-context> block: the note the user has open, the lines they selected, or folders they attached.";
+A message may start with an <olivine-context> block: the note or the widget the user has open, the lines they \
+selected, or folders they attached.";
+
+/// The same text in every start, so that the prompt cache holds. What changes goes into the message.
+pub(crate) static SYSTEM_PROMPT: LazyLock<String> =
+    LazyLock::new(|| format!("{SYSTEM_LINES}\n\n{}", olivin_widgets::GUIDE));
 
 const REFUSED: &str = "The user refused this.";
 
@@ -40,7 +46,7 @@ pub(crate) fn args(options: &StartOptions) -> Vec<String> {
         "--setting-sources",
         "user",
         "--append-system-prompt",
-        SYSTEM_PROMPT,
+        SYSTEM_PROMPT.as_str(),
     ]
     .into_iter()
     .map(str::to_owned)

@@ -427,6 +427,15 @@ fn the_context_answer_gives_the_percent() {
 }
 
 #[test]
+fn the_prompt_keeps_its_lines_and_ends_with_the_guide_to_widgets() {
+    let prompt = &*claude::SYSTEM_PROMPT;
+    assert!(prompt.starts_with("You work inside an Olivine vault"));
+    assert!(prompt.contains("the note or the widget the user has open"));
+    assert!(prompt.contains("\n\n# Widgets\n"), "an empty line, then the guide");
+    assert!(prompt.ends_with(olivin_widgets::GUIDE));
+}
+
+#[test]
 fn the_start_always_holds_setting_sources_user() {
     let mut cases = Vec::new();
     for rights in [Rights::AskFirst, Rights::EditFreely] {
@@ -443,7 +452,7 @@ fn the_start_always_holds_setting_sources_user() {
         assert_eq!(args.iter().filter(|arg| arg.starts_with("--setting-sources")).count(), 1);
         assert_eq!(args.first().map(String::as_str), Some("-p"));
         let prompt = args.iter().position(|arg| arg == "--append-system-prompt").expect("prompt");
-        assert_eq!(args.get(prompt + 1).map(String::as_str), Some(claude::SYSTEM_PROMPT));
+        assert_eq!(args.get(prompt + 1).map(String::as_str), Some(claude::SYSTEM_PROMPT.as_str()));
         assert_eq!(args.contains(&"--resume=abc".to_owned()), case.resume.is_some());
         let mode = if case.rights == Rights::AskFirst { "default" } else { "acceptEdits" };
         assert!(args.windows(2).any(|pair| pair[0] == "--permission-mode" && pair[1] == mode));

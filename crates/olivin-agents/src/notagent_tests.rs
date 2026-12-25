@@ -847,7 +847,7 @@ fn the_start_always_holds_no_trust_and_the_extension() {
         let file = data.path().join("app").join("notagent-ask.mjs");
         assert_eq!(args.get(at + 1).map(String::as_str), file.to_str());
         let prompt = args.iter().position(|arg| arg == "--append-system-prompt").expect("prompt");
-        assert_eq!(args.get(prompt + 1).map(String::as_str), Some(SYSTEM_PROMPT));
+        assert_eq!(args.get(prompt + 1).map(String::as_str), Some(SYSTEM_PROMPT.as_str()));
         let session = args.iter().position(|arg| arg == "--session-id");
         assert_eq!(
             session.and_then(|at| args.get(at + 1)).map(String::as_str),

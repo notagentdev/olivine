@@ -186,7 +186,7 @@ pub struct AgentView {
     context: Vec<Attached>,
     /// Chips the user took away; they stay away until the message is sent.
     removed: Vec<Attached>,
-    /// The note that went along with the message before: it does not go along again.
+    /// The note or the widget that went along with the message before: it does not go along again.
     last_note: Option<Attached>,
     /// The counts and diffs of ended turns, by turn.
     worked: HashMap<usize, Rc<Worked>>,
@@ -295,8 +295,8 @@ impl AgentView {
         }
     }
 
-    /// The chips: what may go along, without those the user took away and the note of the message before, then
-    /// what the user pasted or dropped.
+    /// The chips: what may go along, without those the user took away and the note or widget of the message
+    /// before, then what the user pasted or dropped. A widget with new errors has other chips, so it goes again.
     fn chips(&self) -> Vec<Attached> {
         self.context
             .iter()
@@ -561,7 +561,8 @@ impl AgentView {
             // A command takes only its pictures: notes, lines and folders stay for the next message.
             self.added.retain(|part| !matches!(part, Attached::Image(_)));
         } else {
-            self.last_note = attached.iter().find(|part| matches!(part, Attached::Note(_))).cloned();
+            self.last_note =
+                attached.iter().find(|part| matches!(part, Attached::Note(_) | Attached::Widget { .. })).cloned();
             self.removed.clear();
             self.added.clear();
         }

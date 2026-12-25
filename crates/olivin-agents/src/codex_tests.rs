@@ -276,7 +276,7 @@ fn every_thread_and_every_turn_names_policy_and_sandbox() {
                 assert_eq!(thread["params"]["approvalPolicy"], "on-request");
                 assert_eq!(thread["params"]["sandbox"], sandbox(rights).0);
                 assert_eq!(thread["params"]["cwd"], "/work");
-                assert_eq!(thread["params"]["developerInstructions"], crate::claude::SYSTEM_PROMPT);
+                assert_eq!(thread["params"]["developerInstructions"], crate::claude::SYSTEM_PROMPT.as_str());
                 assert_eq!(thread["params"].get("model").and_then(Value::as_str), model.as_deref());
                 assert_eq!(thread["params"].get("threadId").and_then(Value::as_str), resume.as_deref());
 

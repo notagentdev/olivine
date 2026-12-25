@@ -488,6 +488,36 @@ fn a_chip_taken_away_stays_away_until_sent_and_a_note_goes_along_once(cx: &mut T
 }
 
 #[gpui::test]
+fn a_widget_goes_along_again_only_with_new_errors(cx: &mut TestAppContext) {
+    let mut ui = open(cx);
+    let view = ui.view.clone();
+    let path = VaultPath::new("Widgets/Trip.widget").expect("path");
+    let widget = |errors: &[&str]| Attached::Widget {
+        path: path.clone(),
+        errors: errors.iter().map(|error| (*error).to_owned()).collect(),
+    };
+    let attach = |ui: &mut Ui<'_>, part: &Attached| {
+        let part = part.clone();
+        ui.cx.update(|_, app| view.update(app, |view, cx| view.attach(vec![part], cx)));
+        ui.paint();
+    };
+    attach(&mut ui, &widget(&[]));
+    assert_eq!(ui.read(|view| view.chips()), [widget(&[])]);
+    ui.send("one");
+    assert!(ui.user_texts()[0].contains("Open widget: Widgets/Trip.widget"));
+    assert!(ui.read(|view| view.chips()).is_empty(), "a widget without errors does not go along again");
+    ui.push(Event::TurnEnded(TurnEnd::Done));
+    attach(&mut ui, &widget(&["TypeError: trip is not defined"]));
+    assert_eq!(ui.read(|view| view.chips()), [widget(&["TypeError: trip is not defined"])], "new errors go along");
+    ui.send("two");
+    assert!(ui.user_texts()[1].contains("Errors of the widget:\n- TypeError: trip is not defined"));
+    assert!(ui.read(|view| view.chips()).is_empty(), "the same errors stay away");
+    ui.push(Event::TurnEnded(TurnEnd::Done));
+    attach(&mut ui, &widget(&["Error: a second one"]));
+    assert_eq!(ui.read(|view| view.chips()).len(), 1, "other errors go along again");
+}
+
+#[gpui::test]
 fn a_model_is_chosen_before_the_first_message(cx: &mut TestAppContext) {
     let mut ui = open(cx);
     // The models the app kept from the program's last start.

@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{AgentKind, Change, Command, Doing, Event, Model, Request, Rights, StepKind, TurnEnd};
 
+/// The longest error that goes along, in characters.
+const ERROR_MAX: usize = 500;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Attached {
     Note(VaultPath),
@@ -367,13 +370,33 @@ fn compose(message: &str, attached: &[Attached]) -> String {
                 text.push_str(&format!("Selected lines {first}-{last} of {path}:\n{lines}\n"));
             }
             Attached::Folder(path) => text.push_str(&format!("Folder: {path}\n")),
-            Attached::Widget { path, .. } => text.push_str(&format!("Open widget: {path}\n")),
+            Attached::Widget { path, errors } => {
+                text.push_str(&format!("Open widget: {path}\n"));
+                if let Some(state) = olivin_widgets::state_path(path) {
+                    text.push_str(&format!("Its state is the file {state}\n"));
+                }
+                if !errors.is_empty() {
+                    text.push_str("Errors of the widget:\n");
+                    for error in errors {
+                        text.push_str(&format!("- {}\n", one_line(error)));
+                    }
+                }
+            }
             Attached::Image(_) => {}
         }
     }
     text.push_str("</olivine-context>\n\n");
     text.push_str(message);
     text
+}
+
+/// One error as one line of at most 500 characters.
+fn one_line(error: &str) -> String {
+    error
+        .chars()
+        .take(ERROR_MAX)
+        .map(|character| if character == '\n' || character == '\r' { ' ' } else { character })
+        .collect()
 }
 
 /// "Read 4 notes, ran 1 search".

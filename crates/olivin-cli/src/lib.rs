@@ -410,3 +410,7 @@ fn pretty(value: &Value) -> String {
 
 #[cfg(test)]
 mod run_tests;
+
+#[cfg(test)]
+#[path = "skill_tests.rs"]
+mod skill_tests;

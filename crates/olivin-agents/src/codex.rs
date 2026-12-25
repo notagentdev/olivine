@@ -176,7 +176,7 @@ impl Codex {
                 Rights::AskFirst => "read-only",
                 Rights::EditFreely => "workspace-write",
             },
-            "developerInstructions": SYSTEM_PROMPT,
+            "developerInstructions": SYSTEM_PROMPT.as_str(),
         });
         let resume = self.resume.clone();
         if let Some(object) = params.as_object_mut() {

@@ -45,6 +45,37 @@ fn note() -> Attached {
     Attached::Note(VaultPath::new("Sun.md").unwrap())
 }
 
+fn widget(errors: &[&str]) -> Attached {
+    Attached::Widget {
+        path: VaultPath::new("Widgets/Trip.widget").unwrap(),
+        errors: errors.iter().map(|error| (*error).to_owned()).collect(),
+    }
+}
+
+#[test]
+fn a_widget_goes_with_its_state_and_its_errors_one_line_each() {
+    let mut conversation = Conversation::new(AgentKind::ClaudeCode);
+    let text = conversation.ask("Fix it".into(), vec![widget(&[])]).unwrap();
+    assert_eq!(
+        text,
+        "<olivine-context>\nOpen widget: Widgets/Trip.widget\n\
+Its state is the file Widgets/Trip.widget.json\n</olivine-context>\n\nFix it"
+    );
+    conversation.apply(Event::TurnEnded(TurnEnd::Done));
+    let long = "x".repeat(600);
+    let text = conversation.ask("Again".into(), vec![widget(&["TypeError: a is not a function", "one\ntwo"])]).unwrap();
+    assert!(
+        text.contains(
+            "Errors of the widget:\n- TypeError: a is not a function\n- one two\n</olivine-context>\n\nAgain"
+        ),
+        "{text}"
+    );
+    conversation.apply(Event::TurnEnded(TurnEnd::Done));
+    let text = conversation.ask("Long".into(), vec![widget(&[&long])]).unwrap();
+    assert!(text.contains(&format!("- {}\n", "x".repeat(500))), "cut to 500 characters: {text}");
+    assert!(!text.contains(&"x".repeat(501)));
+}
+
 #[test]
 fn a_command_goes_out_without_the_open_note() {
     let picture = Attached::Image(PathBuf::from("/tmp/a.png"));

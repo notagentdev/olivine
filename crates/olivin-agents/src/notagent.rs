@@ -36,7 +36,7 @@ pub(crate) fn args(options: &StartOptions) -> Result<Vec<String>, AgentError> {
         .map(str::to_owned)
         .chain([file.to_string_lossy().into_owned()])
         .collect();
-    args.extend(["--append-system-prompt".to_owned(), SYSTEM_PROMPT.to_owned()]);
+    args.extend(["--append-system-prompt".to_owned(), SYSTEM_PROMPT.clone()]);
     if let Some(session) = options.resume.as_deref().filter(|session| !session.is_empty()) {
         args.extend(["--session-id".to_owned(), session.to_owned()]);
     }
