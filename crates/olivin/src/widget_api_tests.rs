@@ -6,6 +6,8 @@ use serde_json::{Map, Value, json};
 
 use crate::ui_tests::{Fixture, opening, start, workspace};
 use crate::workspace::Workspace;
+use olivin_core::VaultPath;
+use olivin_widgets::{Message, Post};
 
 const WIDGET: &str = "Widgets/Trip.widget";
 const NOTE: &str = "notes/a.md";
@@ -80,4 +82,30 @@ fn running_code_in_a_widget_without_a_place_fails_and_the_path_is_checked_first(
     assert_eq!(code(call(cx, &ws, "widgets.run", &wrong)).0, ErrorCode::InvalidParams);
     let gone = [("path", json!(MISSING)), ("code", json!("return 1;"))];
     assert_eq!(code(call(cx, &ws, "widgets.run", &gone)).0, ErrorCode::NotFound);
+}
+
+#[gpui::test]
+fn code_runs_in_the_open_widget_and_its_value_or_its_error_comes_back(cx: &mut TestAppContext) {
+    let (_fixture, ws, cx) = setup(cx);
+    let path = VaultPath::new(WIDGET).unwrap();
+    ws.update_in(cx, |ws, window, cx| ws.open_path(&path, window, cx));
+    cx.run_until_parked();
+    let mut run = |value: Option<Value>, error: Option<&str>| {
+        let answered = send(cx, &ws, "widgets.run", args(&[("path", json!(WIDGET)), ("code", json!("return 1;"))]));
+        cx.run_until_parked();
+        ws.update(cx, |ws, cx| {
+            let frame = ws.widget_frame_of(&path, cx).unwrap();
+            frame.update(cx, |frame, cx| {
+                let id = frame.posts().iter().rev().find_map(|post| match post {
+                    Post::Run { id, code } if code == "return 1;" => Some(*id),
+                    _ => None,
+                });
+                frame.receive(Message::Answer { id: id.unwrap(), value, error: error.map(str::to_owned) }, cx);
+            });
+        });
+        cx.run_until_parked();
+        answered.take().expect("the call is answered")
+    };
+    assert_eq!(run(Some(json!(1)), None).unwrap(), json!({ "value": 1 }));
+    assert_eq!(code(run(None, Some("boom"))), (ErrorCode::Failed, "boom".to_owned()));
 }

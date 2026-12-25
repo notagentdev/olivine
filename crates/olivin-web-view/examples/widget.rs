@@ -26,6 +26,17 @@ const PROBE: &str = r#"<!doctype html>
   fetch("https://example.invalid/data").catch(() => {});
   setTimeout(() => { throw new Error("probe uncaught error"); }, 0);
 </script>
+<script>let probeSyntax = ;</script>
+"#;
+
+/// Scripts in front of the doctype, where a careless reader sees only a comment, and a frame in the frame.
+const HOSTILE: &str = r#"<!--><script>window.first = typeof olivine;</script><!-- --><!doctype html>
+<p>Hostile</p>
+<script>
+  window.nested = "nothing";
+  addEventListener("message", (event) => { if (event.data === "nested") window.nested = "ran"; });
+</script>
+<iframe srcdoc="<script>parent.postMessage('nested', '*')</script>"></iframe>
 "#;
 
 /// The app around the frame: it keeps the state, settles changes and sends, and refuses a change of `refuse`.
@@ -252,14 +263,18 @@ async fn prove(checks: &mut Checks, cx: &mut AsyncApp) {
     let early = checks.run("await new Promise((r) => setTimeout(r, 200)); return window.early", cx).await;
     checks.check("olivine is there before the widget's first script", early == Ok(json!("object")), &early);
 
-    let wanted = ["probe console error", "probe uncaught error", "example.invalid"];
+    let wanted = ["probe console error", "probe uncaught error", "example.invalid", "SyntaxError"];
     let all = checks
         .until(cx, 3, |checks, cx| {
             let errors = checks.errors(cx);
             wanted.iter().all(|want| errors.iter().any(|error| error.contains(want)))
         })
         .await;
-    checks.check("an uncaught error, console.error and a blocked fetch come out as errors", all, checks.errors(cx));
+    checks.check(
+        "an uncaught error, console.error, a blocked fetch and a syntax error come out as errors",
+        all,
+        checks.errors(cx),
+    );
 
     let moved = checks
         .run(
@@ -287,6 +302,19 @@ async fn prove(checks: &mut Checks, cx: &mut AsyncApp) {
         "localStorage throws or is empty",
         storage == Ok(json!("throws")) || storage == Ok(json!(0)),
         &storage,
+    );
+
+    checks.update(cx, |frame, cx| frame.open(HOSTILE, cx));
+    let hostile = checks
+        .run(
+            "await new Promise((r) => setTimeout(r, 600)); return [window.first, typeof RTCPeerConnection, window.nested]",
+            cx,
+        )
+        .await;
+    checks.check(
+        "nothing runs before the bridge, no WebRTC, no frame in the frame",
+        hostile == Ok(json!(["object", "undefined", "nothing"])),
+        &hostile,
     );
 
     let value = checks.run("return 6 * 7", cx).await;

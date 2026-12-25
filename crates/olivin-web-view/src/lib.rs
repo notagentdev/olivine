@@ -43,6 +43,8 @@ pub(crate) trait NativeView {
     fn focus_parent(&self);
     fn load(&self, address: &str);
     fn evaluate(&self, script: &str);
+    /// The shell of a widget may load one more frame: the one it makes for the widget it is about to open.
+    fn allow_frame(&self) {}
     /// Runs `script` and sends the JSON of its value. Dropping `answer` unsent means the page ended.
     fn run(&self, script: &str, answer: Sender<String>);
 }

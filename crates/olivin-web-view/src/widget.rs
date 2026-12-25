@@ -74,7 +74,11 @@ impl WidgetFrame {
         if self.ready
             && let Some(host) = &self.host
         {
-            host.borrow().native().evaluate(&script(&post));
+            let host = host.borrow();
+            if matches!(post, Post::Open { .. }) {
+                host.native().allow_frame();
+            }
+            host.native().evaluate(&script(&post));
         }
         #[cfg(any(test, feature = "test-support"))]
         self.posts.push(post);

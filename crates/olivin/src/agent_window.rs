@@ -114,10 +114,12 @@ impl Workspace {
         self.settings.as_ref().map(|(_, settings)| settings.agent_window.clone()).unwrap_or_default()
     }
 
-    /// The first agent that is on.
+    /// The first agent that is on and whose program was found, else the first that is on.
     fn agent_kind(&self) -> Option<AgentKind> {
         let stored = self.agent_setting();
-        AgentKind::ALL.into_iter().find(|kind| agent_on(&stored, *kind))
+        let found = |kind| self.agents.found.iter().flatten().any(|(other, found)| *other == kind && found.is_ok());
+        let on = || AgentKind::ALL.into_iter().filter(|kind| agent_on(&stored, *kind));
+        on().find(|kind| found(*kind)).or_else(|| on().next())
     }
 
     /// Whether any agent is on: only then are the panel, the tab, the ribbon button and the commands there.

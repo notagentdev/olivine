@@ -135,7 +135,7 @@ fn duplicate_copies_the_widget_without_its_state_and_opens_the_copy(cx: &mut Tes
     let (ws, cx, _) = open(cx, &fixture, json!({}));
     show(cx);
     click(cx, "widget-more-2");
-    click(cx, "widget-menu-2");
+    click(cx, "library-menu-2");
     assert_eq!(disk(&fixture, "Widgets/Trip 1.widget"), "<p>trip</p>");
     assert!(!fixture.root.join("Widgets/Trip 1.widget.json").exists(), "the state stays with the original");
     assert!(fixture.root.join("Widgets/Trip.widget.json").exists());
@@ -151,9 +151,9 @@ fn delete_by_the_menu_removes_the_widget(cx: &mut TestAppContext) {
     right_click(cx, "widget-row-0");
     assert!(cx.read(|app| ws.read(app).library.covers_content()), "the menu lies over the content");
     for item in 0..4 {
-        bounds(cx, &format!("widget-menu-{item}"));
+        bounds(cx, &format!("library-menu-{item}"));
     }
-    click(cx, "widget-menu-3");
+    click(cx, "library-menu-3");
     assert!(!fixture.root.join("Widgets/Habits.widget").exists());
     assert_eq!(list(cx, &ws), ["Other/Plan.widget", "Widgets/Trip.widget"]);
 }

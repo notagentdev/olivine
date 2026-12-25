@@ -8,8 +8,9 @@
   const inline = (value) =>
     JSON.stringify(value).replace(/[<>&\u2028\u2029]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
   const attribute = (text) => text.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
-  // Only white space and comments may come before a doctype; the widget's stays in front.
-  const DOCTYPE = /^(?:\s|<!--[\s\S]*?-->)*<!doctype\s+html\b[^>]*>/i;
+  // Only white space and comments may come before a doctype; the widget's stays in front. A comment ends here where the
+  // parser ends it (`<!-->`, `--!>` too), so that nothing that runs can hide in front of the policy.
+  const DOCTYPE = /^(?:\s|<!--(?!-?>)(?:(?!--!?>)[\s\S])*-->)*<!doctype\s+html\b[^>]*>/i;
   const BASE = "html{font:14px var(--font);color:var(--text);background:var(--background)}body{margin:16px}";
 
   let frame = null;

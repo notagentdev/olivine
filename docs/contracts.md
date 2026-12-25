@@ -6682,7 +6682,9 @@ the page is not in quirks mode.
 - **Sealed off.** The Content Security Policy of the shell and of the frame: `default-src 'none'`; scripts and styles
   inline and `'unsafe-eval'`; pictures, media and fonts `data:` and `blob:`; workers `blob:`. No address of the network, no
   frame in the frame, no form action, no base. The frame is not `allow-same-origin`: it cannot read the shell. The widget
-  can send any message a bridge can send, so nothing a message does may need trust.
+  can send any message a bridge can send, so nothing a message does may need trust. WebRTC, which a policy does not reach,
+  is taken out by the bridge, and the native view loads one frame for each widget it opens and none that a widget makes
+  itself (Windows: the web view does not ask for frames, so a frame in the frame runs there, without the bridge).
 - **`olivine`**, frozen, is there before the first script of the widget:
   - `state.value` (`undefined` until loaded), `state.get()` (a promise), `state.watch(fn)` (calls `fn(state)` at once when loaded and after
     every change; gives a function that ends it), `state.change(fn)` (`fn` gets a draft; what it changed is shown at once
@@ -6692,6 +6694,8 @@ the page is not in quirks mode.
     answer stay on top of a state that comes in.
   - `send(value)`: a promise, fulfilled when the value stands in the message field of the agent.
 - `console.error`, uncaught errors, rejected promises and resources the policy blocked become `Error`, 2,000 characters at most.
+  WebKit tells "Script error." only for a script that throws while the widget loads; for one that does not parse the bridge
+  finds the reason.
 - `Height` when the height of the content changes, measured so that it also gets smaller. `Wheel` for a wheel that nothing
   in the widget scrolls.
 - The base style: the variables of `Look` (`--background`, `--surface`, `--control`, `--border`, `--text`, `--text-muted`, `--accent`,
@@ -6770,7 +6774,7 @@ printed note a widget is its name.
 ### olivin (the app): with the agent
 
 `widget_agent.rs`. `ask_agent` shows the panel with its conversation and puts the text behind what is written there; nothing is sent
-by itself, because a widget may come from somebody else's vault. A widget that a running turn made is shown once, in a tab
+by itself, because a widget may come from somebody else's vault. A widget that a running turn made (`AgentViewEvent::Edited`, `Changed`) is shown once, in a tab
 at the right when the active tab is the conversation, else in the focused group. The active widget goes along as
 `Attached::Widget` with its errors.
 

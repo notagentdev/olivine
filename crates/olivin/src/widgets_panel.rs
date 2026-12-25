@@ -156,7 +156,7 @@ impl Workspace {
                 )
             })
             .child(body)
-            .children(self.widget_menu(&colors, cx))
+            .children(self.library_menu(&colors, cx))
             .into_any_element()
     }
 
@@ -200,14 +200,14 @@ impl Workspace {
     }
 
     /// The menu of a row, over the panel.
-    fn widget_menu(&self, colors: &Theme, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    fn library_menu(&self, colors: &Theme, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let (_, at) = self.library.menu.as_ref()?;
         let items = MENU.iter().enumerate().map(|(item, label)| {
-            menu_item(format!("widget-menu-{item}"), *label, colors.text, colors)
+            menu_item(format!("library-menu-{item}"), *label, colors.text, colors)
                 .on_click(cx.listener(move |this, _, window, cx| this.choose_widget_menu(item, window, cx)))
         });
         Some(
-            named(menu_surface(colors).absolute().left(at.x).top(at.y), "widget-menu")
+            named(menu_surface(colors).absolute().left(at.x).top(at.y), "library-menu")
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     this.library.menu = None;
                     cx.notify();

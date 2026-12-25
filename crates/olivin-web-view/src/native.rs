@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::rc::Rc;
 
 use async_channel::Sender;
 use gpui::{Bounds, Context, Pixels, Window};
@@ -76,21 +77,30 @@ pub(crate) fn build(address: &str, window: &Window, cx: &mut Context<WebView>) -
         .with_url(if address.is_empty() { BLANK } else { address })
         .build_as_child(window)
         .map_err(|error| format!("Cannot open the native web view: {error}"))?;
-    Ok((Box::new(Child(view)), listen(receive, cx)))
+    Ok((Box::new(Child { view, frames: Rc::default() }), listen(receive, cx)))
 }
 
 /// The native view of a widget: the shell, loaded once, and a message handler that hears the shell only.
 pub(crate) fn build_widget(window: &mut Window, cx: &mut Context<WidgetFrame>) -> Result<Native, String> {
     let (send, receive) = async_channel::unbounded::<String>();
     let loaded = Cell::new(false);
+    let frames: Rc<Cell<u32>> = Rc::default();
+    let allowed = frames.clone();
     let view = hidden()
         .with_custom_protocol(SCHEME.to_owned(), |_, _| {
             let mut response = Response::new(Cow::Borrowed(olivin_widgets::shell().as_bytes()));
             response.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
             response
         })
-        // The shell once; then only the frame's own document, which the shell makes for every widget it opens.
-        .with_navigation_handler(move |address| address == FRAME || (address == SHELL && !loaded.replace(true)))
+        // The shell once; then one document of a frame for every widget the shell opens, none for a frame a widget
+        // makes itself: the bridge, which closes what the policy leaves open, is not in there.
+        .with_navigation_handler(move |address| match allowed.get().checked_sub(1) {
+            Some(left) if address == FRAME => {
+                allowed.set(left);
+                true
+            }
+            _ => address == SHELL && !loaded.replace(true),
+        })
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_ipc_handler(move |request| {
             if request.uri().to_string().starts_with(SHELL) {
@@ -100,14 +110,18 @@ pub(crate) fn build_widget(window: &mut Window, cx: &mut Context<WidgetFrame>) -
         .with_url(SHELL)
         .build_as_child(window)
         .map_err(|error| format!("Cannot open the native web view: {error}"))?;
-    Ok((Box::new(Child(view)), forward(receive, cx, WidgetFrame::receive_text)))
+    Ok((Box::new(Child { view, frames }), forward(receive, cx, WidgetFrame::receive_text)))
 }
 
-struct Child(wry::WebView);
+struct Child {
+    view: wry::WebView,
+    /// How many frames the shell of a widget may still load.
+    frames: Rc<Cell<u32>>,
+}
 
 impl NativeView for Child {
     fn set_bounds(&self, bounds: Bounds<Pixels>) -> bool {
-        self.0
+        self.view
             .set_bounds(Rect {
                 position: LogicalPosition::new(f64::from(bounds.origin.x), f64::from(bounds.origin.y)).into(),
                 size: LogicalSize::new(f64::from(bounds.size.width), f64::from(bounds.size.height)).into(),
@@ -116,28 +130,32 @@ impl NativeView for Child {
     }
 
     fn set_visible(&self, visible: bool) -> bool {
-        self.0.set_visible(visible).is_ok()
+        self.view.set_visible(visible).is_ok()
     }
 
     fn focus(&self) {
-        let _ = self.0.focus();
+        let _ = self.view.focus();
     }
 
     fn focus_parent(&self) {
-        let _ = self.0.focus_parent();
+        let _ = self.view.focus_parent();
     }
 
     fn load(&self, address: &str) {
-        let _ = self.0.load_url(address);
+        let _ = self.view.load_url(address);
+    }
+
+    fn allow_frame(&self) {
+        self.frames.set(self.frames.get().saturating_add(1));
     }
 
     fn evaluate(&self, script: &str) {
-        let _ = self.0.evaluate_script(script);
+        let _ = self.view.evaluate_script(script);
     }
 
     fn run(&self, script: &str, answer: Sender<String>) {
         // When the script cannot be queued, the callback and with it `answer` is dropped: the task ends with `Err`.
-        let _ = self.0.evaluate_script_with_callback(script, move |json| {
+        let _ = self.view.evaluate_script_with_callback(script, move |json| {
             let _ = answer.try_send(json);
         });
     }

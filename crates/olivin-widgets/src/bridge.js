@@ -5,6 +5,9 @@
   const SEND_MAX = 65536;
   const post = (message) => { try { parent.postMessage(message, "*"); } catch (_) {} };
 
+  // The policy does not reach WebRTC, which could talk to the network.
+  for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection"]) Object.defineProperty(window, name, { value: undefined });
+
   // Errors.
   const describe = (value) => {
     try {
@@ -26,9 +29,18 @@
   // WebKit gives an uncaught error in a frame of its own origin as "Script error." only. An error thrown in a callback
   // is caught here, where its text is known, and thrown on; its "Script error." is then not told twice.
   let caught = 0;
+  // A script that does not parse is parsed again here, where the reason can be read.
+  const diagnose = (message) => {
+    for (const script of document.currentScript ? [document.currentScript] : document.scripts) {
+      if (script.type && script.type !== "text/javascript") continue;
+      try { new Function(script.text); } catch (thrown) { return describe(thrown); }
+    }
+    return message + " A script threw while the widget loaded; the browser does not tell what.";
+  };
   addEventListener("error", (event) => {
-    if (!event.error && caught > 0) caught -= 1;
-    else error([event.error || event.message]);
+    if (event.error) error([event.error]);
+    else if (caught > 0) caught -= 1;
+    else error([diagnose(event.message)]);
   });
   const guarded = new WeakMap();
   const guard = (callback) => {
@@ -112,7 +124,7 @@
     if (!Array.isArray(path) || path.length === 0) return false;
     let at = state;
     for (const key of path.slice(0, -1)) {
-      if (!(key in at)) {
+      if (!Object.hasOwn(at, key)) {
         if (op.delete) return true;
         at[key] = {};
       }

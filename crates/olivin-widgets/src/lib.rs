@@ -20,6 +20,8 @@ pub const HTML_MAX: usize = 2 * 1024 * 1024;
 pub const STATE_MAX: usize = 1024 * 1024;
 /// The largest value of `olivine.send`, in bytes of JSON.
 pub const SEND_MAX: usize = 64 * 1024;
+/// The longest line of an error, in characters.
+pub const ERROR_MAX: usize = 2000;
 /// How to write a widget, for the agents.
 pub const GUIDE: &str = include_str!("guide.md");
 
@@ -161,11 +163,13 @@ pub fn message(text: &str) -> Option<Message> {
     }
     match serde_json::from_str(text).ok()? {
         Message::Send { value, .. } if value.to_string().len() > SEND_MAX => None,
+        Message::Wheel { dx, dy } if !dx.is_finite() || !dy.is_finite() => None,
+        Message::Error { text } => Some(Message::Error { text: text.chars().take(ERROR_MAX).collect() }),
         message => Some(message),
     }
 }
 
-/// The colours a widget gets, each as CSS, and the font of the interface.
+/// The colours a widget gets, each as CSS, and the family name of the font of the interface, empty for the system's.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Look {
     pub dark: bool,
@@ -240,5 +244,8 @@ mod tests {
         ));
         assert_eq!(message(r#"{"kind":"other"}"#), None);
         assert_eq!(message("x"), None);
+        assert_eq!(message(r#"{"kind":"wheel","dx":0,"dy":1e300}"#), None);
+        let long = format!(r#"{{"kind":"error","text":"{}"}}"#, "x".repeat(5000));
+        assert_eq!(message(&long), Some(Message::Error { text: "x".repeat(ERROR_MAX) }));
     }
 }

@@ -502,7 +502,6 @@ impl Workspace {
     /// The colours of the theme as CSS and the font of the interface.
     fn widget_look(&self, cx: &App) -> Look {
         let theme = theme(cx);
-        let font = self.interface_family().map(|family| family.replace(['"', '\\'], ""));
         Look {
             dark: theme.appearance == Appearance::Dark,
             background: css(theme.background),
@@ -513,10 +512,7 @@ impl Workspace {
             text_muted: css(theme.text_muted),
             accent: css(theme.accent),
             error: css(theme.error),
-            font: font.map_or_else(
-                || "system-ui, sans-serif".to_owned(),
-                |font| format!("\"{font}\", system-ui, sans-serif"),
-            ),
+            font: self.interface_family().map(|family| family.to_string()).unwrap_or_default(),
         }
     }
 
