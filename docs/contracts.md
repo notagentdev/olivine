@@ -6749,7 +6749,9 @@ errors, the frames with the name of their state.
 
 `widget_embed.rs`. `![[Trip.widget]]` shows the widget in the note, as high as its content, at least 60 and at most 900, then it scrolls inside; 240 until the
 height is known. Over it a bar with its name, and the name of its state when it has one; a click on the name opens the tab.
-The frame of a link stays while the note is edited around it. In a page preview, on a whiteboard, in slides and in a
+The frame of a link stays while the note is edited around it. The editor answers equal links once: the same
+widget with the same state twice in one note has one frame, seen at the last of the two places; a state name of its own
+gives the second one a frame. In a page preview, on a whiteboard, in slides and in a
 printed note a widget is its name.
 
 ### olivin (the app): the library
