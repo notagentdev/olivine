@@ -323,7 +323,7 @@ impl Workspace {
     }
 
     /// The conversation the panel shows: the chosen one, unless it is in a tab, else the last opened one.
-    fn panel_agent(&self) -> Option<Entity<AgentView>> {
+    pub(super) fn panel_agent(&self) -> Option<Entity<AgentView>> {
         let free: Vec<_> = self.agents.open.iter().filter(|view| self.agent_tab(view).is_none()).collect();
         free.iter()
             .find(|view| Some(view.entity_id()) == self.agents.shown)
@@ -390,7 +390,7 @@ impl Workspace {
         Some(attached)
     }
 
-    fn focus_agent(&self, view: &Entity<AgentView>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_agent(&self, view: &Entity<AgentView>, window: &mut Window, cx: &mut Context<Self>) {
         let handle = view.read(cx).input().read(cx).focus_handle(cx);
         window.focus(&handle);
     }
@@ -407,18 +407,20 @@ impl Workspace {
         }
     }
 
+    /// The settings page "Agents".
+    pub(super) fn open_agent_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_view.is_none() {
+            self.open_settings(window, cx);
+        }
+        if let Some(view) = &self.settings_view {
+            view.update(cx, |view, cx| view.open(Section::Agents, window, cx));
+        }
+    }
+
     /// `agent:open`: the panel with its conversation, a new one when there is none; with no agent on,
     /// the settings page "Agents".
     pub(super) fn open_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(kind) = self.agent_kind() else {
-            if self.settings_view.is_none() {
-                self.open_settings(window, cx);
-            }
-            if let Some(view) = &self.settings_view {
-                view.update(cx, |view, cx| view.open(Section::Agents, window, cx));
-            }
-            return;
-        };
+        let Some(kind) = self.agent_kind() else { return self.open_agent_settings(window, cx) };
         let view = match self.panel_agent() {
             Some(view) => view,
             None => self.new_agent_view(Conversation::new(kind), window, cx),
@@ -554,6 +556,7 @@ impl Workspace {
                 self.show_new_widgets(view, window, cx);
                 cx.notify();
             }
+            AgentViewEvent::Edited => self.show_new_widgets(view, window, cx),
             AgentViewEvent::Undo { turn } => self.undo_agent_turn(view, *turn, window, cx),
             AgentViewEvent::OpenLink { target, new_tab } => {
                 let from = self.active_file().or_else(|| VaultPath::new("Untitled.md"));
