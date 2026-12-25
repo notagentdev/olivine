@@ -260,6 +260,21 @@ fn view_shows_the_diff(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_step_that_changed_a_file_says_so_while_the_turn_runs(cx: &mut TestAppContext) {
+    let mut ui = open(cx);
+    ui.send("Edit it");
+    ui.push(Event::StepDone { id: "toolu_1".into(), ok: true, change: None });
+    assert!(!ui.emitted.borrow().iter().any(|(event, _)| *event == AgentViewEvent::Edited));
+    ui.push(Event::StepDone {
+        id: "toolu_2".into(),
+        ok: true,
+        change: Some(Change { path: "/vault/New.md".into(), before: None, after: Some("x".into()) }),
+    });
+    assert!(ui.emitted.borrow().iter().any(|(event, _)| *event == AgentViewEvent::Edited));
+    assert!(ui.read(|view| view.conversation.turns[0].end.is_none()), "the turn still runs");
+}
+
+#[gpui::test]
 fn a_finished_turn_shows_its_diff_and_undo(cx: &mut TestAppContext) {
     let mut ui = open(cx);
     ui.send("Edit it");

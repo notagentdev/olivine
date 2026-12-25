@@ -64,6 +64,8 @@ pub enum AgentViewEvent {
     },
     /// The conversation changed in a way worth saving.
     Changed,
+    /// A step of the running turn changed a file.
+    Edited,
 }
 
 const ANSWER_FONT: f32 = 14.;
@@ -680,8 +682,10 @@ impl AgentView {
     /// Events of one wake-up, drawn in one frame.
     fn handle(&mut self, events: Vec<Event>, cx: &mut Context<Self>) {
         let mut changed = false;
+        let mut edited = false;
         for event in events {
             match &event {
+                Event::StepDone { change: Some(_), .. } | Event::Changed(_) => edited = true,
                 Event::Exited { .. } => {
                     self.session = None;
                     changed = true;
@@ -709,6 +713,9 @@ impl AgentView {
         self.sync_list();
         if changed {
             cx.emit(AgentViewEvent::Changed);
+        }
+        if edited {
+            cx.emit(AgentViewEvent::Edited);
         }
         cx.notify();
     }
