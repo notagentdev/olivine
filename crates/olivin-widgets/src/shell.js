@@ -82,6 +82,9 @@
       case "settled":
         toFrame({ kind: "settled", id: post.id, error: post.error });
         break;
+      case "fetched":
+        toFrame({ kind: "fetched", id: post.id, reply: post.reply, error: post.error });
+        break;
       case "run":
         if (frame) toFrame({ kind: "run", id: post.id, code: post.code });
         else toApp({ kind: "answer", id: post.id, error: "No widget is open." });

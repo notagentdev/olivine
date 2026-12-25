@@ -3,7 +3,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::Look;
+use crate::{Look, Reply};
 
 /// What the app says to the shell of a widget.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -22,6 +22,12 @@ pub enum Post {
     /// The change or the send `id` is done, or refused with a sentence.
     Settled {
         id: u64,
+        error: Option<String>,
+    },
+    /// The answer to `Message::Fetch`, or a sentence why there is none.
+    Fetched {
+        id: u64,
+        reply: Option<Reply>,
         error: Option<String>,
     },
     /// Runs the body of an async function in the widget; `Message::Answer` answers.
@@ -96,6 +102,24 @@ mod tests {
             (Post::State { value: json!({"n": 1}) }, json!({"kind": "state", "value": {"n": 1}})),
             (Post::Settled { id: 3, error: None }, json!({"kind": "settled", "id": 3, "error": null})),
             (Post::Settled { id: 4, error: Some("No".into()) }, json!({"kind": "settled", "id": 4, "error": "No"})),
+            (
+                Post::Fetched {
+                    id: 6,
+                    reply: Some(Reply {
+                        url: "https://a.b/".into(),
+                        status: 200,
+                        headers: vec![("x".into(), "y".into())],
+                        body: "AQI=".into(),
+                    }),
+                    error: None,
+                },
+                json!({"kind": "fetched", "id": 6, "error": null,
+                    "reply": {"url": "https://a.b/", "status": 200, "headers": [["x", "y"]], "body": "AQI="}}),
+            ),
+            (
+                Post::Fetched { id: 7, reply: None, error: Some("No".into()) },
+                json!({"kind": "fetched", "id": 7, "reply": null, "error": "No"}),
+            ),
             (Post::Run { id: 5, code: "return 1".into() }, json!({"kind": "run", "id": 5, "code": "return 1"})),
             (
                 Post::Place { x: 0.0, y: -20.0, width: 150.0, height: 70.0 },

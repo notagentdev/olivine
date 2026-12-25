@@ -11,6 +11,7 @@ use olivin_web_view::WidgetFrame;
 
 use super::Workspace;
 use super::note_menu::{menu_item, menu_surface};
+use super::widget_net::{QUESTION, question_row};
 use super::widgets::Overlay;
 use crate::{chrome_icon_button, named};
 
@@ -158,12 +159,15 @@ impl Workspace {
         .child(right);
 
         let overlay = self.widgets.open.filter(|(open, _)| *open == id).map(|(_, overlay)| overlay);
+        let question = self.widgets.net.question(&path);
+        let question = question.map(|text| question_row("widget", text, cx.weak_entity(), &path, &theme));
         let root = div()
             .relative()
             .size_full()
             .flex()
             .flex_col()
             .child(bar)
+            .children(question)
             .child(div().flex_1().min_h(px(0.)).child(tab.frame.clone()));
         let Some(overlay) = overlay else { return root.into_any_element() };
         let backdrop = named(div().absolute().top_0().left_0().size_full().occlude(), "widget-backdrop").on_mouse_down(
@@ -177,7 +181,8 @@ impl Workspace {
             Overlay::Errors => self.widget_error_list(errors, ready, &theme, cx),
             Overlay::Menu { clear } => self.widget_menu(&path, id, clear, &theme, cx),
         };
-        root.child(backdrop).child(panel.absolute().top(px(BAR_HEIGHT + 4.)).right(px(8.))).into_any_element()
+        let top = if self.widgets.net.question(&path).is_some() { BAR_HEIGHT + QUESTION } else { BAR_HEIGHT };
+        root.child(backdrop).child(panel.absolute().top(px(top + 4.)).right(px(8.))).into_any_element()
     }
 
     fn toggle_widget_overlay(&mut self, id: EntityId, overlay: Overlay, cx: &mut Context<Self>) {
@@ -221,9 +226,14 @@ impl Workspace {
     fn widget_menu(&self, path: &VaultPath, id: EntityId, clear: bool, theme: &Theme, cx: &mut Context<Self>) -> Div {
         type Action = fn(&mut Workspace, &VaultPath, &mut Window, &mut Context<Workspace>);
         let clear_label = if clear { "Click again to clear saved data" } else { "Clear saved data" };
-        let rows: [(&str, &str, Action); 4] = [
+        let internet = if self.widgets.net.allowed(path) { "Block internet" } else { "Allow internet" };
+        let rows: [(&str, &str, Action); 5] = [
             ("widget-menu-insert", "Insert into note", |this, path, window, cx| this.insert_widget(path, window, cx)),
             ("widget-menu-duplicate", "Duplicate", |this, path, window, cx| this.duplicate_widget(path, window, cx)),
+            ("widget-menu-internet", internet, |this, path, _, cx| {
+                let allowed = this.widgets.net.allowed(path);
+                this.set_widget_internet(path, !allowed, cx);
+            }),
             ("widget-menu-clear", clear_label, |_, _, _, _| {}),
             ("widget-menu-delete", "Delete", |this, path, window, cx| this.delete_path(path, window, cx)),
         ];

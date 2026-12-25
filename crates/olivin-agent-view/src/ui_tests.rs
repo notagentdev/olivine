@@ -43,6 +43,7 @@ fn open(cx: &mut TestAppContext) -> Ui<'_> {
         folder: "/vault".into(),
         data: std::env::temp_dir(),
         agents: vec![(AgentKind::ClaudeCode, "/bin/claude".into())],
+        rights: None,
         models: Vec::new(),
         start: Rc::new(move |kind, options| {
             assert!(options.folder.ends_with("vault"));

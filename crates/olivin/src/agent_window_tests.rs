@@ -8,7 +8,7 @@ use std::rc::Rc;
 use async_channel::{Receiver, Sender};
 use gpui::{Entity, Focusable, TestAppContext, VisualTestContext, px, size};
 use olivin_agent_api::{Otherwise, Profile, local_call, new_token};
-use olivin_agents::{AgentKind, Change, Event, Session, StepKind, TurnEnd};
+use olivin_agents::{AgentKind, Change, Event, Rights, Session, StepKind, TurnEnd};
 use olivin_core::VaultPath;
 use olivin_ui::IconName;
 use serde_json::{Map, Value, json};
@@ -659,4 +659,24 @@ fn a_layout_saved_before_the_agent_panel_gets_it_on_the_right() {
     docks.complete(&[]);
     assert!(docks.valid(std::iter::empty()));
     assert_eq!(docks.encode()["right"][0]["panels"][6], "agent");
+}
+
+#[gpui::test]
+fn the_rights_chosen_last_are_the_start_of_the_next_conversation(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "# A")]);
+    let (ws, cx, _script) = open(cx, &fixture, on());
+    let rights =
+        |cx: &mut VisualTestContext| cx.read(|app| ws.read(app).panel_agent().unwrap().read(app).conversation().rights);
+    command(cx, "Agent: Open");
+    assert_eq!(rights(cx), Rights::Auto, "Claude Code has a reviewer of its own");
+    click(cx, "agent-rights");
+    click(cx, "agent-rights-0");
+    assert_eq!(rights(cx), Rights::AskFirst);
+    cx.update(|window, app| ws.update(app, |ws, cx| ws.new_agent(window, cx)));
+    repaint(cx);
+    assert_eq!(rights(cx), Rights::AskFirst);
+    let stored: Value =
+        serde_json::from_str(&fs::read_to_string(fixture.dir.path().join("settings.json")).unwrap()).unwrap();
+    assert_eq!(stored["agent_window"]["rights"], "ask");
+    assert_eq!(stored["agent_window"]["claude-code"]["on"], true);
 }

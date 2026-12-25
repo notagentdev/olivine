@@ -12,10 +12,11 @@ use gpui::{
 };
 use olivin_ui::{Assets, init};
 use olivin_web_view::WidgetFrame;
-use olivin_widgets::{DEFAULT_STATE, GUIDE, Look, Message, Op, States};
+use olivin_widgets::{DEFAULT_STATE, GUIDE, Look, Message, Op, Reply, States};
 use serde_json::{Value, json};
 
 const REFUSED: &str = "Refused by the proof";
+const NO_INTERNET: &str = "The internet is not allowed for this widget";
 
 /// A widget that probes its frame: what runs before it, what goes wrong in it.
 const PROBE: &str = r#"<!doctype html>
@@ -23,7 +24,8 @@ const PROBE: &str = r#"<!doctype html>
 <p>Probe</p>
 <script>
   console.error("probe console error");
-  fetch("https://example.invalid/data").catch(() => {});
+  new Image().src = "https://example.invalid/pic.png";
+  try { const x = new XMLHttpRequest(); x.open("GET", "https://example.invalid/xhr"); x.send(); } catch (_) {}
   setTimeout(() => { throw new Error("probe uncaught error"); }, 0);
 </script>
 <script>let probeSyntax = ;</script>
@@ -38,6 +40,22 @@ const HOSTILE: &str = r#"<!--><script>window.first = typeof olivine;</script><!-
 </script>
 <iframe srcdoc="<script>parent.postMessage('nested', '*')</script>"></iframe>
 "#;
+
+/// The answers of the proof to `fetch`; no request leaves the computer. `None`: it is never answered.
+fn answer(url: &str) -> Option<Result<Reply, String>> {
+    let reply = |url: &str, status: u16, body: &str| {
+        let headers = vec![("Content-Type".to_owned(), "application/json".to_owned())];
+        Ok(Reply { url: url.to_owned(), status, headers, body: body.to_owned() })
+    };
+    match url {
+        "https://proof.test/json" => Some(reply("https://proof.test/final", 200, "eyJhIjoxfQ==")),
+        "https://proof.test/bytes" => Some(reply(url, 404, "AAEC//4=")),
+        "https://proof.test/empty" => Some(reply(url, 204, "")),
+        "https://proof.test/refused" => Some(Err(NO_INTERNET.to_owned())),
+        "https://proof.test/slow" => None,
+        _ => Some(Err(format!("The proof does not answer {url}"))),
+    }
+}
 
 /// The app around the frame: it keeps the state, settles changes and sends, and refuses a change of `refuse`.
 struct Proof {
@@ -76,6 +94,11 @@ impl Proof {
                     });
                 }
                 Message::Send { id, .. } => frame.update(cx, |frame, cx| frame.settle(*id, Ok(()), cx)),
+                Message::Fetch { id, request } => {
+                    if let Some(result) = answer(&request.url) {
+                        frame.update(cx, |frame, cx| frame.fetched(*id, result, cx));
+                    }
+                }
                 _ => {}
             }
         })
@@ -263,7 +286,13 @@ async fn prove(checks: &mut Checks, cx: &mut AsyncApp) {
     let early = checks.run("await new Promise((r) => setTimeout(r, 200)); return window.early", cx).await;
     checks.check("olivine is there before the widget's first script", early == Ok(json!("object")), &early);
 
-    let wanted = ["probe console error", "probe uncaught error", "example.invalid", "SyntaxError"];
+    let wanted = [
+        "probe console error",
+        "probe uncaught error",
+        "example.invalid/pic.png",
+        "example.invalid/xhr",
+        "SyntaxError",
+    ];
     let all = checks
         .until(cx, 3, |checks, cx| {
             let errors = checks.errors(cx);
@@ -271,7 +300,7 @@ async fn prove(checks: &mut Checks, cx: &mut AsyncApp) {
         })
         .await;
     checks.check(
-        "an uncaught error, console.error, a blocked fetch and a syntax error come out as errors",
+        "an uncaught error, console.error, a blocked picture, a blocked XMLHttpRequest and a syntax error come out as errors",
         all,
         checks.errors(cx),
     );
@@ -317,6 +346,8 @@ async fn prove(checks: &mut Checks, cx: &mut AsyncApp) {
         &hostile,
     );
 
+    prove_fetch(checks, cx).await;
+
     let value = checks.run("return 6 * 7", cx).await;
     let error = checks.run("throw new Error('boom')", cx).await;
     checks.check(
@@ -335,6 +366,111 @@ async fn prove(checks: &mut Checks, cx: &mut AsyncApp) {
     let shrank = shrunk.is_ok()
         && checks.until(cx, 3, |checks, cx| checks.height(cx).is_some_and(|height| height < 300.0)).await;
     checks.check("the height grows and shrinks", grew && shrank, (taller, checks.height(cx)));
+}
+
+/// `fetch` of the page: the request comes out as a message, the answer of the app becomes a `Response`.
+async fn prove_fetch(checks: &mut Checks, cx: &mut AsyncApp) {
+    checks.update(cx, |frame, cx| frame.open("<!doctype html><p>Fetch</p>", cx));
+    let url = "https://proof.test";
+
+    let json = checks
+        .run(
+            "const r = await fetch('https://proof.test/json', { method: 'POST', headers: { 'x-test': '1' }, body: 'hello' }); \
+             return [r.ok, r.status, r.headers.get('content-type'), await r.json(), r.url];",
+            cx,
+        )
+        .await;
+    let request = checks.messages(cx).into_iter().find_map(|message| match message {
+        Message::Fetch { request, .. } if request.url == format!("{url}/json") => Some(request),
+        _ => None,
+    });
+    checks.check(
+        "fetch comes out as a message with method, headers and body, and its answer as a Response",
+        json == Ok(json!([true, 200, "application/json", {"a": 1}, "https://proof.test/final"]))
+            && request.as_ref().is_some_and(|request| {
+                request.method == "POST"
+                    && request.headers.iter().any(|(name, value)| name == "x-test" && value == "1")
+                    && request.body.as_deref() == Some("aGVsbG8=")
+            }),
+        (&json, &request),
+    );
+
+    let bytes = checks
+        .run(
+            "const r = await fetch(new URL('https://proof.test/bytes')); const blob = await r.blob(); \
+             return [r.ok, r.status, [...new Uint8Array(await blob.arrayBuffer())]];",
+            cx,
+        )
+        .await;
+    checks.check(
+        "a status of 404 is an answer, and blob() has the right bytes",
+        bytes == Ok(json!([false, 404, [0, 1, 2, 255, 254]])),
+        &bytes,
+    );
+
+    let bodiless = checks
+        .run(
+            "const a = await fetch(new Request('https://proof.test/empty')); \
+             const b = await fetch('https://proof.test/json', { method: 'HEAD' }); \
+             return [a.status, await a.text(), b.status, await b.text()];",
+            cx,
+        )
+        .await;
+    checks.check(
+        "a 204 and a HEAD make a Response without a body",
+        bodiless == Ok(json!([204, "", 200, ""])),
+        &bodiless,
+    );
+
+    let refused = checks
+        .run(
+            "try { await fetch('https://proof.test/refused'); return 'answered'; } \
+             catch (error) { return [error instanceof TypeError, error.message]; }",
+            cx,
+        )
+        .await;
+    checks.check(
+        "a refusal rejects with a TypeError and the sentence",
+        refused == Ok(json!([true, NO_INTERNET])),
+        &refused,
+    );
+
+    let aborted = checks
+        .run(
+            "const c = new AbortController(); const p = fetch('https://proof.test/slow', { signal: c.signal }); \
+             c.abort(new Error('stop')); \
+             const late = await p.then(() => 'answered', (error) => error.message); \
+             const early = await fetch('https://proof.test/json', { signal: AbortSignal.abort(new Error('early')) }) \
+               .then(() => 'answered', (error) => error.message); \
+             return [late, early];",
+            cx,
+        )
+        .await;
+    checks.check("signal rejects with its reason", aborted == Ok(json!(["stop", "early"])), &aborted);
+
+    let large = checks
+        .run(
+            "return await fetch('https://proof.test/json', { method: 'POST', body: 'x'.repeat(600 * 1024) }) \
+               .then(() => 'answered', (error) => error.message);",
+            cx,
+        )
+        .await;
+    checks.check(
+        "a body over 512 KB is refused before it is posted",
+        large.as_ref().is_ok_and(|text| text.as_str().is_some_and(|text| text.contains("512 KB"))),
+        &large,
+    );
+
+    let data = checks.run("return await (await fetch('data:text/plain,hi')).text();", cx).await;
+    checks.check("a data: address goes to the browser's own fetch", data == Ok(json!("hi")), &data);
+
+    let _ = checks
+        .run("fetch('https://proof.test/refused'); await new Promise((r) => setTimeout(r, 300)); return 1", cx)
+        .await;
+    let told = checks.errors(cx).iter().filter(|error| error.contains(NO_INTERNET)).count();
+    let fetches = checks.messages(cx).iter().filter(|message| matches!(message, Message::Fetch { .. })).count();
+    checks.check("a refusal the widget does not catch is told once, with the sentence", told == 1, checks.errors(cx));
+    checks.check("no data: or blocked request was handed to the app", fetches == 7, fetches);
 }
 
 fn main() {

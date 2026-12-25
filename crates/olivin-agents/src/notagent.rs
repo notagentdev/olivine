@@ -222,8 +222,7 @@ impl Notagent {
     }
 
     fn rights_line(&mut self) -> String {
-        let mode = if self.rights == Rights::EditFreely { "edit" } else { "ask" };
-        self.command(json!({"type": "prompt", "message": format!("/olivine-rights {mode}")})).1
+        self.command(json!({"type": "prompt", "message": format!("/olivine-rights {}", self.rights.id())})).1
     }
 
     /// `provider/id` split at the first `/`.

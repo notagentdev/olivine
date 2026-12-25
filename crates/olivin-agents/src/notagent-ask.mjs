@@ -1,5 +1,5 @@
 // Olivine's approval extension for notagent-lite. It asks before every tool that is not read-only.
-// With "Edit freely", `edit` and `write` go through for a path inside the working folder.
+// With "Edit freely", `edit` and `write` go through for a path inside the working folder; with "Auto" every tool does.
 import { lstatSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
@@ -59,12 +59,13 @@ export default function (pi) {
   pi.registerCommand('olivine-rights', {
     description: 'Olivine: rights',
     handler: async (args) => {
-      mode = String(args ?? '').trim() === 'edit' ? 'edit' : 'ask';
+      const wanted = String(args ?? '').trim();
+      mode = wanted === 'edit' || wanted === 'auto' ? wanted : 'ask';
     },
   });
   pi.on('tool_call', async (event, ctx) => {
     try {
-      if (READ.has(event.toolName)) return;
+      if (mode === 'auto' || READ.has(event.toolName)) return;
       if (mode === 'edit' && WRITE.has(event.toolName) && inside(ctx.cwd || process.cwd(), event.input?.path, event.toolName)) return;
       const message = JSON.stringify({ id: event.toolCallId, tool: event.toolName, input: event.input });
       if ((await ctx.ui.confirm('olivine-approval', message)) === true) return;

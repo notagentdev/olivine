@@ -127,6 +127,8 @@ mod widget_agent;
 mod widget_api;
 #[path = "widget_embed.rs"]
 mod widget_embed;
+#[path = "widget_net.rs"]
+mod widget_net;
 #[path = "widget_tab.rs"]
 mod widget_tab;
 #[path = "widgets.rs"]

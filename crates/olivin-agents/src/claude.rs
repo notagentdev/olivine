@@ -25,11 +25,17 @@ pub(crate) static SYSTEM_PROMPT: LazyLock<String> =
 
 const REFUSED: &str = "The user refused this.";
 
-pub(crate) fn args(options: &StartOptions) -> Vec<String> {
-    let mode = match options.rights {
+/// The program's own name of the rights.
+fn mode(rights: Rights) -> &'static str {
+    match rights {
         Rights::AskFirst => "default",
         Rights::EditFreely => "acceptEdits",
-    };
+        Rights::Auto => "auto",
+    }
+}
+
+pub(crate) fn args(options: &StartOptions) -> Vec<String> {
+    let mode = mode(options.rights);
     let mut args: Vec<String> = [
         "-p",
         "--input-format",
@@ -172,11 +178,7 @@ impl Claude {
     }
 
     pub(crate) fn set_rights(&mut self, rights: Rights) -> String {
-        let mode = match rights {
-            Rights::AskFirst => "default",
-            Rights::EditFreely => "acceptEdits",
-        };
-        self.control(json!({"subtype": "set_permission_mode", "mode": mode})).1
+        self.control(json!({"subtype": "set_permission_mode", "mode": mode(rights)})).1
     }
 
     pub(crate) fn set_model(&mut self, model: Option<&str>) -> String {

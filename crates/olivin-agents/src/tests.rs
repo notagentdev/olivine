@@ -438,7 +438,7 @@ fn the_prompt_keeps_its_lines_and_ends_with_the_guide_to_widgets() {
 #[test]
 fn the_start_always_holds_setting_sources_user() {
     let mut cases = Vec::new();
-    for rights in [Rights::AskFirst, Rights::EditFreely] {
+    for rights in Rights::ALL {
         for model in [None, Some("opus".to_owned()), Some(String::new())] {
             for resume in [None, Some("abc".to_owned())] {
                 cases.push(StartOptions { rights, model: model.clone(), resume: resume.clone(), ..options() });
@@ -454,7 +454,11 @@ fn the_start_always_holds_setting_sources_user() {
         let prompt = args.iter().position(|arg| arg == "--append-system-prompt").expect("prompt");
         assert_eq!(args.get(prompt + 1).map(String::as_str), Some(claude::SYSTEM_PROMPT.as_str()));
         assert_eq!(args.contains(&"--resume=abc".to_owned()), case.resume.is_some());
-        let mode = if case.rights == Rights::AskFirst { "default" } else { "acceptEdits" };
+        let mode = match case.rights {
+            Rights::AskFirst => "default",
+            Rights::EditFreely => "acceptEdits",
+            Rights::Auto => "auto",
+        };
         assert!(args.windows(2).any(|pair| pair[0] == "--permission-mode" && pair[1] == mode));
     }
 }

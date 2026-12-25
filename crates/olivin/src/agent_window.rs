@@ -58,6 +58,9 @@ pub(super) struct Agents {
     widened: bool,
 }
 
+/// The key of the rights chosen last, beside the agents in the setting `agent_window`.
+const RIGHTS: &str = "rights";
+
 /// The width of the panel when it is first opened.
 const PANEL_WIDTH: f32 = 440.;
 
@@ -147,11 +150,16 @@ impl Workspace {
     /// The settings changed the setting `agent_window`.
     pub(super) fn set_agent_window(
         &mut self,
-        stored: serde_json::Map<String, serde_json::Value>,
+        mut stored: serde_json::Map<String, serde_json::Value>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some((_, settings)) = &mut self.settings {
+            // The settings page does not know the rights: they stay as chosen in the agent window.
+            stored.remove(RIGHTS);
+            if let Some(rights) = settings.agent_window.get(RIGHTS) {
+                stored.insert(RIGHTS.into(), rights.clone());
+            }
             settings.agent_window = stored;
         }
         self.agents_changed(window, cx);
@@ -284,6 +292,7 @@ impl Workspace {
         let root = self.vault_root().to_owned();
         let mut host = Host::new(root.clone(), data_folder(&root).unwrap_or_default(), agents);
         host.models = AgentKind::ALL.into_iter().map(|kind| (kind, self.agent_models(kind))).collect();
+        host.rights = stored.get(RIGHTS).and_then(|rights| rights.as_str()).and_then(Rights::from_id);
         if let Some(start) = &self.agents.start {
             host.start = start.clone();
         }
@@ -300,6 +309,9 @@ impl Workspace {
             conversation.models = self.agent_models(conversation.kind);
         }
         let host = self.agent_host();
+        if conversation.turns.is_empty() {
+            conversation.rights = host.rights.unwrap_or_else(|| Rights::start(conversation.kind));
+        }
         let view = cx.new(|cx| AgentView::new(conversation, host, window, cx));
         cx.subscribe_in(&view, window, |this, view, event: &AgentViewEvent, window, cx| {
             this.agent_event(view, event, window, cx);
@@ -559,6 +571,14 @@ impl Workspace {
                 cx.notify();
             }
             AgentViewEvent::Edited => self.show_new_widgets(view, window, cx),
+            AgentViewEvent::Rights(rights) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.agent_window.insert(RIGHTS.into(), rights.id().into());
+                }
+                self.save_settings(cx);
+                // The view that sent this is told too, once its own update is over.
+                self.share_agent_host(cx);
+            }
             AgentViewEvent::Undo { turn } => self.undo_agent_turn(view, *turn, window, cx),
             AgentViewEvent::OpenLink { target, new_tab } => {
                 let from = self.active_file().or_else(|| VaultPath::new("Untitled.md"));

@@ -167,6 +167,11 @@ impl Codex {
         json!({"id": self.next, "method": method, "params": params}).to_string()
     }
 
+    /// Who answers what leaves the sandbox: the user, or with "Auto" a reviewer of Codex. Always named, as the policy.
+    fn reviewer(&self) -> &'static str {
+        if self.rights == Rights::Auto { "auto_review" } else { "user" }
+    }
+
     fn thread_request(&mut self) -> String {
         self.thread_asked = true;
         let mut params = json!({
@@ -174,8 +179,9 @@ impl Codex {
             "approvalPolicy": APPROVAL,
             "sandbox": match self.rights {
                 Rights::AskFirst => "read-only",
-                Rights::EditFreely => "workspace-write",
+                Rights::EditFreely | Rights::Auto => "workspace-write",
             },
+            "approvalsReviewer": self.reviewer(),
             "developerInstructions": SYSTEM_PROMPT.as_str(),
         });
         let resume = self.resume.clone();
@@ -210,8 +216,9 @@ impl Codex {
             "approvalPolicy": APPROVAL,
             "sandboxPolicy": match self.rights {
                 Rights::AskFirst => json!({"type": "readOnly", "networkAccess": false}),
-                Rights::EditFreely => json!({"type": "workspaceWrite", "networkAccess": false}),
+                Rights::EditFreely | Rights::Auto => json!({"type": "workspaceWrite", "networkAccess": false}),
             },
+            "approvalsReviewer": self.reviewer(),
         });
         // "Default model" is the one the thread started with; a turn names a model only when it changes.
         let wanted = self.model.clone().or_else(|| self.default_model.clone());
