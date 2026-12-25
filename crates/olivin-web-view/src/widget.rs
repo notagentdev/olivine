@@ -7,7 +7,7 @@ use std::rc::{Rc, Weak};
 
 use async_channel::Sender;
 use gpui::{Bounds, Context, EventEmitter, IntoElement, Pixels, Render, Task, Window};
-use olivin_widgets::{Look, Message, Post, script};
+use olivin_widgets::{Look, Message, Post, Reply, script};
 use serde_json::Value;
 
 use crate::page::{self, NativeHost, Page};
@@ -110,6 +110,15 @@ impl WidgetFrame {
     /// The change or the send `id` of a message is done, or refused with a sentence.
     pub fn settle(&mut self, id: u64, result: Result<(), String>, _cx: &mut Context<Self>) {
         self.post(Post::Settled { id, error: result.err() });
+    }
+
+    /// The request `id` of the page has its answer, or a sentence why not.
+    pub fn fetched(&mut self, id: u64, result: Result<Reply, String>, _cx: &mut Context<Self>) {
+        let (reply, error) = match result {
+            Ok(reply) => (Some(reply), None),
+            Err(error) => (None, Some(error)),
+        };
+        self.post(Post::Fetched { id, reply, error });
     }
 
     /// Runs the body of an async function in the widget and gives what it returned.

@@ -89,13 +89,48 @@ pub enum Rights {
     #[default]
     AskFirst,
     EditFreely,
+    /// Files and commands without a question; Claude Code and Codex check each risky step with a reviewer of their own.
+    Auto,
 }
 
 impl Rights {
+    pub const ALL: [Self; 3] = [Self::AskFirst, Self::EditFreely, Self::Auto];
+
+    /// What a new conversation starts with while the user never chose: no question where the program has a reviewer.
+    pub fn start(kind: AgentKind) -> Self {
+        match kind {
+            AgentKind::ClaudeCode | AgentKind::Codex => Self::Auto,
+            AgentKind::NotagentLite => Self::EditFreely,
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Rights::AskFirst => "ask",
+            Rights::EditFreely => "edit",
+            Rights::Auto => "auto",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|rights| rights.id() == id)
+    }
+
+    /// What it means, in one line.
+    pub fn about(self, kind: AgentKind) -> &'static str {
+        match (self, kind) {
+            (Rights::AskFirst, _) => "Asks before every change",
+            (Rights::EditFreely, _) => "Asks before commands",
+            (Rights::Auto, AgentKind::NotagentLite) => "Never asks",
+            (Rights::Auto, _) => "Never asks, checks itself",
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Rights::AskFirst => "Ask first",
             Rights::EditFreely => "Edit freely",
+            Rights::Auto => "Auto",
         }
     }
 }

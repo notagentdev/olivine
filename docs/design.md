@@ -905,7 +905,7 @@ in the middle). All (c).
 - **Input**, the frame of a card, padding 10 and 12: the chips (22 high, `control`, `RADIUS_S`, 12 px, a cross on hover);
   the text, 14 px, 8 lines at most, then it scrolls; the placeholder "Message Claude Code…", while a turn runs "Add to the
   queue…"; the last row, 12 px: agent (a menu before the first message when more than one is on, after it only the name), model, rights ("Ask first", "Edit
-  freely") as menus, at the right how full the context is ("38%", `text_faint`), and the button of 28, `accent`: `ArrowUp`,
+  freely", "Auto"; the menu says below each name in 11 px `text_faint` what it means) as menus, at the right how full the context is ("38%", `text_faint`), and the button of 28, `accent`: `ArrowUp`,
   while a turn runs a filled square of 10 (stop). **The button is in view at every width.** When the row gets too narrow,
   the names shorten with "…", then each menu is only its icon (agent `Robot`, model `Chip`, rights `Lock`) with its name as
   a tooltip, then the percentage goes. Enter sends, Shift+Enter is a new line, Escape stops a running turn.
@@ -940,3 +940,7 @@ The icon of a widget everywhere is `Extensions`. All (c).
   tracker, a packing list, a chart of your notes.", and a button "New widget". Without an agent that is ready the sentence says "An
   agent makes the widgets. Install Claude Code, Codex or notagent-lite and turn it on." and the button "Open settings".
 - **Loading or no web view**: the stand-in of a page with the icon and the reason, no address.
+- **The question for the internet**, a row under the bar of a tab or of a widget in a note, 36 high, `surface`, a line of 1 in
+  `border` below, padding 8: `Globe` in `accent_text`, "Bitcoin wants to use the internet (api.coinbase.com)" in `text` at
+  `FONT_UI_SMALL`, cut with an ellipsis; at the right "Don't allow" as a text button in `text_muted` and "Allow" as a button in
+  `accent`, both 24 high and in view at every width. The widget is pushed down, nothing lies over it. (c)

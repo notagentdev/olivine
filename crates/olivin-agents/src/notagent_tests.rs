@@ -1733,3 +1733,20 @@ fn a_compact_before_the_check_waits_for_it() {
     let (events, _) = feed(&mut driver, &commands("skill", true), &Files::new());
     assert_eq!(events.last(), Some(&Event::TurnEnded(TurnEnd::Failed(NOT_LOADED.into()))));
 }
+
+#[test]
+fn auto_lets_every_tool_through_and_the_way_back_asks_again() {
+    if !node() {
+        return;
+    }
+    let steps = json!([
+        {"rights": "auto"},
+        {"tool": "bash", "input": {"command": "ls"}},
+        {"tool": "write", "input": {"path": "{outside}/new.md"}},
+        {"rights": "edit"},
+        {"tool": "bash", "input": {"command": "ls"}},
+        {"rights": "anything"},
+        {"tool": "write", "input": {"path": "note.md"}},
+    ]);
+    assert_eq!(run_extension(&steps), [(false, false), (false, false), (true, true), (true, true)]);
+}

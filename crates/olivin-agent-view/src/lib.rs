@@ -41,12 +41,14 @@ pub struct Host {
     pub agents: Vec<(AgentKind, PathBuf)>,
     /// The models each agent's program named last: choosing an agent before the first message offers them.
     pub models: Vec<(AgentKind, Vec<Model>)>,
+    /// The rights the user chose last, in any conversation; `None`: never chosen.
+    pub rights: Option<Rights>,
     pub start: StartFn,
 }
 
 impl Host {
     pub fn new(folder: PathBuf, data: PathBuf, agents: Vec<(AgentKind, PathBuf)>) -> Self {
-        Host { folder, data, agents, models: Vec::new(), start: Rc::new(Session::start) }
+        Host { folder, data, agents, models: Vec::new(), rights: None, start: Rc::new(Session::start) }
     }
 }
 
@@ -66,6 +68,8 @@ pub enum AgentViewEvent {
     Changed,
     /// A step of the running turn changed a file.
     Edited,
+    /// The user chose what the agent may do: new conversations start with it.
+    Rights(Rights),
 }
 
 const ANSWER_FONT: f32 = 14.;
@@ -773,6 +777,8 @@ impl AgentView {
 
     fn set_rights(&mut self, rights: Rights, cx: &mut Context<Self>) {
         self.conversation.rights = rights;
+        self.host.rights = Some(rights);
+        cx.emit(AgentViewEvent::Rights(rights));
         if let Some(session) = &self.session {
             let _ = session.set_rights(rights);
         }
@@ -806,6 +812,7 @@ impl AgentView {
             self.conversation.session = None;
             self.conversation.context = None;
             self.conversation.kind = kind;
+            self.conversation.rights = self.host.rights.unwrap_or_else(|| Rights::start(kind));
             self.conversation.models = self.known_models();
             self.conversation.model = None;
             self.conversation.effort = None;
@@ -2210,14 +2217,14 @@ impl AgentView {
                 }
             }
             Menu::Rights => {
-                for (index, rights) in [Rights::AskFirst, Rights::EditFreely].into_iter().enumerate() {
+                for (index, rights) in Rights::ALL.into_iter().enumerate() {
+                    let about =
+                        div().text_size(px(11.)).text_color(t.text_faint).child(rights.about(self.conversation.kind));
                     items = items.child(
-                        entry(
-                            format!("agent-rights-{index}"),
-                            rights.name().to_owned(),
-                            self.conversation.rights == rights,
-                        )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_rights(rights, cx))),
+                        entry(format!("agent-rights-{index}"), String::new(), self.conversation.rights == rights)
+                            .h(px(40.))
+                            .child(div().flex().flex_col().child(rights.name()).child(about))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_rights(rights, cx))),
                     );
                 }
             }

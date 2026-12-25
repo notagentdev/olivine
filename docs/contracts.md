@@ -6423,7 +6423,11 @@ recording `codex-stream.jsonl` has every message below ("> " to the program, "< 
 - **Rights are a security rule.** `approvalPolicy` is always `on-request`. "Ask first": sandbox `read-only`
   (`{"type": "readOnly", "networkAccess": false}`): reading runs, every write asks. "Edit freely": sandbox
   `workspace-write` (`{"type": "workspaceWrite", "networkAccess": false}`): writes inside the vault run, also those of a
-  command, everything else asks. Both are sent always, so that no configuration file decides them.
+  command, everything else asks. "Auto": the sandbox of "Edit freely", and `approvalsReviewer` is `auto_review`, a
+  reviewer of Codex that answers in place of the user; else it is `user`. All are sent always, so that no configuration
+  file decides them. In Claude Code the three are the modes `default`, `acceptEdits` and `auto`; with `auto` a reviewer of
+  Claude Code checks the commands. The rights chosen last are the start of every new conversation (`agent_window.rights`);
+  before a choice it is "Auto" for the two programs with a reviewer and "Edit freely" for notagent-lite.
 - Requests of the program have `id` and `method`. `item/commandExecution/requestApproval` (`command`, `reason`) is
   `Run`; the shell around it (`/bin/zsh -lc '…'`) is taken off only when that is certain, else the whole line is shown.
   `item/fileChange/requestApproval` has only `itemId`: the changes are in the `item/started` before it. Both are answered
@@ -6451,7 +6455,8 @@ recording `codex-stream.jsonl` has every message below ("> " to the program, "< 
 - **It never asks by itself, so an extension of ours does: a security rule.** The file `notagent-ask.mjs`, compiled in,
   is written into `StartOptions::data` at every start (`args` does it; an empty `data`, one inside the vault, or a failed
   write is an error and nothing starts). On the event `tool_call` it lets `read`, `grep`, `find` and `ls` through, with
-  "Edit freely" also `edit` and `write` inside the working folder after links are followed, and asks for everything else
+  "Auto" every tool, with "Edit freely" also `edit` and `write` inside the working folder after links are followed, and
+  asks for everything else
   with `ctx.ui.confirm("olivine-approval", <JSON of id, tool, input>)`. No answer, a refusal or an error blocks the call.
 - **No message goes out before the extension answered.** After the start the driver asks `get_commands`; only when the
   command `olivine-rights` is there with `source` `extension` are waiting messages sent. Else the turn is `Failed` with
@@ -6680,7 +6685,8 @@ document is the bridge, the base style and then the widget's own HTML; a doctype
 the page is not in quirks mode.
 
 - **Sealed off.** The Content Security Policy of the shell and of the frame: `default-src 'none'`; scripts and styles
-  inline and `'unsafe-eval'`; pictures, media and fonts `data:` and `blob:`; workers `blob:`. No address of the network, no
+  inline and `'unsafe-eval'`; pictures, media and fonts `data:` and `blob:`; workers `blob:`. No address of the network (the app
+  fetches for the widget: Stage 23), no
   frame in the frame, no form action, no base. The frame is not `allow-same-origin`: it cannot read the shell. The widget
   can send any message a bridge can send, so nothing a message does may need trust. WebRTC, which a policy does not reach,
   is taken out by the bridge, and the native view loads one frame for each widget it opens and none that a widget makes
@@ -6785,3 +6791,28 @@ The system prompt of all three agents holds `olivin_widgets::GUIDE` after its fi
 `widgets.errors(path)`: `{"errors": ["…"]}`, empty also when the widget is not open. `widgets.run(path, code)`: runs the body of an async
 function in an open widget and answers `{"value": …}`; `failed` when it throws, when no place shows the widget, or after 10 seconds.
 Files are read and written with `files.*`. The skill has the guide as `skills/olivine/widgets.md`, the same text as `GUIDE`.
+
+## Stage 23: the internet for widgets (olivin-widgets, olivin-web-view, olivin)
+
+A widget may use the internet when the user says so: a price, the weather, a feed. The user is asked **once for each widget**,
+at its first request, and never again.
+
+- **The app fetches, not the page.** The policy of the page stays as it is. `fetch` in a widget is a function of the bridge:
+  it hands the request to the app (`Message::Fetch`) and makes a real `Response` of the answer (`Post::Fetched`). So a widget
+  needs no permission of a server (CORS), and the cookies and logins of the user are never sent.
+- **`fetch` in the page** takes what the browser's takes: an address, a `URL` or a `Request`; `method`, `headers`, `body` as text,
+  `URLSearchParams`, `Blob`, `ArrayBuffer` or a typed array (`FormData` too, through a `Response`), `signal`. A status of 400 is an answer, not an error. It
+  rejects with a `TypeError` and the sentence of the app. `data:` and `blob:` addresses go to the browser's own `fetch`. A
+  picture of the internet is a fetched `blob()` with `URL.createObjectURL`. `XMLHttpRequest`, `WebSocket` and `EventSource` stay blocked.
+- **The question.** The first request of a widget that was never answered waits, and every frame of the widget shows a row
+  under its bar: "Bitcoin wants to use the internet (api.coinbase.com)", "Allow", "Don't allow". The answer counts for the
+  widget, for every address and every later version; all waiting requests go on or are refused with "The internet is not
+  allowed for this widget". The menu of the tab has "Allow internet" / "Block internet" for a change of mind.
+- **The answer is kept outside the vault**, in `<data folder>/widget-internet/<vault id>.json` as `{"Widgets/Bitcoin.widget": true}`,
+  so that a widget in a vault from somebody else cannot bring its own permission. It moves with the widget and goes with
+  it when the widget is deleted.
+- **What is refused, also when allowed:** anything but `https:`; an address with a name and password in it; an address on this
+  computer or in the local network, by its text and by what its name resolves to, for each redirect again; the headers
+  `Host`, `Cookie`, `Content-Length`, `Connection` and `Proxy-*` are left out, and `Set-Cookie` is not handed on.
+- **Limits:** 10 MB for an answer (`FETCH_MAX`), 30 seconds, 5 redirects, 6 requests of a widget at the same time (more wait). A
+  redirect to another host loses the `Authorization` header. A request ends when its frame is gone.

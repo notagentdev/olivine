@@ -21,7 +21,7 @@ fn normal(line: &str) -> Value {
             object.remove("id");
         }
         if let Some(params) = object.get_mut("params").and_then(Value::as_object_mut) {
-            for key in ["approvalPolicy", "sandbox", "sandboxPolicy", "developerInstructions"] {
+            for key in ["approvalPolicy", "approvalsReviewer", "sandbox", "sandboxPolicy", "developerInstructions"] {
                 params.remove(key);
             }
         }
@@ -253,13 +253,16 @@ fn options() -> StartOptions {
 fn sandbox(rights: Rights) -> (&'static str, Value) {
     match rights {
         Rights::AskFirst => ("read-only", json!({"type": "readOnly", "networkAccess": false})),
-        Rights::EditFreely => ("workspace-write", json!({"type": "workspaceWrite", "networkAccess": false})),
+        Rights::EditFreely | Rights::Auto => {
+            ("workspace-write", json!({"type": "workspaceWrite", "networkAccess": false}))
+        }
     }
 }
 
 #[test]
 fn every_thread_and_every_turn_names_policy_and_sandbox() {
-    for rights in [Rights::AskFirst, Rights::EditFreely] {
+    let reviewer = |rights| if rights == Rights::Auto { "auto_review" } else { "user" };
+    for rights in Rights::ALL {
         for resume in [None, Some("t0".to_owned())] {
             for model in [None, Some("m".to_owned())] {
                 let other = if rights == Rights::AskFirst { Rights::EditFreely } else { Rights::AskFirst };
@@ -275,6 +278,7 @@ fn every_thread_and_every_turn_names_policy_and_sandbox() {
                 assert_eq!(thread["method"], if resume.is_some() { "thread/resume" } else { "thread/start" });
                 assert_eq!(thread["params"]["approvalPolicy"], "on-request");
                 assert_eq!(thread["params"]["sandbox"], sandbox(rights).0);
+                assert_eq!(thread["params"]["approvalsReviewer"], reviewer(rights));
                 assert_eq!(thread["params"]["cwd"], "/work");
                 assert_eq!(thread["params"]["developerInstructions"], crate::claude::SYSTEM_PROMPT.as_str());
                 assert_eq!(thread["params"].get("model").and_then(Value::as_str), model.as_deref());
@@ -285,6 +289,7 @@ fn every_thread_and_every_turn_names_policy_and_sandbox() {
                 assert_eq!(turn["method"], "turn/start");
                 assert_eq!(turn["params"]["approvalPolicy"], "on-request");
                 assert_eq!(turn["params"]["sandboxPolicy"], sandbox(rights).1);
+                assert_eq!(turn["params"]["approvalsReviewer"], reviewer(rights));
                 assert_eq!(turn["params"]["threadId"], "t1");
 
                 // A change of rights goes out with the next turn.
@@ -297,6 +302,7 @@ fn every_thread_and_every_turn_names_policy_and_sandbox() {
                 assert_eq!(next.len(), 1);
                 assert_eq!(next[0]["params"]["approvalPolicy"], "on-request");
                 assert_eq!(next[0]["params"]["sandboxPolicy"], sandbox(other).1);
+                assert_eq!(next[0]["params"]["approvalsReviewer"], "user");
             }
         }
     }

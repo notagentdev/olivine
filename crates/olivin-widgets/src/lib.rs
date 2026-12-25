@@ -20,6 +20,8 @@ pub const HTML_MAX: usize = 2 * 1024 * 1024;
 pub const STATE_MAX: usize = 1024 * 1024;
 /// The largest value of `olivine.send`, in bytes of JSON.
 pub const SEND_MAX: usize = 64 * 1024;
+/// The largest body of an answer to `fetch`, in bytes.
+pub const FETCH_MAX: usize = 10 * 1024 * 1024;
 /// The longest line of an error, in characters.
 pub const ERROR_MAX: usize = 2000;
 /// How to write a widget, for the agents.
@@ -148,12 +150,38 @@ pub enum Message {
         dx: f32,
         dy: f32,
     },
+    /// `fetch` of the page: the app does it, when the user allowed this widget the internet.
+    Fetch {
+        id: u64,
+        request: Request,
+    },
     /// The answer to `Post::Run`.
     Answer {
         id: u64,
         value: Option<Value>,
         error: Option<String>,
     },
+}
+
+/// A request of a widget. A body is base64.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Request {
+    pub url: String,
+    pub method: String,
+    #[serde(default)]
+    pub headers: Vec<(String, String)>,
+    #[serde(default)]
+    pub body: Option<String>,
+}
+
+/// The answer to a request, any status. The body is base64.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Reply {
+    /// The address after redirects.
+    pub url: String,
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: String,
 }
 
 /// The message in `text`; `None` for anything else or anything too large.

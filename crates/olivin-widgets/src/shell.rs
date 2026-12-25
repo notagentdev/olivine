@@ -3,7 +3,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::Look;
+use crate::{Look, Reply};
 
 /// What the app says to the shell of a widget.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -22,6 +22,12 @@ pub enum Post {
     /// The change or the send `id` is done, or refused with a sentence.
     Settled {
         id: u64,
+        error: Option<String>,
+    },
+    /// The answer to `Message::Fetch`, or a sentence why there is none.
+    Fetched {
+        id: u64,
+        reply: Option<Reply>,
         error: Option<String>,
     },
     /// Runs the body of an async function in the widget; `Message::Answer` answers.
