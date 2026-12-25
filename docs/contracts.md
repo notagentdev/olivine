@@ -6685,8 +6685,8 @@ document is the bridge, the base style and then the widget's own HTML; a doctype
 the page is not in quirks mode.
 
 - **Sealed off.** The Content Security Policy of the shell and of the frame: `default-src 'none'`; scripts and styles
-  inline and `'unsafe-eval'`; pictures, media and fonts `data:` and `blob:`; workers `blob:`. No address of the network (the app
-  fetches for the widget: Stage 23), no
+  inline and `'unsafe-eval'`; pictures, media and fonts `data:` and `blob:`; workers `blob:`;
+  connections `data:` and `blob:`. No address of the network (the app fetches for the widget: Stage 23), no
   frame in the frame, no form action, no base. The frame is not `allow-same-origin`: it cannot read the shell. The widget
   can send any message a bridge can send, so nothing a message does may need trust. WebRTC, which a policy does not reach,
   is taken out by the bridge, and the native view loads one frame for each widget it opens and none that a widget makes
@@ -6804,6 +6804,7 @@ at its first request, and never again.
   `URLSearchParams`, `Blob`, `ArrayBuffer` or a typed array (`FormData` too, through a `Response`), `signal`. A status of 400 is an answer, not an error. It
   rejects with a `TypeError` and the sentence of the app. `data:` and `blob:` addresses go to the browser's own `fetch`. A
   picture of the internet is a fetched `blob()` with `URL.createObjectURL`. `XMLHttpRequest`, `WebSocket` and `EventSource` stay blocked.
+  A body is 512 KB at most.
 - **The question.** The first request of a widget that was never answered waits, and every frame of the widget shows a row
   under its bar: "Bitcoin wants to use the internet (api.coinbase.com)", "Allow", "Don't allow". The answer counts for the
   widget, for every address and every later version; all waiting requests go on or are refused with "The internet is not
