@@ -1,6 +1,6 @@
 //! A widget in a real native web view, checked in a window that is never shown:
 //! `cargo run -p olivin-web-view --example widget`. One line per check; exit code 1 when one failed. It ends by itself
-//! within 20 seconds.
+//! within 30 seconds.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -12,7 +12,7 @@ use gpui::{
 };
 use olivin_ui::{Assets, init};
 use olivin_web_view::WidgetFrame;
-use olivin_widgets::{DEFAULT_STATE, GUIDE, Look, Message, Op, Reply, States};
+use olivin_widgets::{Alert, DEFAULT_STATE, GUIDE, Look, Message, Op, Reply, States};
 use serde_json::{Value, json};
 
 const REFUSED: &str = "Refused by the proof";
@@ -29,6 +29,12 @@ const PROBE: &str = r#"<!doctype html>
   setTimeout(() => { throw new Error("probe uncaught error"); }, 0);
 </script>
 <script>let probeSyntax = ;</script>
+"#;
+
+/// A widget that counts with a timer: it must go on while nobody sees it.
+const COUNTER: &str = r#"<!doctype html>
+<p>Counter</p>
+<script>window.ticks = 0; setInterval(() => { window.ticks += 1; }, 100);</script>
 "#;
 
 /// Scripts in front of the doctype, where a careless reader sees only a comment, and a frame in the frame.
@@ -60,6 +66,8 @@ fn answer(url: &str) -> Option<Result<Reply, String>> {
 /// The app around the frame: it keeps the state, settles changes and sends, and refuses a change of `refuse`.
 struct Proof {
     frame: Entity<WidgetFrame>,
+    /// Never painted, only started.
+    quiet: Entity<WidgetFrame>,
     states: States,
     messages: Rc<RefCell<Vec<Message>>>,
 }
@@ -74,36 +82,52 @@ impl Proof {
             frame.set_shown(true, cx);
             frame
         });
-        cx.subscribe(&frame, |proof, frame, message: &Message, cx| {
-            proof.messages.borrow_mut().push(message.clone());
-            match message {
-                Message::Change { id, ops } => {
-                    let refused = ops.iter().any(|op| match op {
-                        Op::Set { set: path, .. } | Op::Delete { delete: path } => {
-                            path.iter().any(|key| key == "refuse")
-                        }
-                    });
-                    let result =
-                        if refused { Err(REFUSED.to_owned()) } else { proof.states.change(DEFAULT_STATE, ops) };
-                    let state = proof.states.get(DEFAULT_STATE);
-                    frame.update(cx, |frame, cx| {
-                        if result.is_ok() {
-                            frame.set_state(state, cx);
-                        }
-                        frame.settle(*id, result, cx);
-                    });
-                }
-                Message::Send { id, .. } => frame.update(cx, |frame, cx| frame.settle(*id, Ok(()), cx)),
-                Message::Fetch { id, request } => {
-                    if let Some(result) = answer(&request.url) {
-                        frame.update(cx, |frame, cx| frame.fetched(*id, result, cx));
+        let quiet = cx.new(|cx| {
+            let mut frame = WidgetFrame::new(window, cx);
+            frame.set_look(look("#3366cc"), cx);
+            frame.set_state(json!({}), cx);
+            frame.open(COUNTER, cx);
+            frame.start(window, cx);
+            frame
+        });
+        for frame in [&frame, &quiet] {
+            cx.subscribe(frame, Self::hear).detach();
+        }
+        Self { frame, quiet, states: States::default(), messages: Rc::default() }
+    }
+
+    fn hear(&mut self, frame: Entity<WidgetFrame>, message: &Message, cx: &mut Context<Self>) {
+        self.messages.borrow_mut().push(message.clone());
+        match message {
+            Message::Change { id, ops } => {
+                let refused = ops.iter().any(|op| match op {
+                    Op::Set { set: path, .. } | Op::Delete { delete: path } => path.iter().any(|key| key == "refuse"),
+                });
+                let result = if refused { Err(REFUSED.to_owned()) } else { self.states.change(DEFAULT_STATE, ops) };
+                let state = self.states.get(DEFAULT_STATE);
+                frame.update(cx, |frame, cx| {
+                    if result.is_ok() {
+                        frame.set_state(state, cx);
                     }
-                }
-                _ => {}
+                    frame.settle(*id, result, cx);
+                });
             }
-        })
-        .detach();
-        Self { frame, states: States::default(), messages: Rc::default() }
+            Message::Send { id, .. } => frame.update(cx, |frame, cx| frame.settle(*id, Ok(()), cx)),
+            Message::Alert { id, alert } => {
+                let result = if alert.key.as_deref() == Some("refuse") { Err(REFUSED.to_owned()) } else { Ok(()) };
+                frame.update(cx, |frame, cx| frame.settle(*id, result, cx));
+            }
+            Message::Background { id, on } => {
+                let result = if *on { Ok(()) } else { Err(REFUSED.to_owned()) };
+                frame.update(cx, |frame, cx| frame.settle(*id, result, cx));
+            }
+            Message::Fetch { id, request } => {
+                if let Some(result) = answer(&request.url) {
+                    frame.update(cx, |frame, cx| frame.fetched(*id, result, cx));
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -176,8 +200,16 @@ impl Checks {
 
     /// Runs `code` in the widget; gives up after three seconds.
     async fn run(&self, code: &str, cx: &mut AsyncApp) -> Result<Value, String> {
+        self.run_in(false, code, cx).await
+    }
+
+    /// As `run`, in the frame that was only started when `quiet`.
+    async fn run_in(&self, quiet: bool, code: &str, cx: &mut AsyncApp) -> Result<Value, String> {
         let answer: Rc<RefCell<Option<Result<Value, String>>>> = Rc::default();
-        let task = self.handle.update(cx, |proof, _, cx| proof.frame.update(cx, |frame, cx| frame.run(code, cx)));
+        let task = self.handle.update(cx, |proof, _, cx| {
+            let frame = if quiet { &proof.quiet } else { &proof.frame };
+            frame.update(cx, |frame, cx| frame.run(code, cx))
+        });
         let Ok(task) = task else { return Err("The window is gone.".to_owned()) };
         let into = answer.clone();
         cx.spawn(async move |_| *into.borrow_mut() = Some(task.await)).detach();
@@ -347,6 +379,8 @@ async fn prove(checks: &mut Checks, cx: &mut AsyncApp) {
     );
 
     prove_fetch(checks, cx).await;
+    prove_alerts(checks, cx).await;
+    prove_background(checks, cx).await;
 
     let value = checks.run("return 6 * 7", cx).await;
     let error = checks.run("throw new Error('boom')", cx).await;
@@ -473,10 +507,105 @@ async fn prove_fetch(checks: &mut Checks, cx: &mut AsyncApp) {
     checks.check("no data: or blocked request was handed to the app", fetches == 7, fetches);
 }
 
+/// `olivine.alert` and `olivine.background`: each comes out as a message, its promise follows `settle`.
+async fn prove_alerts(checks: &mut Checks, cx: &mut AsyncApp) {
+    checks.update(cx, |frame, cx| frame.open("<!doctype html><p>Alerts</p>", cx));
+    let seen = checks.messages(cx).len();
+    let calls = checks
+        .run(
+            "const settle = (promise) => promise.then(() => 'fulfilled', (error) => [error.constructor.name, error.message]); \
+             return [Object.isFrozen(olivine), typeof olivine.alert, typeof olivine.background, \
+               await settle(olivine.alert('Plain')), \
+               await settle(olivine.alert({ title: 'T', text: 'Above', key: 'k' })), \
+               await settle(olivine.alert({ text: 'No', key: 'refuse' })), \
+               await settle(olivine.alert({ title: 'Only a title' })), \
+               await settle(olivine.alert('')), \
+               await settle(olivine.alert(42)), \
+               await settle(olivine.background()), \
+               await settle(olivine.background(true)), \
+               await settle(olivine.background(false))];",
+            cx,
+        )
+        .await;
+    let expected = json!([
+        true,
+        "function",
+        "function",
+        "fulfilled",
+        "fulfilled",
+        ["Error", REFUSED],
+        ["TypeError", "olivine.alert needs a text or {title, text, key} with a text"],
+        ["TypeError", "olivine.alert needs a text or {title, text, key} with a text"],
+        ["TypeError", "olivine.alert needs a text or {title, text, key} with a text"],
+        "fulfilled",
+        "fulfilled",
+        ["Error", REFUSED]
+    ]);
+    checks.check(
+        "both calls settle with their answers; a call without a text is a TypeError",
+        calls == Ok(expected),
+        &calls,
+    );
+    let later: Vec<Message> = checks.messages(cx).into_iter().skip(seen).collect();
+    let alert = |title: Option<&str>, text: &str, key: Option<&str>| Alert {
+        title: title.map(str::to_owned),
+        text: text.to_owned(),
+        key: key.map(str::to_owned),
+    };
+    let sent: Vec<(bool, Option<Alert>)> = later
+        .iter()
+        .filter_map(|message| match message {
+            Message::Alert { alert, .. } => Some((false, Some(alert.clone()))),
+            Message::Background { on, .. } => Some((*on, None)),
+            _ => None,
+        })
+        .collect();
+    checks.check(
+        "an alert and a background request come out as messages, a call without a text does not",
+        sent == [
+            (false, Some(alert(None, "Plain", None))),
+            (false, Some(alert(Some("T"), "Above", Some("k")))),
+            (false, Some(alert(None, "No", Some("refuse")))),
+            (true, None),
+            (true, None),
+            (false, None),
+        ],
+        &sent,
+    );
+}
+
+/// A widget runs without being painted, and goes on with its timers when it is not shown.
+async fn prove_background(checks: &mut Checks, cx: &mut AsyncApp) {
+    let started = checks.run_in(true, "return window.ticks > 0 ? 'counting' : 'no tick yet'", cx).await;
+    let painted = checks.handle.update(cx, |proof, _, cx| proof.quiet.read(cx).shown()).ok();
+    checks.check(
+        "a frame that was only started, never painted, runs its widget",
+        started.is_ok() && painted == Some(false),
+        (&started, &painted),
+    );
+
+    checks.update(cx, |frame, cx| frame.open(COUNTER, cx));
+    let shown = checks.until(cx, 3, |checks, cx| checks.height(cx).is_some()).await;
+    let before = (checks.run("return window.ticks", cx).await, checks.run_in(true, "return window.ticks", cx).await);
+    checks.update(cx, |frame, cx| frame.set_shown(false, cx));
+    pause(cx, 5000).await;
+    let after = (checks.run("return window.ticks", cx).await, checks.run_in(true, "return window.ticks", cx).await);
+    let gained = |before: &Result<Value, String>, after: &Result<Value, String>| match (before, after) {
+        (Ok(before), Ok(after)) => after.as_i64().unwrap_or(0) - before.as_i64().unwrap_or(0),
+        _ => -1,
+    };
+    let (hidden, quiet) = (gained(&before.0, &after.0), gained(&before.1, &after.1));
+    checks.check(
+        "a widget goes on with its timers for 5 seconds after set_shown(false), painted or not",
+        shown && hidden >= 2 && quiet >= 2,
+        (hidden, quiet, &before, &after),
+    );
+}
+
 fn main() {
     std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_secs(20));
-        println!("FAIL  the proof did not end within 20 seconds");
+        std::thread::sleep(Duration::from_secs(30));
+        println!("FAIL  the proof did not end within 30 seconds");
         std::process::exit(1);
     });
     Application::new().with_assets(Assets).run(|cx: &mut App| {

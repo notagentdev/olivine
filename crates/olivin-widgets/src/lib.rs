@@ -24,6 +24,12 @@ pub const SEND_MAX: usize = 64 * 1024;
 pub const FETCH_MAX: usize = 10 * 1024 * 1024;
 /// The longest line of an error, in characters.
 pub const ERROR_MAX: usize = 2000;
+/// The longest title of an alert, in characters.
+pub const ALERT_TITLE_MAX: usize = 100;
+/// The longest text of an alert, in characters.
+pub const ALERT_TEXT_MAX: usize = 300;
+/// The longest key of an alert, in characters.
+pub const ALERT_KEY_MAX: usize = 100;
 /// How to write a widget, for the agents.
 pub const GUIDE: &str = include_str!("guide.md");
 
@@ -214,6 +220,16 @@ pub fn message(text: &str) -> Option<Message> {
         Message::Send { value, .. } if value.to_string().len() > SEND_MAX => None,
         Message::Wheel { dx, dy } if !dx.is_finite() || !dy.is_finite() => None,
         Message::Error { text } => Some(Message::Error { text: text.chars().take(ERROR_MAX).collect() }),
+        Message::Alert { alert, .. } if alert.text.trim().is_empty() => None,
+        Message::Alert { id, alert } => {
+            let cut = |text: String, max: usize| text.chars().take(max).collect::<String>();
+            let alert = Alert {
+                title: alert.title.map(|title| cut(title, ALERT_TITLE_MAX)),
+                text: cut(alert.text, ALERT_TEXT_MAX),
+                key: alert.key.map(|key| cut(key, ALERT_KEY_MAX)),
+            };
+            Some(Message::Alert { id, alert })
+        }
         message => Some(message),
     }
 }
@@ -308,6 +324,42 @@ mod tests {
         ] {
             assert_eq!(message(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn an_alert_and_a_background_request_are_read_and_the_texts_cut() {
+        let alert = r#"{"kind":"alert","id":1,"alert":{"title":"T","text":"Above","key":"k"}}"#;
+        let expected = Alert { title: Some("T".into()), text: "Above".into(), key: Some("k".into()) };
+        assert_eq!(message(alert), Some(Message::Alert { id: 1, alert: expected }));
+        let bare = r#"{"kind":"alert","id":2,"alert":{"text":"Above"}}"#;
+        let expected = Alert { title: None, text: "Above".into(), key: None };
+        assert_eq!(message(bare), Some(Message::Alert { id: 2, alert: expected }));
+        let long = format!(
+            r#"{{"kind":"alert","id":3,"alert":{{"title":"{}","text":"{}","key":"{}"}}}}"#,
+            "é".repeat(500),
+            "é".repeat(500),
+            "é".repeat(500)
+        );
+        let expected = Alert {
+            title: Some("é".repeat(ALERT_TITLE_MAX)),
+            text: "é".repeat(ALERT_TEXT_MAX),
+            key: Some("é".repeat(ALERT_KEY_MAX)),
+        };
+        assert_eq!(message(&long), Some(Message::Alert { id: 3, alert: expected }));
+        for text in [
+            r#"{"kind":"alert","id":4,"alert":{"text":""}}"#,
+            r#"{"kind":"alert","id":5,"alert":{"text":"  "}}"#,
+            r#"{"kind":"alert","id":6,"alert":{"title":"T"}}"#,
+            r#"{"kind":"alert","id":7}"#,
+        ] {
+            assert_eq!(message(text), None, "{text}");
+        }
+        assert_eq!(message(r#"{"kind":"background","id":8,"on":true}"#), Some(Message::Background { id: 8, on: true }));
+        assert_eq!(
+            message(r#"{"kind":"background","id":9,"on":false}"#),
+            Some(Message::Background { id: 9, on: false })
+        );
+        assert_eq!(message(r#"{"kind":"background","id":10}"#), None);
     }
 
     #[test]
