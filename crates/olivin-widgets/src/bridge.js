@@ -147,7 +147,8 @@
   const watchers = new Set();
   const loaded = [];
   const answers = new Map(); // id → { resolve, reject }
-  let ids = 0;
+  // Not from 0: an answer to the page before, which was loaded anew, must not fit a question of this one.
+  let ids = Date.now() * 1000;
 
   const show = () => {
     if (saved === undefined) return;

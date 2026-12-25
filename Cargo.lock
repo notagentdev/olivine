@@ -5275,6 +5275,7 @@ dependencies = [
  "arboard",
  "async-channel 2.5.0",
  "async_zip",
+ "base64 0.23.1",
  "chrono",
  "chrono-tz",
  "dirs 6.0.0",

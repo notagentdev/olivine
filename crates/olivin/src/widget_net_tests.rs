@@ -124,7 +124,7 @@ fn request(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&str>
         url: url.to_owned(),
         method: method.to_owned(),
         headers: headers.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect(),
-        body: body.map(|body| encode(body.as_bytes())),
+        body: body.map(|body| STANDARD.encode(body.as_bytes())),
     }
 }
 
@@ -143,17 +143,6 @@ fn wait_until(mut condition: impl FnMut() -> bool) {
         assert!(Instant::now() < deadline, "timed out");
         thread::sleep(Duration::from_millis(2));
     }
-}
-
-#[test]
-fn base64_goes_there_and_back() {
-    for (bytes, text) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg==")] {
-        assert_eq!(encode(bytes.as_bytes()), text);
-        assert_eq!(decode(text).unwrap(), bytes.as_bytes());
-    }
-    let all: Vec<u8> = (0..=255).collect();
-    assert_eq!(decode(&encode(&all)).unwrap(), all);
-    assert_eq!(decode("Zm9v!"), None);
 }
 
 #[test]
@@ -227,12 +216,12 @@ fn headers_are_left_out_both_ways_and_a_404_is_an_answer() {
     }
     assert_eq!(reply.status, 200);
     assert_eq!(reply.url, server.url("/headers"));
-    assert_eq!(reply.body, encode(b"ok"));
+    assert_eq!(reply.body, STANDARD.encode(b"ok"));
     assert!(reply.headers.contains(&("x-answer".into(), "1".into())));
     assert!(!reply.headers.iter().any(|(name, _)| name == "set-cookie"));
 
     let missing = get(&rules, &server.url("/missing"), &[]).unwrap();
-    assert_eq!((missing.status, missing.body), (404, encode(b"gone")));
+    assert_eq!((missing.status, missing.body), (404, STANDARD.encode(b"gone")));
 
     let (_keep, gone) = async_channel::bounded(1);
     let posted = run(&rules, request("post", &server.url("/post"), &[], Some("hello")), gone).unwrap();

@@ -44,6 +44,7 @@ olivin-epub-view.workspace = true
 percent-encoding = "2.3"
 gpui.workspace = true
 async-channel = "2"
+base64 = "0.23"
 dirs = "6"
 keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
 fastrand = "2"

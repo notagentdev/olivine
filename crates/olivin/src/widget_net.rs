@@ -11,6 +11,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gpui::{Context, Div, Entity, EntityId, Stateful, WeakEntity, div, prelude::*, px};
 use olivin_core::VaultPath;
 use olivin_ui::{FONT_UI_SMALL, IconName, RADIUS_S, Theme, icon};
@@ -32,7 +33,6 @@ const START: &str = "The request cannot start";
 const ENDED: &str = "The widget ended before the answer came";
 const TOO_LARGE: &str = "The answer is larger than 10 MB";
 const LOCAL: &str = "Addresses on this computer or in the local network are not allowed";
-const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /// What a request may reach. Tests let the loopback address through, also by `http:`, and give names their address.
 #[derive(Clone, Default)]
@@ -353,16 +353,16 @@ async fn fetch(rules: &Rules, request: Request) -> Result<Reply, String> {
         headers.append(key, value);
     }
     let mut body = match &request.body {
-        Some(text) => Some(decode(text).ok_or("The body of the request is not base64")?),
+        Some(text) => Some(STANDARD.decode(text).map_err(|_| "The body of the request is not base64")?),
         None => None,
     };
     for hop in 0..=REDIRECTS {
-        let address = rules.check(&url).await?;
+        let addresses = rules.check(&url).await?;
         let mut client =
             Client::builder().no_proxy().referer(false).redirect_policy(Policy::none()).user_agent("Olivine");
-        // Exactly the address that was checked: a second answer of the name server cannot lead elsewhere.
+        // Only the addresses that were checked: a second answer of the name server cannot lead elsewhere.
         if let Some(name) = url.domain() {
-            client = client.resolve(name, address);
+            client = client.resolve_to_addrs(name, &addresses);
         }
         let client = client.build().map_err(|_| START.to_owned())?;
         let mut send = client.request(method.clone(), url.clone()).headers(headers.clone());
@@ -413,14 +413,14 @@ async fn fetch(rules: &Rules, request: Request) -> Result<Reply, String> {
             }
             bytes.extend_from_slice(&chunk);
         }
-        return Ok(Reply { url: url.to_string(), status: status.as_u16(), headers, body: encode(&bytes) });
+        return Ok(Reply { url: url.to_string(), status: status.as_u16(), headers, body: STANDARD.encode(&bytes) });
     }
     Err("Too many redirects".to_owned())
 }
 
 impl Rules {
-    /// The one address `url` is fetched from, or why it is refused.
-    async fn check(&self, url: &Url) -> Result<SocketAddr, String> {
+    /// The addresses `url` may be fetched from, or why it is refused.
+    async fn check(&self, url: &Url) -> Result<Vec<SocketAddr>, String> {
         if url.scheme() != "https" && !(self.test_loopback() && url.scheme() == "http") {
             return Err("Only https: addresses are allowed".to_owned());
         }
@@ -440,7 +440,10 @@ impl Rules {
         if addresses.iter().any(|address| self.local(address.ip())) {
             return Err(LOCAL.to_owned());
         }
-        addresses.first().copied().ok_or_else(|| format!("Cannot find {host}"))
+        if addresses.is_empty() {
+            return Err(format!("Cannot find {host}"));
+        }
+        Ok(addresses)
     }
 
     async fn lookup(&self, name: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
@@ -481,34 +484,6 @@ impl Rules {
     fn test_loopback(&self) -> bool {
         false
     }
-}
-
-fn encode(bytes: &[u8]) -> String {
-    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let [a, b, c] = [0, 1, 2].map(|at| u32::from(chunk.get(at).copied().unwrap_or(0)));
-        let triple = (a << 16) | (b << 8) | c;
-        for (at, shift) in [18, 12, 6, 0].into_iter().enumerate() {
-            let sign = BASE64.get(((triple >> shift) & 63) as usize).map_or('=', |byte| char::from(*byte));
-            text.push(if at <= chunk.len() { sign } else { '=' });
-        }
-    }
-    text
-}
-
-fn decode(text: &str) -> Option<Vec<u8>> {
-    let mut bytes = Vec::with_capacity(text.len() / 4 * 3);
-    let (mut bits, mut count) = (0_u32, 0_u32);
-    for sign in text.bytes().filter(|sign| !sign.is_ascii_whitespace()).take_while(|sign| *sign != b'=') {
-        bits = (bits << 6) | u32::try_from(BASE64.iter().position(|known| *known == sign)?).ok()?;
-        count += 6;
-        if count >= 8 {
-            count -= 8;
-            bytes.push((bits >> count) as u8);
-            bits &= (1 << count) - 1;
-        }
-    }
-    Some(bytes)
 }
 
 #[cfg(test)]
