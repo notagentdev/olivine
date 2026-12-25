@@ -1,18 +1,16 @@
 //! The agent API on widgets: `widgets.errors` and `widgets.run`.
 //! Contract: `docs/contracts.md`, "Stage 22", "The agent API".
 
-use std::future::poll_fn;
-use std::pin::Pin;
-use std::task::Poll;
 use std::time::Duration;
 
-use gpui::{App, AsyncApp, Context, Entity, Task};
+use gpui::{App, AsyncApp, Context, Entity};
 use olivin_agent_api::{ApiError, Call, ErrorCode};
 use olivin_core::VaultPath;
 use olivin_web_view::WidgetFrame;
 use serde_json::{Value, json};
 
 use super::Workspace;
+use super::web_control::first;
 
 const RUN_LIMIT: Duration = Duration::from_secs(10);
 const NO_ANSWER: &str = "the widget gave no answer in 10 seconds";
@@ -74,17 +72,6 @@ async fn run_within(frame: &Entity<WidgetFrame>, code: &str, cx: &mut AsyncApp) 
     };
     let mut timer = cx.background_executor().timer(RUN_LIMIT);
     first(&mut task, &mut timer).await
-}
-
-/// The value of `task`, or `None` when `limit` comes first.
-async fn first<T: Unpin>(task: &mut Task<T>, limit: &mut Task<()>) -> Option<T> {
-    poll_fn(|cx| {
-        if let Poll::Ready(value) = Pin::new(&mut *task).poll(cx) {
-            return Poll::Ready(Some(value));
-        }
-        if Pin::new(&mut *limit).poll(cx).is_ready() { Poll::Ready(None) } else { Poll::Pending }
-    })
-    .await
 }
 
 #[cfg(test)]

@@ -227,7 +227,7 @@ async fn wait(
 }
 
 /// The value of `task`, or `None` when `limit` comes first.
-async fn first<T: Unpin>(task: &mut Task<T>, limit: &mut Task<()>) -> Option<T> {
+pub(super) async fn first<T: Unpin>(task: &mut Task<T>, limit: &mut Task<()>) -> Option<T> {
     poll_fn(|cx| {
         if let Poll::Ready(value) = Pin::new(&mut *task).poll(cx) {
             return Poll::Ready(Some(value));

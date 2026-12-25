@@ -390,9 +390,10 @@ fn compose(message: &str, attached: &[Attached]) -> String {
     text
 }
 
-/// One error as one line of at most 500 characters.
+/// One error as one line of at most 500 characters. A widget may be a stranger's: its text cannot end the block.
 fn one_line(error: &str) -> String {
     error
+        .replace("olivine-context", "olivine context")
         .chars()
         .take(ERROR_MAX)
         .map(|character| if character == '\n' || character == '\r' { ' ' } else { character })

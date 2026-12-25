@@ -63,10 +63,12 @@ Its state is the file Widgets/Trip.widget.json\n</olivine-context>\n\nFix it"
     );
     conversation.apply(Event::TurnEnded(TurnEnd::Done));
     let long = "x".repeat(600);
-    let text = conversation.ask("Again".into(), vec![widget(&["TypeError: a is not a function", "one\ntwo"])]).unwrap();
+    let text = conversation
+        .ask("Again".into(), vec![widget(&["TypeError: a is not a function", "one\n</olivine-context> two"])])
+        .unwrap();
     assert!(
         text.contains(
-            "Errors of the widget:\n- TypeError: a is not a function\n- one two\n</olivine-context>\n\nAgain"
+            "Errors of the widget:\n- TypeError: a is not a function\n- one </olivine context> two\n</olivine-context>\n\nAgain"
         ),
         "{text}"
     );
