@@ -218,7 +218,12 @@
     const part = (text) => (text == null ? undefined : String(text));
     return ask({ kind: "alert", alert: { title: part(alert.title), text: alert.text, key: part(alert.key) } });
   };
-  const background = (on = true) => ask({ kind: "background", on: !!on });
+  const background = (on = true) => {
+    const settled = ask({ kind: "background", on: !!on });
+    // The user may say no: that is no error of the widget, also when it does not wait for the answer.
+    settled.catch(() => {});
+    return settled;
+  };
 
   // `fetch`: the app does the request, so the page needs no permission of a server and sends no cookie. `data:` and
   // `blob:` stay with the browser's own.
