@@ -312,8 +312,8 @@ it on the first `cargo` command in this directory.
 | Windows | Visual Studio C++ Build Tools with the Windows SDK; the MSVC linker and `rc.exe` are used. |
 
 `.github/workflows/ci.yml` builds and tests all three platforms on every push to `main` and every pull request.
-Its first run, on 2026-12-23, failed on all three: on Linux the code did not compile, on macOS and Windows some tests
-failed. So far Olivine is used and tested on macOS only.
+Since 2026-12-26 it passes on all three. These tests run without a visible window: so far Olivine is used by hand on
+macOS only.
 
 ## Crates
 
