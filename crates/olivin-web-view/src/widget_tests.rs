@@ -91,6 +91,79 @@ fn the_native_view_is_made_at_the_first_paint_that_may_be_shown(cx: &mut TestApp
     assert_eq!(cx.update(|_, cx| widget.read(cx).unavailable().map(str::to_owned)), None);
 }
 
+/// A fake that can tell what it shows.
+struct Pictured(Fake);
+
+impl NativeView for Pictured {
+    fn set_bounds(&self, bounds: Bounds<Pixels>) -> bool {
+        self.0.set_bounds(bounds)
+    }
+    fn set_visible(&self, visible: bool) -> bool {
+        self.0.set_visible(visible)
+    }
+    fn picture(&self) -> Option<Arc<RenderImage>> {
+        Some(Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(1, 1))])))
+    }
+    fn focus(&self) {
+        self.0.focus();
+    }
+    fn focus_parent(&self) {
+        self.0.focus_parent();
+    }
+    fn load(&self, address: &str) {
+        self.0.load(address);
+    }
+    fn evaluate(&self, script: &str) {
+        self.0.evaluate(script);
+    }
+    fn run(&self, script: &str, answer: Sender<String>) {
+        self.0.run(script, answer);
+    }
+}
+
+#[gpui::test]
+fn a_picture_stands_in_while_something_covers_the_widget(cx: &mut TestAppContext) {
+    let calls = Calls::default();
+    let shared = calls.clone();
+    let (_, cx) = cx.add_window_view(|_, cx| {
+        let fake = Pictured(Fake(shared, Rc::default(), Rc::default()));
+        let frame = cx
+            .new(|_| WidgetFrame::with_build(Some(Box::new(move |_, _| Ok((Box::new(fake), Task::ready(()))))), None));
+        Holder { frame, top: 10.0 }
+    });
+    let holder = cx.update(|window, _| window.root::<Holder>().flatten()).expect("the holder");
+    let widget = widget(&holder, cx);
+    let place = |cx: &mut VisualTestContext, placed, covered| {
+        update(&widget, cx, |frame, cx| frame.set_placed(placed, covered, cx));
+        frame(cx);
+    };
+    let pictured =
+        |cx: &mut VisualTestContext| cx.update(|_, cx| widget.read(cx).host().expect("a host").borrow().has_picture());
+    let visible =
+        || calls.borrow().iter().rev().find_map(|call| if let Call::Visible(on) = call { Some(*on) } else { None });
+    let host = |cx: &mut VisualTestContext| cx.update(|_, cx| Rc::downgrade(widget.read(cx).host().expect("a host")));
+
+    place(cx, true, false);
+    assert_eq!(visible(), Some(true));
+    place(cx, true, true);
+    assert!(pictured(cx));
+    assert_eq!(visible(), Some(true), "the native view stays until the picture is on the screen");
+    page::hide_unwanted(&host(cx));
+    assert_eq!(visible(), Some(false));
+
+    place(cx, true, false);
+    assert_eq!(visible(), Some(true));
+    assert!(!pictured(cx));
+    page::hide_unwanted(&host(cx));
+    assert_eq!(visible(), Some(true), "wanted again");
+
+    // Another tab comes to the front while a menu is open.
+    place(cx, true, true);
+    place(cx, false, true);
+    assert_eq!(visible(), Some(false));
+    assert!(!pictured(cx));
+}
+
 #[gpui::test]
 fn the_place_says_where_the_whole_widget_lies_while_it_is_clipped(cx: &mut TestAppContext) {
     let (holder, calls, _, cx) = holder(cx, -20.0);

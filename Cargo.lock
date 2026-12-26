@@ -5663,7 +5663,10 @@ version = "0.1.0"
 dependencies = [
  "async-channel 2.5.0",
  "gpui",
+ "image",
  "lb-wry",
+ "objc2-app-kit",
+ "objc2-foundation",
  "olivin-ui",
  "olivin-widgets",
  "serde_json",

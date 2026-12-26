@@ -40,6 +40,13 @@ pub type StartFn = Rc<dyn Fn(AgentKind, StartOptions) -> Result<(Session, Receiv
 /// Finds a file of the vault by the name a link gives.
 pub type FindFn = Rc<dyn Fn(&str, &App) -> Option<PathBuf>>;
 
+/// The model and the level of a conversation; `None`: the program's own choice.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Chosen {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
 /// What the app knows.
 #[derive(Clone)]
 pub struct Host {
@@ -53,6 +60,8 @@ pub struct Host {
     pub models: Vec<(AgentKind, Vec<Model>)>,
     /// The rights the user chose last, in any conversation; `None`: never chosen.
     pub rights: Option<Rights>,
+    /// The model and the level the user chose last for each agent.
+    pub chosen: Vec<(AgentKind, Chosen)>,
     pub start: StartFn,
     /// The picture of the vault that an answer names without its folder.
     pub find: FindFn,
@@ -66,9 +75,21 @@ impl Host {
             agents,
             models: Vec::new(),
             rights: None,
+            chosen: Vec::new(),
             start: Rc::new(Session::start),
             find: Rc::new(|_, _| None),
         }
+    }
+
+    /// What a new conversation with `kind` starts with. A model the program no longer names is left out.
+    pub fn chosen(&self, kind: AgentKind) -> Chosen {
+        let chosen = self.chosen.iter().find(|(known, _)| *known == kind).map(|(_, chosen)| chosen.clone());
+        let mut chosen = chosen.unwrap_or_default();
+        let models = self.models.iter().find(|(known, _)| *known == kind).map_or(&[][..], |(_, models)| models);
+        if !models.is_empty() && !models.iter().any(|model| Some(&model.id) == chosen.model.as_ref()) {
+            chosen.model = None;
+        }
+        chosen
     }
 }
 
@@ -90,6 +111,8 @@ pub enum AgentViewEvent {
     Edited,
     /// The user chose what the agent may do: new conversations start with it.
     Rights(Rights),
+    /// The user chose the agent, the model or the level: new conversations start with them.
+    Chosen(AgentKind, Chosen),
 }
 
 const ANSWER_FONT: f32 = 14.;
@@ -478,6 +501,7 @@ impl AgentView {
         }
         self.conversation.effort = effort;
         self.menu = None;
+        self.tell_chosen(cx);
         cx.notify();
     }
 
@@ -830,7 +854,14 @@ impl AgentView {
         }
         self.conversation.model = model;
         self.menu = None;
+        self.tell_chosen(cx);
         cx.notify();
+    }
+
+    fn tell_chosen(&self, cx: &mut Context<Self>) {
+        let (kind, model, effort) =
+            (self.conversation.kind, self.conversation.model.clone(), self.conversation.effort.clone());
+        cx.emit(AgentViewEvent::Chosen(kind, Chosen { model, effort }));
     }
 
     /// The models the app knows for the agent of the conversation.
@@ -839,7 +870,7 @@ impl AgentView {
         self.host.models.iter().find(|(known, _)| *known == kind).map(|(_, models)| models.clone()).unwrap_or_default()
     }
 
-    /// Before the first message: another agent, with its models and its default model.
+    /// Before the first message: another agent, with its models and what the user chose for it last.
     fn set_agent(&mut self, kind: AgentKind, cx: &mut Context<Self>) {
         self.menu = None;
         if self.conversation.turns.is_empty() && self.conversation.kind != kind {
@@ -852,10 +883,12 @@ impl AgentView {
             self.conversation.kind = kind;
             self.conversation.rights = self.host.rights.unwrap_or_else(|| Rights::start(kind));
             self.conversation.models = self.known_models();
-            self.conversation.model = None;
-            self.conversation.effort = None;
+            let chosen = self.host.chosen(kind);
+            self.conversation.model = chosen.model;
+            self.conversation.effort = chosen.effort;
             self.conversation.efforts.clear();
             self.conversation.commands.clear();
+            self.tell_chosen(cx);
         }
         cx.notify();
     }

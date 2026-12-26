@@ -536,12 +536,12 @@ impl Workspace {
     pub(super) fn sync_widget_visibility(&self, covered: bool, cx: &mut Context<Self>) {
         self.post_widget_look(cx);
         for (index, tab) in self.tabs.iter().enumerate() {
-            let shown = self.tab_is_shown(index, tab) && !covered;
+            let placed = self.tab_is_shown(index, tab);
             if let TabKind::Widget(widget) = &tab.kind {
-                widget.frame.update(cx, |frame, cx| frame.set_shown(shown, cx));
+                widget.frame.update(cx, |frame, cx| frame.set_placed(placed, covered, cx));
             }
             for frame in tab.note_widgets.frames() {
-                frame.update(cx, |frame, cx| frame.set_shown(shown, cx));
+                frame.update(cx, |frame, cx| frame.set_placed(placed, covered, cx));
             }
         }
     }

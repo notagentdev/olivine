@@ -3297,7 +3297,8 @@ pub fn normalize_address(text: &str) -> Option<String>;
 - **Place.** The native view gets the bounds of the element, cut with the content mask, in logical pixels, in every
   frame in which they changed.
 - **Stand-in.** While the native view is hidden or missing, the element paints `background` and, in the middle, the
-  title and the address (`docs/design.md`, "Web viewer"). So a menu or a dialog opens over the stand-in.
+  title and the address (`docs/design.md`, "Web viewer"). So a menu or a dialog opens over the stand-in, or over the picture
+  of the page ("Covering" below).
 - **Focus.** A mouse press in the window outside the page gives the keyboard back to the window.
 - **`automation`**: the scripts that read a page and act on it, and the refs (`RefMap`), as plain functions without
   gpui. They come from NotMux (`browser_automation.rs`, MIT), which ported them from agent-browser of Vercel Labs
@@ -3343,7 +3344,10 @@ pub fn normalize_address(text: &str) -> Option<String>;
   settings, a dialog (move, delete, board picker, recovery), the slides, any menu (of a note, of the graph, of a
   board, of a tab, of the file tree, of the search panel, of the properties), the page preview, a suggestion list
   of an editor, a drag of a tab, of a file or of a splitter, and any drag gpui knows. In every frame the workspace
-  says to each web view it holds: `set_shown(its tab is the shown tab of its group && !content_covered)`. A new
+  says to each web view it holds: `set_placed(its tab is the shown tab of its group, content_covered)`. On macOS a page that gets covered is drawn into
+  a picture first (`NativeView::picture`), gpui paints that picture in its place, and the native view goes one frame
+  later: nothing vanishes under a menu, a dialog or a drag. Where there is no picture (Windows, a page that was not
+  visible yet) the stand-in shows. A new
   overlay of the app is added to this one function.
 - **Known limits.** While a page has the keyboard, the keys of Olivine do not reach it (the web view of the system
   takes them); a click outside the page gives the keyboard back. A tooltip that reaches into the page is cut by
@@ -6426,7 +6430,9 @@ recording `codex-stream.jsonl` has every message below ("> " to the program, "< 
   command, everything else asks. "Auto": the sandbox of "Edit freely", and `approvalsReviewer` is `auto_review`, a
   reviewer of Codex that answers in place of the user; else it is `user`. All are sent always, so that no configuration
   file decides them. In Claude Code the three are the modes `default`, `acceptEdits` and `auto`; with `auto` a reviewer of
-  Claude Code checks the commands. The rights chosen last are the start of every new conversation (`agent_window.rights`);
+  Claude Code checks the commands. The rights chosen last are the start of every new conversation (`agent_window.rights`), and so are
+  the agent, and for each agent the model and the level (`agent_window.chosen`: `{"agent": "codex", "codex": {"model":
+  "…", "effort": null}}`); a model the program no longer names is left out;
   before a choice it is "Auto" for the two programs with a reviewer and "Edit freely" for notagent-lite.
 - Requests of the program have `id` and `method`. `item/commandExecution/requestApproval` (`command`, `reason`) is
   `Run`; the shell around it (`/bin/zsh -lc '…'`) is taken off only when that is certain, else the whole line is shown.

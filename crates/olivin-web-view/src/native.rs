@@ -1,6 +1,8 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::rc::Rc;
+#[cfg(target_os = "macos")]
+use std::sync::Arc;
 
 use async_channel::Sender;
 use gpui::{Bounds, Context, Pixels, Window};
@@ -133,6 +135,21 @@ impl NativeView for Child {
 
     fn set_visible(&self, visible: bool) -> bool {
         self.view.set_visible(visible).is_ok()
+    }
+
+    /// AppKit draws the view, with the page in it, into a bitmap: a few milliseconds.
+    #[cfg(target_os = "macos")]
+    fn picture(&self) -> Option<Arc<gpui::RenderImage>> {
+        use wry::WebViewExtMacOS;
+        let view = self.view.webview();
+        let bounds = view.bounds();
+        let bitmap = view.bitmapImageRepForCachingDisplayInRect(bounds)?;
+        view.cacheDisplayInRect_toBitmapImageRep(bounds, &bitmap);
+        let tiff = bitmap.TIFFRepresentation()?.to_vec();
+        let mut pixels = image::load_from_memory_with_format(&tiff, image::ImageFormat::Tiff).ok()?.into_rgba8();
+        // gpui wants blue first.
+        pixels.pixels_mut().for_each(|image::Rgba([red, _, blue, _])| std::mem::swap(red, blue));
+        Some(Arc::new(gpui::RenderImage::new(vec![image::Frame::new(pixels)])))
     }
 
     fn focus(&self) {

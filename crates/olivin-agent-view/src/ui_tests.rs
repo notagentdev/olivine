@@ -57,6 +57,7 @@ fn open(cx: &mut TestAppContext) -> Ui<'_> {
             Ok((session, events))
         }),
         find: Rc::new(|_, _| None),
+        chosen: Vec::new(),
     };
     let (view, cx) =
         cx.add_window_view(|window, cx| AgentView::new(Conversation::new(AgentKind::ClaudeCode), host, window, cx));

@@ -1,9 +1,11 @@
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, HitboxBehavior, Hsla, InspectorElementId,
-    IntoElement, LayoutId, MouseDownEvent, Pixels, Point, Task, WeakEntity, Window, div, prelude::*, px,
+    AnyElement, App, Bounds, ContentMask, Corners, Element, ElementId, GlobalElementId, HitboxBehavior, Hsla,
+    InspectorElementId, IntoElement, LayoutId, MouseDownEvent, Pixels, Point, RenderImage, Size, Task, WeakEntity,
+    Window, div, fill, prelude::*, px,
 };
 use olivin_ui::{FONT_UI_MEDIUM, FONT_UI_SMALL, IconName, icon, theme};
 
@@ -16,27 +18,98 @@ pub(crate) fn set_shown(owner: &mut bool, shown: bool, host: Option<&Rc<RefCell<
         return false;
     }
     *owner = shown;
-    if !shown && let Some(host) = host {
-        host.borrow_mut().hide();
+    if let Some(host) = host {
+        let mut host = host.borrow_mut();
+        host.wanted = shown;
+        if !shown {
+            if host.picture.is_some() {
+                // The native view goes when its picture is on the screen: see `Page::paint`.
+                host.native.focus_parent();
+            } else {
+                host.hide();
+            }
+        }
     }
     true
+}
+
+/// Takes the picture of a visible page before something is put over it, and gives it back when no place shows the page.
+pub(crate) fn cover(placed: bool, covered: bool, host: Option<&Rc<RefCell<NativeHost>>>, cx: &mut App) {
+    let Some(host) = host else { return };
+    let mut host = host.borrow_mut();
+    if placed && covered {
+        if host.visible
+            && host.picture.is_none()
+            && let Some(image) = host.native.picture()
+        {
+            host.picture = Some(Picture { image, offset: host.offset, size: host.bounds.size });
+        }
+    } else if !placed && let Some(picture) = host.picture.take() {
+        host.hide();
+        discard(picture.image, cx);
+    }
+}
+
+/// Frees what the windows keep of `image`, after each drew a frame without it.
+fn discard(image: Arc<RenderImage>, cx: &mut App) {
+    cx.defer(move |cx| {
+        for window in cx.windows() {
+            let image = image.clone();
+            let _ = window.update(cx, |_, window, _| {
+                window.refresh();
+                window.on_next_frame(move |window, _| {
+                    window.on_next_frame(move |window, _| {
+                        let _ = window.drop_image(image);
+                    });
+                });
+            });
+        }
+    });
+}
+
+/// The page as it was when something was put over it.
+#[derive(Clone)]
+struct Picture {
+    image: Arc<RenderImage>,
+    /// Where it lies in the element.
+    offset: Point<Pixels>,
+    size: Size<Pixels>,
 }
 
 pub(crate) struct NativeHost {
     native: Box<dyn NativeView>,
     bounds: Bounds<Pixels>,
     visible: bool,
+    /// The owner's last request.
+    wanted: bool,
+    /// Where the native view starts in its element, of which a part may be clipped away.
+    offset: Point<Pixels>,
+    picture: Option<Picture>,
     paint: u64,
     _events: Task<()>,
 }
 
 impl NativeHost {
     pub(crate) fn new(native: Box<dyn NativeView>, events: Task<()>) -> Self {
-        Self { native, bounds: Bounds::default(), visible: false, paint: 0, _events: events }
+        Self {
+            native,
+            bounds: Bounds::default(),
+            visible: false,
+            wanted: false,
+            offset: Point::default(),
+            picture: None,
+            paint: 0,
+            _events: events,
+        }
     }
 
     pub(crate) fn native(&self) -> &dyn NativeView {
         self.native.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_picture(&self) -> bool {
+        self.picture.is_some()
     }
 
     pub(crate) fn focus(&self) {
@@ -65,7 +138,9 @@ impl NativeHost {
             self.bounds = bounds;
         }
         if !shown {
-            self.hide();
+            if self.picture.is_none() {
+                self.hide();
+            }
             return false;
         }
         if !self.visible {
@@ -208,7 +283,23 @@ impl Element for Page {
         if let Some(host) = self.host.upgrade() {
             let mut host = host.borrow_mut();
             host.paint = host.paint.wrapping_add(1);
-            if host.place(*clipped, self.shown) {
+            host.offset = if self.shown { clipped.origin - whole.origin } else { host.offset };
+            let placed = host.place(*clipped, self.shown);
+            if let Some(picture) = host.picture.clone() {
+                paint_picture(&picture, *whole, *clipped, window, cx);
+                if placed {
+                    // It lies under the native view in this frame only, so that no gap is seen.
+                    host.picture = None;
+                    discard(picture.image, cx);
+                } else {
+                    if host.visible {
+                        let host = self.host.clone();
+                        window.on_next_frame(move |_, _| hide_unwanted(&host));
+                    }
+                    return;
+                }
+            }
+            if placed {
                 let paint = host.paint;
                 // The widget may post its place, which reaches the native view: the host is free again.
                 drop(host);
@@ -226,6 +317,24 @@ impl Element for Page {
             }
         }
         self.stand_in.paint(window, cx);
+    }
+}
+
+fn paint_picture(picture: &Picture, whole: Bounds<Pixels>, clipped: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    window.paint_quad(fill(clipped, theme(cx).background));
+    window.with_content_mask(Some(ContentMask { bounds: clipped }), |window| {
+        let bounds = Bounds::new(whole.origin + picture.offset, picture.size);
+        let _ = window.paint_image(bounds, Corners::default(), picture.image.clone(), 0, false);
+    });
+}
+
+/// The picture is on the screen now: the native view goes, unless it is wanted again.
+pub(crate) fn hide_unwanted(host: &Weak<RefCell<NativeHost>>) {
+    if let Some(host) = host.upgrade() {
+        let mut host = host.borrow_mut();
+        if !host.wanted {
+            host.hide();
+        }
     }
 }
 

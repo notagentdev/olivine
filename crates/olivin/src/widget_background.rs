@@ -285,7 +285,7 @@ impl Workspace {
         }
         for frame in left {
             let id = frame.entity_id();
-            frame.update(cx, |frame, cx| frame.set_shown(false, cx));
+            frame.update(cx, |frame, cx| frame.set_placed(false, false, cx));
             if self.widgets.open.is_some_and(|(open, _)| open == id) {
                 self.widgets.open = None;
             }

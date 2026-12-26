@@ -561,6 +561,39 @@ fn every_agent_that_is_on_has_its_models_before_the_first_message(cx: &mut TestA
 }
 
 #[gpui::test]
+fn the_agent_and_the_model_chosen_last_are_there_after_a_restart(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let talk = |cx: &VisualTestContext, ws: &Entity<Workspace>| {
+        let of = |app: &gpui::App| ws.read(app).panel_agent().unwrap().read(app).conversation().clone();
+        let talk = cx.read(of);
+        (talk.kind, talk.model, talk.effort)
+    };
+    let saved = {
+        let (ws, cx, _) = open(cx, &fixture, both());
+        command(cx, "Agent: Open");
+        click(cx, "agent-kind");
+        click(cx, "agent-agent-1");
+        click(cx, "agent-model");
+        click(cx, "agent-model-0");
+        assert_eq!(talk(cx, &ws), (AgentKind::Codex, Some("codex-one".into()), None));
+        // The settings page does not know the choice and leaves it alone.
+        let page = both()["agent_window"].as_object().unwrap().clone();
+        cx.update(|window, app| ws.update(app, |ws, cx| ws.set_agent_window(page, window, cx)));
+        ws.update(cx, |ws, cx| ws.save_settings(cx));
+        serde_json::from_str::<Value>(&fs::read_to_string(fixture.dir.path().join("settings.json")).unwrap()).unwrap()
+    };
+    let (ws, cx, _) = open(cx, &fixture, saved);
+    command(cx, "Agent: Open");
+    assert_eq!(talk(cx, &ws), (AgentKind::Codex, Some("codex-one".into()), None));
+    click(cx, "agent-kind");
+    click(cx, "agent-agent-0");
+    assert_eq!(talk(cx, &ws), (AgentKind::ClaudeCode, None, None), "each agent has its own");
+    click(cx, "agent-kind");
+    click(cx, "agent-agent-1");
+    assert_eq!(talk(cx, &ws).1.as_deref(), Some("codex-one"));
+}
+
+#[gpui::test]
 fn a_new_conversation_offers_the_models_the_program_named(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "one")]);
     let (ws, cx, script) = open(cx, &fixture, on());
