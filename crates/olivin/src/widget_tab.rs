@@ -11,7 +11,8 @@ use olivin_web_view::WidgetFrame;
 
 use super::Workspace;
 use super::note_menu::{menu_item, menu_surface};
-use super::widget_net::{QUESTION, question_row};
+use super::widget_background::question_view;
+use super::widget_net::QUESTION;
 use super::widgets::Overlay;
 use crate::{chrome_icon_button, named};
 
@@ -59,6 +60,7 @@ impl Workspace {
         };
         let theme = theme(cx).clone();
         let path = path.clone();
+        let state = doc.state_of(id).unwrap_or(olivin_widgets::DEFAULT_STATE).to_owned();
         let count = doc.versions.len();
         let version = doc.version_of(id);
         let shown = version.unwrap_or(count.saturating_sub(1));
@@ -159,8 +161,10 @@ impl Workspace {
         .child(right);
 
         let overlay = self.widgets.open.filter(|(open, _)| *open == id).map(|(_, overlay)| overlay);
-        let question = self.widgets.net.question(&path);
-        let question = question.map(|text| question_row("widget", text, cx.weak_entity(), &path, &theme));
+        let question = self.widget_question(&path, &state);
+        let top = if question.is_some() { BAR_HEIGHT + QUESTION } else { BAR_HEIGHT };
+        let question =
+            question.map(|question| question_view("widget", question, cx.weak_entity(), &path, &state, &theme));
         let root = div()
             .relative()
             .size_full()
@@ -179,9 +183,8 @@ impl Workspace {
         );
         let panel = match overlay {
             Overlay::Errors => self.widget_error_list(errors, ready, &theme, cx),
-            Overlay::Menu { clear } => self.widget_menu(&path, id, clear, &theme, cx),
+            Overlay::Menu { clear } => self.widget_menu(&path, &state, id, clear, &theme, cx),
         };
-        let top = if self.widgets.net.question(&path).is_some() { BAR_HEIGHT + QUESTION } else { BAR_HEIGHT };
         root.child(backdrop).child(panel.absolute().top(px(top + 4.)).right(px(8.))).into_any_element()
     }
 
@@ -223,17 +226,28 @@ impl Workspace {
             })
     }
 
-    fn widget_menu(&self, path: &VaultPath, id: EntityId, clear: bool, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn widget_menu(
+        &self,
+        path: &VaultPath,
+        state: &str,
+        id: EntityId,
+        clear: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
         type Action = fn(&mut Workspace, &VaultPath, &mut Window, &mut Context<Workspace>);
         let clear_label = if clear { "Click again to clear saved data" } else { "Clear saved data" };
         let internet = if self.widgets.net.allowed(path) { "Block internet" } else { "Allow internet" };
-        let rows: [(&str, &str, Action); 5] = [
+        let runs = self.runs_in_background(path, state);
+        let background = if runs { "Stop running in background" } else { "Run in background" };
+        let rows: [(&str, &str, Action); 6] = [
             ("widget-menu-insert", "Insert into note", |this, path, window, cx| this.insert_widget(path, window, cx)),
             ("widget-menu-duplicate", "Duplicate", |this, path, window, cx| this.duplicate_widget(path, window, cx)),
             ("widget-menu-internet", internet, |this, path, _, cx| {
                 let allowed = this.widgets.net.allowed(path);
                 this.set_widget_internet(path, !allowed, cx);
             }),
+            ("widget-menu-background", background, |_, _, _, _| {}),
             ("widget-menu-clear", clear_label, |_, _, _, _| {}),
             ("widget-menu-delete", "Delete", |this, path, window, cx| this.delete_path(path, window, cx)),
         ];
@@ -248,6 +262,11 @@ impl Workspace {
                             return cx.notify();
                         }
                         this.clear_widget(&path, cx);
+                    }
+                    if key == "widget-menu-background"
+                        && let Some((path, state, frame)) = this.widgets.frame_of(id)
+                    {
+                        this.set_widget_background(&path, &state, !runs, Some(frame), cx);
                     }
                     this.widgets.open = None;
                     action(this, &path, window, cx);
