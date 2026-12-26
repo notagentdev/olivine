@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use olivin_core::VaultPath;
 use serde_json::{Value, json};
@@ -715,6 +715,7 @@ fn gone(pid: i32) -> bool {
 #[cfg(unix)]
 #[test]
 fn a_real_process_stays_open_over_two_messages_and_is_gone_after_the_drop() {
+    use std::time::Instant;
     let bin = tempfile::tempdir().expect("dir");
     let vault = tempfile::tempdir().expect("dir");
     let program = script(

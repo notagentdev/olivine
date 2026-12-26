@@ -205,7 +205,7 @@ impl Session {
         lines.into_iter().try_for_each(|line| self.writer.try_send(line).map_err(|_| AgentError::Closed))
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn pid(&self) -> Option<u32> {
         self.process.as_ref().map(|(child, _)| child.id())
     }

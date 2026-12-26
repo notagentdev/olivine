@@ -114,7 +114,12 @@ pub(crate) fn build_widget(window: &mut Window, cx: &mut Context<WidgetFrame>) -
         .with_url(SHELL)
         .build_as_child(window)
         .map_err(|error| format!("Cannot open the native web view: {error}"))?;
-    Ok((Box::new(Child { view, frames }), forward(receive, cx, WidgetFrame::receive_text)))
+    let events = forward(receive, cx, |frame: &mut WidgetFrame, text: String, cx| {
+        if let Some(message) = olivin_widgets::message(&text) {
+            frame.receive(message, cx);
+        }
+    });
+    Ok((Box::new(Child { view, frames }), events))
 }
 
 struct Child {
