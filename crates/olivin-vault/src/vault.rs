@@ -532,11 +532,37 @@ pub(crate) fn atomic_write(target: &Path, bytes: &[u8]) -> io::Result<()> {
 /// it over `target`; the temporary file is removed when anything fails.
 pub(crate) fn atomic_with(target: &Path, fill: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
     let temporary = temporary_beside(target)?;
-    let written = fill(&temporary).and_then(|()| fs::rename(&temporary, target));
+    let written = fill(&temporary).and_then(|()| {
+        keep_attributes(target, &temporary);
+        fs::rename(&temporary, target)
+    });
     if written.is_err() {
         let _ = fs::remove_file(&temporary);
     }
     written
+}
+
+/// Gives `temporary` what `target` has besides its bytes: when it was created, its rights and, on Unix, its extended
+/// attributes such as the tags of the Finder. The text counts more: what cannot be kept does not stop the write.
+fn keep_attributes(target: &Path, temporary: &Path) {
+    let Ok(metadata) = fs::metadata(target) else { return };
+    #[cfg(any(target_os = "macos", windows))]
+    if let Ok(created) = metadata.created()
+        && let Ok(file) = OpenOptions::new().write(true).open(temporary)
+    {
+        #[cfg(target_os = "macos")]
+        use std::os::macos::fs::FileTimesExt;
+        #[cfg(windows)]
+        use std::os::windows::fs::FileTimesExt;
+        let _ = file.set_times(fs::FileTimes::new().set_created(created));
+    }
+    #[cfg(unix)]
+    for name in xattr::list(target).into_iter().flatten() {
+        if let Ok(Some(value)) = xattr::get(target, &name) {
+            let _ = xattr::set(temporary, &name, &value);
+        }
+    }
+    let _ = fs::set_permissions(temporary, metadata.permissions());
 }
 
 /// Writes `bytes` into a file that is not there yet, through a temporary dot file

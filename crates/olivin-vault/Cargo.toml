@@ -18,5 +18,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 trash = "5.4"
 tempfile = "3"
 
+[target.'cfg(unix)'.dependencies]
+xattr = { version = "1.6.1", default-features = false }
+
 [target.'cfg(windows)'.dependencies]
 same-file = "1.0.6"
