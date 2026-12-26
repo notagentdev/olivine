@@ -464,6 +464,22 @@ fn the_start_always_holds_setting_sources_user() {
 }
 
 #[test]
+fn a_batch_file_gets_the_prompt_in_a_file() {
+    let data = tempfile::tempdir().expect("dir");
+    for (kind, program, flag) in [
+        (AgentKind::ClaudeCode, "claude.cmd", "--append-system-prompt-file"),
+        (AgentKind::NotagentLite, "notagent-lite.CMD", "--append-system-prompt"),
+    ] {
+        let options = StartOptions { program: PathBuf::from(program), data: data.path().to_owned(), ..options() };
+        let args = crate::driver::args(kind, &options).expect("arguments");
+        assert!(args.iter().all(|arg| !arg.contains(['\r', '\n'])), "`cmd` takes no line end: {args:?}");
+        let at = args.iter().position(|arg| arg == flag).expect("the flag");
+        let file = args.get(at + 1).expect("the file");
+        assert_eq!(std::fs::read_to_string(file).expect("the prompt"), *claude::SYSTEM_PROMPT);
+    }
+}
+
+#[test]
 fn a_program_inside_the_vault_is_not_taken() {
     let vault = tempfile::tempdir().expect("dir");
     let program = vault.path().join("bin").join("claude");

@@ -46,9 +46,10 @@ pub(crate) trait Driver: Send {
 /// The arguments the program starts with.
 pub(crate) fn args(kind: AgentKind, options: &StartOptions) -> Result<Vec<String>, AgentError> {
     match kind {
-        AgentKind::ClaudeCode => Ok(claude::args(options)),
+        AgentKind::ClaudeCode => claude::prompt_in_file(claude::args(options), options, "--append-system-prompt-file"),
         AgentKind::Codex => Ok(codex::args()),
-        AgentKind::NotagentLite => notagent::args(options),
+        // Its flag takes a text or the path of a file.
+        AgentKind::NotagentLite => claude::prompt_in_file(notagent::args(options)?, options, "--append-system-prompt"),
     }
 }
 
