@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::Workspace;
 use super::widget_net::write_whole;
+use crate::title_bar::content_opacity;
 use crate::{chrome_icon_button, named};
 
 /// The newest alerts that are kept, of all widgets and of one.
@@ -152,7 +153,7 @@ fn shows_state(link: &olivin_core::Link, state: &str) -> bool {
 
 impl Workspace {
     /// The bell in the window header, with its count and, while it is open, its list.
-    pub(super) fn alerts_button(&self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn alerts_button(&self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let entries = self.alerts.entries(self.session.vault().root());
         let unseen = entries.iter().filter(|entry| !entry.seen).count();
         let open = self.alerts.open.as_ref();
@@ -173,7 +174,9 @@ impl Workspace {
                     .bg(theme.accent)
                     .text_color(theme.on_accent)
                     .text_size(px(9.))
-                    .font_weight(FontWeight::SEMIBOLD),
+                    .font_weight(FontWeight::SEMIBOLD)
+                    // The header dims while another window is active: the number takes that back, for it is read then.
+                    .opacity(1. / content_opacity(window.is_window_active())),
                 "alerts-count",
             )
             .child(badge(unseen))

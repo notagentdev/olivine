@@ -948,7 +948,7 @@ The icon of a widget everywhere is `Extensions`. All (c).
 - **A widget that runs in the background** has in the panel "Widgets", at the right of its name, `CircleSmallFilled` of 10 in `accent_text` with the tooltip "Runs
   in the background". (c)
 - **The bell** in the window header: `Bell` as every button there, `text_muted`, `text` under the pointer, `accent_text` while its list is open. The number: a
-  round mark at the upper right corner of the icon, 14 high and at least 14 wide, `accent`, `on_accent`, 9 px, weight 600. (c)
+  round mark at the upper right corner of the icon, 14 high and at least 14 wide, `accent`, `on_accent`, 9 px, weight 600. It does not dim with the header while another window is active. (c)
 - **The list of alerts** hangs under the bell, its right edge at that of the bell, 360 wide, 480 high at most, then it scrolls; `surface`, `RADIUS_M`, a border of 1, a
   shadow. Its head, 32 high: "Alerts" in `text` at `FONT_UI_SMALL`, weight 600, at the right "Clear all" as a text button in `text_muted`, a line below. A row,
   padding 8 and 10: `Extensions` of 14 in `text_muted` (`accent_text` while new), the title in `text`, at the right the time in `text_faint` ("now",

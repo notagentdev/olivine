@@ -2503,7 +2503,7 @@ impl Workspace {
                     .items_center()
                     .children(right)
                     .child(drag(div().flex_1().h_full()))
-                    .child(self.alerts_button(&theme, cx))
+                    .child(self.alerts_button(&theme, window, cx))
                     .child(links)
                     .when_else(
                         title.captions,
