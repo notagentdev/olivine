@@ -180,6 +180,8 @@ pub enum Drag {
     LinkEnd {
         id: String,
         end: LinkEnd,
+        /// Where the press was, in board units.
+        grab: Vec2,
         before: CanvasDoc,
     },
 }
@@ -355,7 +357,7 @@ pub fn press(
             let snap = Snapping::new(doc, camera, viewport, selected);
             Some(Drag::Resize { grab: point, handle, id, start, snap, options: Options::default(), before })
         }
-        Target::LinkEnd(id, end) => Some(Drag::LinkEnd { id, end, before: doc.clone() }),
+        Target::LinkEnd(id, end) => Some(Drag::LinkEnd { id, end, grab: point, before: doc.clone() }),
         Target::Link(id) => {
             if !shift {
                 selected.clear();
@@ -409,8 +411,11 @@ pub fn release(
             connect(doc, history, &from, side, world, camera.zoom).is_some_and(|(_, made)| made)
         }
         Drag::Link(_) => false,
-        Drag::LinkEnd { id, end, before } => {
-            links::move_end(doc, history, &id, end, before, camera.view_to_world(view, viewport))
+        Drag::LinkEnd { id, end, grab, before } => {
+            let world = camera.view_to_world(view, viewport);
+            // The handle reaches past the card: a click on it is no drag to the empty board.
+            (world - grab).length() * camera.zoom > HANDLE_SIZE / 2.0
+                && links::move_end(doc, history, &id, end, before, world)
         }
     }
 }

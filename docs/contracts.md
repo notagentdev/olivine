@@ -454,9 +454,12 @@ pub fn init(cx: &mut App);
 impl WhiteboardView {
     pub fn new(doc: CanvasDoc, cx: &mut Context<Self>) -> Self;
     pub fn doc(&self) -> &CanvasDoc;
+    /// The document to save: `doc` with the text of a card or a label that is still being typed.
+    pub fn written(&self, cx: &App) -> Cow<'_, CanvasDoc>;
     pub fn set_doc(&mut self, doc: CanvasDoc, cx: &mut Context<Self>);
 }
-pub enum WhiteboardEvent { Changed, OpenFile(String) }
+/// `Typing`: the text of an open card or label changed, so `written` did; `doc` and the undo steps did not.
+pub enum WhiteboardEvent { Changed, Typing, OpenFile(String) }
 
 impl WhiteboardView {
     pub fn set_file_texts(&mut self, texts: HashMap<String, String>, cx: &mut Context<Self>);

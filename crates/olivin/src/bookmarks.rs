@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::ops::Range;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
@@ -212,11 +213,9 @@ struct List {
 }
 
 impl List {
-    /// The file's bookmarks; one that cannot be read is no bookmarks and stays as it is until a write.
-    fn load(vault: &Vault) -> Self {
-        let json =
-            file_path().and_then(|path| vault.read(&path).ok()).and_then(|text| serde_json::from_str(&text).ok());
-        let Some(Value::Object(mut rest)) = json else { return Self::default() };
+    /// The bookmarks in the text of the file; `None` when it is no such file.
+    fn parse(text: &str) -> Option<Self> {
+        let Ok(Value::Object(mut rest)) = serde_json::from_str(text) else { return None };
         let mut list = Self::default();
         if let Some(Value::Array(items)) = rest.remove("items") {
             for item in items {
@@ -227,7 +226,7 @@ impl List {
             }
         }
         list.rest = rest;
-        list
+        Some(list)
     }
 
     fn save(&self, vault: &Vault) -> Result<(VaultPath, String), String> {
@@ -267,6 +266,11 @@ impl List {
             }
         }
         step(&mut self.items, path)
+    }
+
+    fn item(&self, path: &[usize]) -> Option<&Bookmark> {
+        let (last, parent) = path.split_last()?;
+        self.items_of(parent)?.get(*last)
     }
 
     fn item_mut(&mut self, path: &[usize]) -> Option<&mut Bookmark> {
@@ -420,6 +424,9 @@ struct Drag {
 
 pub(super) struct BookmarksPanel {
     list: List,
+    file: Option<PathBuf>,
+    /// The text of the file as it was read or written last: another one came from outside, by Git or a sync service.
+    known: Option<String>,
     /// The files and folders of the list that the vault does not have.
     missing: HashSet<VaultPath>,
     rows: Rc<Vec<Row>>,
@@ -442,9 +449,12 @@ impl BookmarksPanel {
         self.menu.is_some() || self.drag.is_some()
     }
 
-    fn new(list: List, cx: &mut Context<Self>) -> Self {
+    /// The bookmarks of `vault`; a file that cannot be read is no bookmarks and stays as it is until a write.
+    fn new(vault: &Vault, cx: &mut Context<Self>) -> Self {
         let mut panel = Self {
-            list,
+            list: List::default(),
+            file: file_path().map(|path| path.to_fs(vault.root())),
+            known: None,
             missing: HashSet::new(),
             rows: Rc::new(Vec::new()),
             scroll: UniformListScrollHandle::new(),
@@ -454,8 +464,47 @@ impl BookmarksPanel {
             rename: None,
             drag: None,
         };
+        panel.read_file();
         panel.rebuild();
         panel
+    }
+
+    /// Takes the list from the file when somebody else changed it. A file that is no list, such as one with the
+    /// marks of a merge conflict, changes nothing here.
+    fn read_file(&mut self) -> bool {
+        let Some(text) = self.file.as_ref().and_then(|file| std::fs::read_to_string(file).ok()) else { return false };
+        if self.known.as_ref() == Some(&text) {
+            return false;
+        }
+        let Some(list) = List::parse(&text) else {
+            // At the start there is no list that a write could lose.
+            if self.known.is_none() && self.list.items.is_empty() {
+                self.known = Some(text);
+            }
+            return false;
+        };
+        self.list = list;
+        self.known = Some(text);
+        self.menu = None;
+        self.rename = None;
+        self.drag = None;
+        true
+    }
+
+    /// Reads the file again after a run of Git.
+    pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
+        if self.read_file() {
+            self.rebuild();
+            cx.notify();
+        }
+    }
+
+    /// Reads the file before a change of the bookmark at `path`. False when another bookmark, or none, is there now:
+    /// the panel shows the new list, and the change is not made.
+    fn still_there(&mut self, path: &[usize], cx: &mut Context<Self>) -> bool {
+        let before = self.list.item(path).map(|item| (item.kind.clone(), item.title.clone()));
+        self.reload(cx);
+        before.is_some() && before == self.list.item(path).map(|item| (item.kind.clone(), item.title.clone()))
     }
 
     fn rebuild(&mut self) {
@@ -477,8 +526,14 @@ impl BookmarksPanel {
         self.list.paths()
     }
 
-    pub(super) fn save(&self, vault: &Vault) -> Result<(VaultPath, String), String> {
-        self.list.save(vault)
+    pub(super) fn save(&mut self, vault: &Vault) -> Result<(VaultPath, String), String> {
+        let disk = self.file.as_ref().and_then(|file| std::fs::read_to_string(file).ok());
+        if disk.is_some() && disk != self.known {
+            return Err("the file was changed outside of Olivine and is no list of bookmarks".to_owned());
+        }
+        let (path, text) = self.list.save(vault)?;
+        self.known = Some(text.clone());
+        Ok((path, text))
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
@@ -489,6 +544,7 @@ impl BookmarksPanel {
 
     /// Bookmarks `kind`, unless it is bookmarked already.
     pub(super) fn add(&mut self, kind: Kind, cx: &mut Context<Self>) -> bool {
+        self.reload(cx);
         if List::holds(&self.list.items, &kind) {
             return false;
         }
@@ -509,6 +565,7 @@ impl BookmarksPanel {
 
     /// The bookmarks at or below `from` are at or below `to` now.
     pub(super) fn follow(&mut self, from: &VaultPath, to: &VaultPath, cx: &mut Context<Self>) {
+        self.reload(cx);
         if List::follow(&mut self.list.items, from, to) {
             self.changed(cx);
         }
@@ -516,6 +573,7 @@ impl BookmarksPanel {
 
     /// The bookmarks at or below `path` are gone with it.
     pub(super) fn forget(&mut self, path: &VaultPath, cx: &mut Context<Self>) {
+        self.reload(cx);
         if List::forget(&mut self.list.items, path) {
             self.changed(cx);
         }
@@ -523,6 +581,7 @@ impl BookmarksPanel {
 
     /// A new, empty group at the end of the list, its name in a field.
     fn add_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reload(cx);
         let mut group = Bookmark::new(Kind::Group { collapsed: false });
         group.title = Some("New group".to_owned());
         self.list.items.push(group);
@@ -549,6 +608,9 @@ impl BookmarksPanel {
     }
 
     fn toggle_group(&mut self, path: &[usize], cx: &mut Context<Self>) {
+        if !self.still_there(path, cx) {
+            return;
+        }
         let Some(item) = self.list.item_mut(path) else { return };
         let Kind::Group { collapsed } = &mut item.kind else { return };
         *collapsed = !*collapsed;
@@ -574,6 +636,9 @@ impl BookmarksPanel {
     }
 
     fn shift(&mut self, path: &[usize], by: isize, cx: &mut Context<Self>) {
+        if !self.still_there(path, cx) {
+            return;
+        }
         let Some((last, parent)) = path.split_last() else { return };
         let Some(items) = self.list.items_of_mut(parent) else { return };
         let Some(other) = last.checked_add_signed(by).filter(|other| *other < items.len()) else { return };
@@ -582,7 +647,7 @@ impl BookmarksPanel {
     }
 
     fn remove(&mut self, path: &[usize], cx: &mut Context<Self>) {
-        if self.list.take(path).is_some() {
+        if self.still_there(path, cx) && self.list.take(path).is_some() {
             self.changed(cx);
         }
     }
@@ -608,6 +673,9 @@ impl BookmarksPanel {
         let Some((path, editor)) = self.rename.take() else { return };
         window.focus(&self.focus);
         let title = editor.read(cx).text().trim().to_owned();
+        if !self.still_there(&path, cx) {
+            return;
+        }
         let Some(item) = self.list.item_mut(&path) else { return };
         // A group without a title would be written as an item this version does not know.
         item.title =
@@ -706,7 +774,9 @@ impl BookmarksPanel {
             return;
         }
         let Some(place) = drag.over else { return };
-        if self.moved(&drag.from, &place) {
+        let known = self.known.clone();
+        // The place is counted in the list the user saw.
+        if self.still_there(&drag.from, cx) && self.known == known && self.moved(&drag.from, &place) {
             self.changed(cx);
         }
     }
@@ -977,8 +1047,7 @@ fn rows_in_range(
 
 /// The panel of the vault `session` has open, with its list read from the file.
 pub(super) fn panel(vault: &Vault, window: &mut Window, cx: &mut Context<Workspace>) -> Entity<BookmarksPanel> {
-    let list = List::load(vault);
-    let panel = cx.new(|cx| BookmarksPanel::new(list, cx));
+    let panel = cx.new(|cx| BookmarksPanel::new(vault, cx));
     cx.subscribe_in(&panel, window, |this, _, event: &BookmarksEvent, window, cx| {
         this.bookmarks_event(event, window, cx);
     })
@@ -1022,7 +1091,8 @@ impl Workspace {
             }
             BookmarksEvent::AddActive => self.bookmark_active(cx),
             BookmarksEvent::Changed => {
-                match self.bookmarks.read(cx).save(self.session.vault()) {
+                let vault = self.session.vault();
+                match self.bookmarks.update(cx, |panel, _| panel.save(vault)) {
                     Ok((path, text)) => self.wrote_file(&path, &text, cx),
                     Err(error) => self.report(format!("cannot save the bookmarks: {error}"), cx),
                 }

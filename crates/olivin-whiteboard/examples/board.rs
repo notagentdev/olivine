@@ -43,6 +43,7 @@ fn main() {
             });
             let _subscription = cx.subscribe(&view, |_, event: &WhiteboardEvent, _| match event {
                 WhiteboardEvent::Changed => eprintln!("board: changed"),
+                WhiteboardEvent::Typing => eprintln!("board: typing"),
                 WhiteboardEvent::OpenFile(file) => eprintln!("board: open {file}"),
                 WhiteboardEvent::OpenPdf { file, page } => eprintln!("board: open {file}#page={page}"),
                 WhiteboardEvent::OpenUrl(url) => eprintln!("board: open url {url}"),

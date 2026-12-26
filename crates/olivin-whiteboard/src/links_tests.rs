@@ -268,6 +268,18 @@ fn dragging_an_end_to_the_empty_board_takes_the_link_away(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn a_click_on_an_end_beside_the_card_keeps_the_link(cx: &mut TestAppContext) {
+    let (mut doc, one, two) = board();
+    across(&mut doc, &one, &two);
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    let before = board_of(&view, cx);
+    let beside = at(camera(), Vec2::new(197.0, 50.0));
+    drag(&view, cx, beside, beside);
+    assert_eq!(board_of(&view, cx), before);
+}
+
+#[gpui::test]
 fn dragging_an_end_onto_the_card_of_its_other_end_changes_nothing(cx: &mut TestAppContext) {
     let (mut doc, one, two) = board();
     let link = across(&mut doc, &one, &two);

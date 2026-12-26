@@ -225,6 +225,7 @@ pub(crate) fn events(view: &Entity<WhiteboardView>, cx: &mut TestAppContext) -> 
         app.subscribe(view, move |_, event: &WhiteboardEvent, _| {
             sink.borrow_mut().push(match event {
                 WhiteboardEvent::Changed => "changed".to_owned(),
+                WhiteboardEvent::Typing => return,
                 WhiteboardEvent::OpenFile(file) => format!("open {file}"),
                 WhiteboardEvent::OpenPdf { file, page } => format!("open {file}#page={page}"),
                 WhiteboardEvent::OpenUrl(url) => format!("open url {url}"),

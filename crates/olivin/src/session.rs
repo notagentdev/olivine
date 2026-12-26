@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::io;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -428,8 +429,8 @@ impl Session {
         if taken {
             return Err(VaultError::AlreadyExists(to.clone()).into());
         }
-        let (start, end) = self.subtree(from);
-        if start == end {
+        let below = self.subtree(from);
+        if below.is_empty() {
             return Err(
                 VaultError::Io(io::Error::new(io::ErrorKind::NotFound, format!("{from} does not exist"))).into()
             );
@@ -441,7 +442,7 @@ impl Session {
         }
 
         let mut moves = Vec::new();
-        for entry in self.entries.get(start..end).unwrap_or_default() {
+        for entry in &below {
             if entry.is_dir {
                 continue;
             }
@@ -513,7 +514,7 @@ impl Session {
         // The session now describes the vault as it is on disk.
         let mut touched: BTreeSet<VaultPath> = BTreeSet::new();
         let mut graph = !written.is_empty() || moves.iter().any(|(old, _)| old.kind() != FileKind::Other);
-        let drained: Vec<Entry> = self.entries.drain(start..end).collect();
+        let drained = self.take_subtree(from);
         for entry in &drained {
             let new_path = moved_below(&entry.path, from, to);
             touched.insert(entry.path.clone());
@@ -561,14 +562,13 @@ impl Session {
     /// The same as [`Session::delete`], but the caller picks where the file goes:
     /// the vault's trash, the system's, or nowhere at all.
     pub fn delete_as(&mut self, path: &VaultPath, trash: Trash) -> Result<Change, SessionError> {
-        let (start, end) = self.subtree(path);
-        if start == end {
+        if self.subtree(path).is_empty() {
             return Err(
                 VaultError::Io(io::Error::new(io::ErrorKind::NotFound, format!("{path} does not exist"))).into()
             );
         }
         self.vault.delete_as(path, trash)?;
-        let gone: Vec<Entry> = self.entries.drain(start..end).collect();
+        let gone = self.take_subtree(path);
         let mut change = Change { entries: !gone.is_empty(), ..Change::default() };
         for entry in gone {
             change.paths.push(entry.path.clone());
@@ -636,8 +636,7 @@ impl Session {
     }
 
     fn removed(&mut self, path: &VaultPath) -> Result<Change, SessionError> {
-        let (start, end) = self.subtree(path);
-        let gone: Vec<Entry> = self.entries.drain(start..end).collect();
+        let gone = self.take_subtree(path);
         let mut change = Change { entries: !gone.is_empty(), ..Change::default() };
         for entry in gone {
             change.paths.push(entry.path.clone());
@@ -800,18 +799,30 @@ impl Session {
         added
     }
 
-    /// The range of entries that is `path` itself or lies below it. The entries
-    /// are sorted, so that range is contiguous.
-    fn subtree(&self, path: &VaultPath) -> (usize, usize) {
+    /// Where `path` itself is in the entries, and the range of what lies below it. The two need not touch: `Plan.md`
+    /// and `Plan 2.md` sort between `Plan` and `Plan/a.md`.
+    fn places(&self, path: &VaultPath) -> (Option<usize>, Range<usize>) {
+        let own = self.entries.binary_search_by(|entry| entry.path.cmp(path)).ok();
         let prefix = format!("{}/", path.as_str());
-        let start = self.entries.partition_point(|entry| entry.path < *path);
-        let mut end = start;
-        while let Some(entry) = self.entries.get(end)
-            && (entry.path == *path || entry.path.as_str().starts_with(prefix.as_str()))
-        {
-            end += 1;
-        }
-        (start, end)
+        let start = self.entries.partition_point(|entry| entry.path.as_str() < prefix.as_str());
+        let below = self.entries.iter().skip(start);
+        let count = below.take_while(|entry| entry.path.as_str().starts_with(prefix.as_str())).count();
+        (own, start..start + count)
+    }
+
+    /// The entry of `path`, then every entry below it.
+    fn subtree(&self, path: &VaultPath) -> Vec<Entry> {
+        let (own, below) = self.places(path);
+        let own = own.and_then(|at| self.entries.get(at));
+        own.into_iter().chain(self.entries.get(below).unwrap_or_default()).cloned().collect()
+    }
+
+    /// The same as [`Self::subtree`], taken out of the entries.
+    fn take_subtree(&mut self, path: &VaultPath) -> Vec<Entry> {
+        let (own, below) = self.places(path);
+        let below: Vec<Entry> = self.entries.drain(below).collect();
+        // It sorts before what lies below it, so its place still holds.
+        own.map(|at| self.entries.remove(at)).into_iter().chain(below).collect()
     }
 }
 
