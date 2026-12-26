@@ -146,6 +146,13 @@ fn table_of_small_inputs() {
         ),
         ("[t](https://example.com/a)", parsed(None, &[], &[], vec![], vec![])),
         ("[t](mailto:a@b.c)", parsed(None, &[], &[], vec![], vec![])),
+        // A picture may be a file with a full path of Windows; a link there stays out of the vault's links.
+        (
+            "![t](C:/plots/a.png)",
+            parsed(None, &[], &[], vec![m("![t](C:/plots/a.png)", "C:/plots/a.png", None, Some("t"), true)], vec![]),
+        ),
+        ("[t](C:/plots/a.md)", parsed(None, &[], &[], vec![], vec![])),
+        ("![t](data:image/png;base64,AA)", parsed(None, &[], &[], vec![], vec![])),
         ("[t](./a.md)", parsed(None, &[], &[], vec![m("[t](./a.md)", "./a.md", None, Some("t"), false)], vec![])),
         ("[a](", parsed(None, &[], &[], vec![], vec![])),
         ("[]( ", parsed(None, &[], &[], vec![], vec![])),

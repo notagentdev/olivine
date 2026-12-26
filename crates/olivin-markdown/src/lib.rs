@@ -810,7 +810,9 @@ fn markdown_at(text: &str, start: usize, detail: bool) -> Option<(Link, usize)> 
     }
     let dest_end = matching(bytes, close + 1, b'(', b')')?;
     let dest = destination(text.get(close + 2..dest_end)?)?;
-    if has_scheme(dest) {
+    // `C:/plot.png` is a file on Windows, and only a picture may lie outside the vault.
+    let picture = start.checked_sub(1).and_then(|before| bytes.get(before)) == Some(&b'!');
+    if has_scheme(dest) && !(picture && on_a_drive(dest)) {
         return None;
     }
     let (target, heading) = match dest.split_once('#') {
@@ -868,6 +870,11 @@ fn has_scheme(dest: &str) -> bool {
     let mut chars = scheme.chars();
     matches!(chars.next(), Some(first) if first.is_ascii_alphabetic())
         && chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.'))
+}
+
+/// `C:/…` or `C:\…`: no scheme of the web has one letter.
+fn on_a_drive(dest: &str) -> bool {
+    matches!(dest.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic())
 }
 
 fn percent_decode(dest: &str) -> String {

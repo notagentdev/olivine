@@ -1,0 +1,3 @@
+# The same bytes on every system: texts that are built into the program are compared and split by line.
+* text=auto eol=lf
+crates/olivin-ui/assets/icons/LICENSE -text

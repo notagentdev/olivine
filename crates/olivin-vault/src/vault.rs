@@ -505,14 +505,18 @@ fn walk(root: &Path, dir: &Path, entries: &mut Vec<Entry>) -> io::Result<()> {
     Ok(())
 }
 
+/// A file in the place of a folder is not a taken name of the target: `create_note` would count its suffix up
+/// without end.
+fn create_folders(folder: &Path) -> io::Result<()> {
+    fs::create_dir_all(folder).map_err(|error| match error.kind() {
+        io::ErrorKind::AlreadyExists => io::Error::new(io::ErrorKind::NotADirectory, error),
+        _ => error,
+    })
+}
+
 fn create_empty(target: &Path) -> io::Result<()> {
     if let Some(parent) = target.parent() {
-        // A file in the place of the folder is not a taken name of the target:
-        // `create_note` would count its suffix up without end.
-        fs::create_dir_all(parent).map_err(|error| match error.kind() {
-            io::ErrorKind::AlreadyExists => io::Error::new(io::ErrorKind::NotADirectory, error),
-            _ => error,
-        })?;
+        create_folders(parent)?;
     }
     OpenOptions::new().write(true).create_new(true).open(target)?;
     Ok(())
@@ -581,7 +585,7 @@ fn temporary_beside(target: &Path) -> io::Result<PathBuf> {
     let Some(parent) = target.parent() else {
         return Err(io::Error::other("target has no parent folder"));
     };
-    fs::create_dir_all(parent)?;
+    create_folders(parent)?;
     let name = target.file_name().unwrap_or_else(|| OsStr::new("file"));
     let mut temporary = std::ffi::OsString::from(".");
     temporary.push(name);
