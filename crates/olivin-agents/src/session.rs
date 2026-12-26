@@ -56,7 +56,7 @@ impl Session {
         let mut command = Command::new(&options.program);
         command
             .args(&args)
-            .current_dir(&options.folder)
+            .current_dir(plain(&options.folder))
             .env_remove("CLAUDECODE")
             .env("PATH", find::process_path(&options.program))
             .stdin(Stdio::piped())
@@ -475,6 +475,13 @@ pub(crate) fn read_regular(path: &Path) -> Option<String> {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The path without the `\\?\` that Windows puts before a canonical path: Node, which the agents run on, cannot start
+/// there.
+pub(crate) fn plain(path: &Path) -> PathBuf {
+    let plain = path.to_str().and_then(|text| text.strip_prefix(r"\\?\")).filter(|text| !text.starts_with("UNC"));
+    plain.map_or_else(|| path.to_path_buf(), PathBuf::from)
 }
 
 /// A program inside the vault is never taken: a vault can come from somebody else.

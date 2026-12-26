@@ -927,7 +927,7 @@ fn node() -> bool {
 /// What the extension does with the calls: `(asked, blocked)` for each. `confirm` always says no.
 fn run_extension(steps: &Value) -> Vec<(bool, bool)> {
     let root = tempfile::tempdir().expect("dir");
-    let base = root.path().canonicalize().expect("real");
+    let base = crate::session::plain(&root.path().canonicalize().expect("real"));
     let (vault, outside) = (base.join("vault"), base.join("outside"));
     std::fs::create_dir_all(vault.join("sub")).expect("mkdir");
     std::fs::create_dir_all(&outside).expect("mkdir");
