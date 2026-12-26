@@ -185,7 +185,7 @@ fn a_note_keeps_the_frame_when_its_link_goes_and_a_tab_beside_it_has_its_own(cx:
     assert!(!shown(cx, &frame), "the link went: the frame lives, hidden");
     assert_eq!(held(cx, &ws), [BITCOIN]);
     edit_note(cx, &ws, link..link, LINK);
-    assert_eq!(note_frames(cx, &ws), [frame.clone()], "the link back gets the same frame");
+    assert_eq!(note_frames(cx, &ws), std::slice::from_ref(&frame), "the link back gets the same frame");
 
     open_tab(cx, &ws, BITCOIN);
     let tab = tab_frame(cx, &ws, BITCOIN);

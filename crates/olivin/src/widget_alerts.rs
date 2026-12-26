@@ -353,7 +353,10 @@ impl Workspace {
     }
 
     /// Opening the list counts as seen; the rows that were new keep their mark until it closes.
-    fn open_alerts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_alerts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.alerts.open.is_some() {
+            return;
+        }
         let root = self.session.vault().root().to_owned();
         let Some(store) = self.alerts.store_mut(&root) else { return };
         let fresh: Vec<Id> = store

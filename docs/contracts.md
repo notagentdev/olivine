@@ -6865,7 +6865,7 @@ is closed, nothing runs.
 
 - **The bell** (`alerts-toggle`) stands in the window header at the right, left of the button for the right dock, always. While
   there are alerts that were not seen, it shows their number, "9+" from 10 on.
-- **A click** opens the list over the content, newest first: the title of the alert (else the name of the widget), the text, the
+- **A click**, or the command `widget:alerts`, opens the list over the content, newest first: the title of the alert (else the name of the widget), the text, the
   name of the widget when the title is another, and when it was. Opening the list counts as seen: the number goes; the rows that were new keep a mark until
   the list closes. A click on a row opens the widget (a state of its own: the first note that shows it, else the widget) and
   closes the list. Each row has a cross under the pointer; "Clear all" at the head. Escape and a click outside close it.

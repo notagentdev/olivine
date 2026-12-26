@@ -288,11 +288,11 @@ impl Workspace {
     }
 
     pub(super) fn widget_actions(root: Div, cx: &Context<Self>) -> Div {
-        root.on_action(cx.listener(|this, _: &actions::NewWidget, window, cx| this.new_widget(window, cx))).on_action(
-            cx.listener(|this, _: &actions::ShowWidgets, window, cx| {
+        root.on_action(cx.listener(|this, _: &actions::ShowAlerts, window, cx| this.open_alerts(window, cx)))
+            .on_action(cx.listener(|this, _: &actions::NewWidget, window, cx| this.new_widget(window, cx)))
+            .on_action(cx.listener(|this, _: &actions::ShowWidgets, window, cx| {
                 this.show_panel(super::panels::PanelKind::Widgets, window, cx);
-            }),
-        )
+            }))
     }
 }
 

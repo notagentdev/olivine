@@ -119,6 +119,7 @@ commands! {
     AgentStop, "agent:stop", "Agent: Stop", None;
     NewWidget, "widget:new", "Widgets: New widget", None;
     ShowWidgets, "widget:show", "Widgets: Show widgets", None;
+    ShowAlerts, "widget:alerts", "Widgets: Show alerts", None;
     ShowBookmarks, "bookmarks:open", "Show bookmarks", None;
     BookmarkCurrentView, "bookmarks:bookmark-current-view", "Bookmark the active tab", None;
     BookmarkCurrentSearch, "bookmarks:bookmark-current-search", "Bookmark the current search", None;

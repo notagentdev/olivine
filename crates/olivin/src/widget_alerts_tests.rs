@@ -140,6 +140,12 @@ fn an_alert_of_the_page_shows_its_number_and_the_list_by_mouse(cx: &mut TestAppC
     assert_eq!(texts(cx, &ws), ["Price 2", "Above $60,000"]);
     assert_eq!(status(cx, &ws).as_deref(), Some("Bitcoin: Price 2"));
 
+    cx.dispatch_action(crate::commands::actions::ShowAlerts);
+    repaint(cx);
+    assert!(is_open(cx, &ws), "the command opens it too");
+    cx.simulate_keystrokes("escape");
+    ws.update(cx, |ws, cx| ws.change_alerts(|entries| entries.iter_mut().for_each(|entry| entry.seen = false), cx));
+
     // The widget with another state has its own alerts, also with the same key.
     ws.update(cx, |ws, cx| {
         let path = VaultPath::new(BITCOIN).unwrap();

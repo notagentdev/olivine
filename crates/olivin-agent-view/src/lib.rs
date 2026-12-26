@@ -2766,10 +2766,7 @@ impl Render for AgentView {
             }))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
-                    if this.large.take().is_some() {
-                        cx.stop_propagation();
-                        cx.notify();
-                    } else if this.menu.take().is_some() {
+                    if this.large.take().is_some() || this.menu.take().is_some() {
                         cx.stop_propagation();
                         cx.notify();
                     } else if !this.command_matches(cx).is_empty() {
