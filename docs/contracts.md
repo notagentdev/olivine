@@ -6825,7 +6825,7 @@ A widget that watches something (a price, a feed, a timer) runs on while nobody 
 ### In the page
 
 - **`olivine.alert(alert)`**: a text, or `{title, text, key}`. A promise, fulfilled when the alert stands in the list of the bell, rejected
-  with a sentence. A new alert with the key of an older one of the widget takes its place; without a key the text is the key.
+  with a sentence. A new alert with the key of an older one of the widget with this state takes its place; without a key the text is the key.
   `message` cuts the title at 100 characters, the text at 300 and the key at 100; an empty text is an error of the page.
 - **`olivine.background(on = true)`**: a promise, fulfilled when the widget runs in the background (or no longer does), rejected
   with a sentence when the user does not let it. A widget calls it each time it starts; it may call it from any place, without a click.

@@ -140,6 +140,14 @@ fn an_alert_of_the_page_shows_its_number_and_the_list_by_mouse(cx: &mut TestAppC
     assert_eq!(texts(cx, &ws), ["Price 2", "Above $60,000"]);
     assert_eq!(status(cx, &ws).as_deref(), Some("Bitcoin: Price 2"));
 
+    // The widget with another state has its own alerts, also with the same key.
+    ws.update(cx, |ws, cx| {
+        let path = VaultPath::new(BITCOIN).unwrap();
+        ws.widget_alert(&path, "euro", &alert("Price €", Some("price")), cx).unwrap();
+        assert_eq!(ws.alerts.entries(ws.session.vault().root()).len(), 3);
+        ws.change_alerts(|entries| entries.retain(|entry| entry.state != "euro"), cx);
+    });
+
     click(cx, "alerts-toggle");
     repaint(cx);
     assert!(is_open(cx, &ws));

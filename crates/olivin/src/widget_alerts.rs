@@ -43,6 +43,15 @@ pub(super) struct Entry {
     pub(super) seen: bool,
 }
 
+/// What an alert is known by: the widget, its state and the key.
+type Id = (String, String, String);
+
+impl Entry {
+    fn id(&self) -> Id {
+        (self.widget.clone(), self.state.clone(), self.key.clone())
+    }
+}
+
 #[derive(Default)]
 struct Store {
     /// Newest first.
@@ -55,8 +64,8 @@ struct Open {
     focus: FocusHandle,
     /// When the list opened: the times of its rows count from here.
     now: DateTime<Local>,
-    /// The rows that were not seen when the list opened, by widget and key.
-    fresh: Vec<(String, String)>,
+    /// The rows that were not seen when the list opened.
+    fresh: Vec<Id>,
 }
 
 #[derive(Default)]
@@ -233,8 +242,7 @@ impl Workspace {
                 )
             })
             .children(entries.iter().enumerate().map(|(index, entry)| {
-                let new =
-                    !entry.seen || open.fresh.iter().any(|(widget, key)| *widget == entry.widget && *key == entry.key);
+                let new = !entry.seen || open.fresh.contains(&entry.id());
                 let at = Local.timestamp_millis_opt(entry.at).single().unwrap_or(open.now);
                 self.alert_row(index, entry, new, when(&at, &open.now), theme, cx)
             }));
@@ -280,6 +288,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let group = SharedString::from(format!("alerts-group-{index}"));
+        // By what it is and not by its place: an alert may come in between the drawing and the click.
+        let (opened, removed) = (entry.id(), entry.id());
         let hover = theme.surface_hover;
         let widget = name(&entry.widget);
         let other_title = entry.title.as_ref().filter(|title| **title != widget).is_some();
@@ -335,31 +345,24 @@ impl Workspace {
                         .debug_selector(move || format!("alerts-remove-{index}"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.change_alerts(
-                                |entries| {
-                                    if index < entries.len() {
-                                        entries.remove(index);
-                                    }
-                                },
-                                cx,
-                            );
+                            this.change_alerts(|entries| entries.retain(|entry| entry.id() != removed), cx);
                         })),
                 ),
         )
-        .on_click(cx.listener(move |this, _, window, cx| this.open_alert(index, window, cx)))
+        .on_click(cx.listener(move |this, _, window, cx| this.open_alert(&opened, window, cx)))
     }
 
     /// Opening the list counts as seen; the rows that were new keep their mark until it closes.
     fn open_alerts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let root = self.session.vault().root().to_owned();
         let Some(store) = self.alerts.store_mut(&root) else { return };
-        let fresh: Vec<(String, String)> = store
+        let fresh: Vec<Id> = store
             .entries
             .iter_mut()
             .filter(|entry| !entry.seen)
             .map(|entry| {
                 entry.seen = true;
-                (entry.widget.clone(), entry.key.clone())
+                entry.id()
             })
             .collect();
         let focus = cx.focus_handle();
@@ -381,8 +384,9 @@ impl Workspace {
     }
 
     /// A click on a row: the widget opens (a state of its own: the first note that shows it) and the list closes.
-    fn open_alert(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(entry) = self.alerts.entries(self.session.vault().root()).get(index).cloned() else { return };
+    fn open_alert(&mut self, id: &Id, window: &mut Window, cx: &mut Context<Self>) {
+        let entries = self.alerts.entries(self.session.vault().root());
+        let Some(entry) = entries.iter().find(|entry| entry.id() == *id).cloned() else { return };
         self.close_alerts(window, cx);
         let widget =
             VaultPath::new(&entry.widget).filter(|widget| self.session.entries().iter().any(|e| e.path == *widget));
@@ -445,7 +449,8 @@ impl Workspace {
         let mut told = !self.alerts.store(self.session.vault().root()).unreadable;
         self.change_alerts(
             |entries| {
-                let older = entries.iter().position(|entry| entry.widget == widget && entry.key == key);
+                let older =
+                    entries.iter().position(|entry| entry.widget == widget && entry.state == state && entry.key == key);
                 let older = older.map(|index| entries.remove(index));
                 let entry = match older {
                     // The same alert again while it is not seen: only its time changes.
