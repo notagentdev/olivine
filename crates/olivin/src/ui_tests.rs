@@ -2529,6 +2529,34 @@ fn the_search_panel_and_the_file_tree_share_one_width(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_panel_is_as_wide_as_the_user_wants_and_gives_way_in_a_narrow_window(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let ws = workspace(cx, &root);
+    cx.simulate_resize(size(px(2000.), px(800.)));
+    repaint(cx);
+    let splitter = bounds(cx, "splitter-right").center();
+    drag(cx, splitter, splitter - point(px(900.), px(0.)));
+    repaint(cx);
+    assert_eq!(panel_widths(cx, &ws), (260, 1140));
+    let shown = |cx: &mut VisualTestContext| {
+        let (left, right) = (bounds(cx, "splitter-left"), bounds(cx, "splitter-right"));
+        (left.right(), right.left(), right.right())
+    };
+
+    cx.simulate_resize(size(px(1000.), px(800.)));
+    repaint(cx);
+    let (left, from, to) = shown(cx);
+    assert_eq!(from - left, px(320.), "the document keeps its least width");
+    assert!(px(1000.) - to >= px(180.));
+    assert_eq!(panel_widths(cx, &ws), (260, 1140), "the width of the user is kept");
+
+    cx.simulate_resize(size(px(2000.), px(800.)));
+    repaint(cx);
+    assert_eq!(px(2000.) - shown(cx).2, px(1140.));
+}
+
+#[gpui::test]
 fn the_panel_widths_live_in_the_settings_file(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "one")]);
     let (root, cx) = start(cx, &fixture, opening(&fixture));

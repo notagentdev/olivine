@@ -25,7 +25,6 @@ pub(crate) const SIDEBAR_WIDTH: f32 = 260.;
 pub(crate) const LINKS_WIDTH: f32 = 240.;
 /// The narrowest a panel can be made, and the widest.
 pub(crate) const MIN_PANEL_WIDTH: f32 = 180.;
-pub(crate) const MAX_PANEL_WIDTH: f32 = 600.;
 pub(crate) const DEFAULT_FONT_SIZE: u32 = 16;
 pub(crate) const DEFAULT_TERMINAL_FONT_SIZE: u8 = 13;
 pub(crate) const MIN_FONT_SIZE: u32 = 10;
@@ -649,12 +648,14 @@ fn editor_mode_name(mode: Mode) -> &'static str {
     }
 }
 
-/// A panel width from the file: the default when it is not there, the nearest
-/// limit when it is outside them.
+/// A panel width from the file: the default when it is not there, the least width when it is smaller. There is no
+/// largest one: the window shows a wide panel as wide as it has room.
 fn width(json: &serde_json::Value, key: &str, default: f32) -> f32 {
     json.get(key)
         .and_then(serde_json::Value::as_f64)
-        .map_or(default, |width| (width as f32).clamp(MIN_PANEL_WIDTH, MAX_PANEL_WIDTH))
+        .map(|width| width as f32)
+        .filter(|width| width.is_finite())
+        .map_or(default, |width| width.max(MIN_PANEL_WIDTH))
 }
 
 /// Serializes `settings` to the JSON object stored in the settings file.
@@ -1004,12 +1005,14 @@ mod tests {
     }
 
     #[test]
-    fn a_width_outside_its_limits_in_the_file_is_clamped() {
+    fn a_width_in_the_file_has_a_least_value_and_no_largest() {
         let (_dir, file) = temporary();
         written(&file, "{\"sidebar_width\": 20, \"links_width\": 4000}");
         let settings = load_from(&file);
         assert_eq!(settings.sidebar_width, MIN_PANEL_WIDTH);
-        assert_eq!(settings.links_width, MAX_PANEL_WIDTH);
+        assert_eq!(settings.links_width, 4000.);
+        written(&file, "{\"sidebar_width\": 1e300}");
+        assert_eq!(load_from(&file).sidebar_width, SIDEBAR_WIDTH);
     }
 
     /// Settings switch key, default, and accessor.

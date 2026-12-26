@@ -487,6 +487,8 @@ pub struct Workspace {
     sidebar_width: f32,
     /// The width of the links panel.
     links_width: f32,
+    /// What the docks and their splitters may take of the window; from the last frame.
+    panel_room: f32,
     /// Live Preview or the source, for every note editor.
     editor_mode: Mode,
     editor_options: EditorOptions,
@@ -791,6 +793,7 @@ impl Workspace {
             right_tab: settings::RightTab::default(),
             sidebar_width: settings::SIDEBAR_WIDTH,
             links_width: settings::LINKS_WIDTH,
+            panel_room: f32::INFINITY,
             editor_mode: Mode::default(),
             editor_options: EditorOptions::default(),
             link_format: LinkFormat::default(),
@@ -2467,7 +2470,7 @@ impl Workspace {
             self.dock_top(Side::Right).filter(|_| links_shown).and_then(|row| self.dock_strip(Side::Right, row, cx));
         let title = self.title_bar.layout(window);
         let ribbon = if self.ribbon_shown() { RIBBON_WIDTH } else { 0. };
-        let right_panel = if links_shown { self.links_width + SPLITTER_WIDTH } else { 0. };
+        let right_panel = if links_shown { self.fitted_width(Side::Right) + SPLITTER_WIDTH } else { 0. };
         let right_content =
             2. * CHROME_BUTTON_SIZE + if title.captions { CAPTION_GAP + CAPTION_WIDTH } else { FLOAT_GAP };
         let right_width =
@@ -3443,6 +3446,10 @@ impl Workspace {
 
     /// Starts a drag of `panel`'s splitter at `x`.
     fn begin_splitter_drag(&mut self, panel: Splitter, x: f32, window: &Window) {
+        if matches!(panel, Splitter::Sidebar | Splitter::Links) {
+            // What is seen counts from here on.
+            (self.sidebar_width, self.links_width) = (self.fitted_width(Side::Left), self.fitted_width(Side::Right));
+        }
         let start_width = match panel {
             Splitter::Sidebar => self.sidebar_width,
             Splitter::Links => self.links_width,
@@ -3453,8 +3460,14 @@ impl Workspace {
         self.splitter_drag = Some(SplitterDrag { panel, start_x: x, start_width });
     }
 
-    /// Moves the dragged splitter to `x`: the panel between its own limits and
-    /// the least width the document keeps.
+    /// The window without the ribbon and the least width the document keeps.
+    fn room_for_panels(&self, window: &Window) -> f32 {
+        let ribbon = if self.ribbon_shown() { RIBBON_WIDTH } else { 0. };
+        f32::from(window.viewport_size().width) - ribbon - self.groups.minimum_width().max(DOCUMENT_MIN_WIDTH)
+    }
+
+    /// Moves the dragged splitter to `x`: the panel keeps its least width and
+    /// the document its own.
     fn drag_splitter(&mut self, position: gpui::Point<gpui::Pixels>, window: &Window, cx: &mut Context<Self>) {
         let Some(drag) = self.splitter_drag else { return };
         if let Splitter::GroupRow(upper) = drag.panel {
@@ -3470,11 +3483,7 @@ impl Workspace {
             self.drag_group_splitter(left, drag.start_width + x - drag.start_x, window, cx);
             return;
         }
-        let minimum = self.groups.minimum_width().max(DOCUMENT_MIN_WIDTH);
-        let fixed = f32::from(window.bounds().size.width)
-            - if self.ribbon_shown() { RIBBON_WIDTH } else { 0. }
-            - SPLITTER_WIDTH
-            - minimum;
+        let fixed = self.room_for_panels(window) - SPLITTER_WIDTH;
         // The links panel is to the right of its splitter: it grows leftwards.
         let (delta, taken) = match drag.panel {
             Splitter::Sidebar => {
@@ -3483,7 +3492,7 @@ impl Workspace {
             Splitter::Links => (drag.start_x - x, self.left_width()),
             Splitter::Group(_) | Splitter::GroupRow(_) | Splitter::DockRow(..) => return,
         };
-        let max = (fixed - taken).clamp(settings::MIN_PANEL_WIDTH, settings::MAX_PANEL_WIDTH);
+        let max = (fixed - taken).max(settings::MIN_PANEL_WIDTH);
         let width = (drag.start_width + delta).clamp(settings::MIN_PANEL_WIDTH, max);
         let current = match drag.panel {
             Splitter::Sidebar => &mut self.sidebar_width,
@@ -4061,6 +4070,7 @@ impl Render for Workspace {
             gpui::WindowBackgroundAppearance::Opaque
         };
         self.set_background(background, window);
+        self.panel_room = self.room_for_panels(window);
         self.preview_check();
         self.sync_web_address_fields(window, cx);
         self.sync_web_visibility(cx);
@@ -4385,7 +4395,7 @@ impl Workspace {
                 .when(left_shown, |body| {
                     body.child(
                         div()
-                            .w(px(self.sidebar_width))
+                            .w(px(self.fitted_width(Side::Left)))
                             .h_full()
                             .flex_shrink_0()
                             .track_focus(&self.chrome)
@@ -4396,7 +4406,7 @@ impl Workspace {
                 .child(if isolated { self.isolated_note(window, cx) } else { centre })
                 .when(links_shown, |this| {
                     this.child(right_splitter).child(
-                        div().w(px(self.links_width)).h_full().flex_shrink_0().child(self.dock_body(
+                        div().w(px(self.fitted_width(Side::Right))).h_full().flex_shrink_0().child(self.dock_body(
                             Side::Right,
                             window,
                             cx,

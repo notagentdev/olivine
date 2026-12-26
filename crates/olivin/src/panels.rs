@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::tab_drag::Hit;
 use super::*;
-use crate::settings::RightTab;
+use crate::settings::{MIN_PANEL_WIDTH, RightTab};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) enum PanelKind {
@@ -336,7 +336,21 @@ impl Workspace {
     }
 
     pub(super) fn left_width(&self) -> f32 {
-        if self.dock_shown(Side::Left) { self.sidebar_width + SPLITTER_WIDTH } else { 0. }
+        if self.dock_shown(Side::Left) { self.fitted_width(Side::Left) + SPLITTER_WIDTH } else { 0. }
+    }
+
+    /// The width a dock is drawn at: the one the user gave it, less when the window has no room for it. The document
+    /// keeps its least width, and in a wider window the dock has its own width again.
+    pub(super) fn fitted_width(&self, side: Side) -> f32 {
+        let (left, right) = (self.dock_shown(Side::Left), self.dock_shown(Side::Right));
+        let taken = |shown: bool, width: f32| if shown { width + SPLITTER_WIDTH } else { 0. };
+        let over = taken(left, self.sidebar_width) + taken(right, self.links_width) - self.panel_room;
+        let less = |width: f32, over: f32| (width - over.max(0.)).max(MIN_PANEL_WIDTH.min(width));
+        let links = if right { less(self.links_width, over) } else { self.links_width };
+        match side {
+            Side::Right => links,
+            Side::Left => less(self.sidebar_width, over - (self.links_width - links)),
+        }
     }
 
     pub(super) fn panel_shown(&self, panel: PanelKind) -> bool {

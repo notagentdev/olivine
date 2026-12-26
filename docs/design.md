@@ -152,8 +152,9 @@ top left corner `RADIUS_M`, text `FONT_UI_SMALLER` in `text_muted`, padding 4 an
 On the border between such a panel and the document lies a splitter: the 1 px border line, with 4 on each side of
 it that also take the pointer (c). Under the pointer and while it is dragged the line is 3 wide and `accent`, and
 the pointer is the column-resize cursor (o: "Divider border color (hover)", "Divider border width (hover)"; the
-values are chosen). A drag changes the width of the panel: at least 180, at most 600, and the document keeps at
-least 320 (c). A double click sets the width back to its default (260 for the sidebar, 240 for the links panel).
+values are chosen). A drag changes the width of the panel: at least 180, with no
+largest width, and the document keeps at least 320 (c). In a window too narrow for the widths of the user the docks are
+drawn narrower, the right one first; in a wider window they have their widths again. A double click sets the width back to its default (260 for the sidebar, 240 for the links panel).
 The left part of the header stays as wide as ribbon and sidebar together. The two widths are kept in the settings
 file.
 

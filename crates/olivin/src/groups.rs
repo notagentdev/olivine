@@ -871,7 +871,7 @@ impl Workspace {
     }
 
     fn centre_width(&self, window: &Window) -> f32 {
-        let right = if self.dock_shown(Side::Right) { self.links_width + SPLITTER_WIDTH } else { 0. };
+        let right = if self.dock_shown(Side::Right) { self.fitted_width(Side::Right) + SPLITTER_WIDTH } else { 0. };
         let ribbon = if self.ribbon_shown() { RIBBON_WIDTH } else { 0. };
         (f32::from(window.viewport_size().width) - ribbon - self.left_width() - right).max(0.)
     }

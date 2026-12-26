@@ -99,9 +99,7 @@ impl Layout {
             return None;
         }
         let focused = index(value.get("focused")?).filter(|at| *at < groups.len())?;
-        let width = |key| {
-            number(value.get(key)?).map(|width| width.clamp(settings::MIN_PANEL_WIDTH, settings::MAX_PANEL_WIDTH))
-        };
+        let width = |key| number(value.get(key)?).map(|width| width.max(settings::MIN_PANEL_WIDTH));
         let right_tab = settings::RightTab::from_name(value.get("right_tab")?.as_str()?)?;
         let mut docks = match value.get("docks") {
             Some(value) => Docks::decode(value)?,

@@ -92,7 +92,7 @@ fn tabs_give_way_down_to_the_least_width_and_take_the_place_back(cx: &mut TestAp
     // made active first, so that the two steps below end on the last one.
     click(cx, "tab-0-label");
     repaint(cx);
-    resize(cx, 760.);
+    resize(cx, 700.);
     for index in 0..3 {
         assert_eq!(tab(cx, None, index).size.width, px(MIN_WIDTH), "tab {index}");
     }

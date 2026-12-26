@@ -422,7 +422,7 @@ impl Workspace {
         if !self.agents.widened {
             self.agents.widened = true;
             // shortcut: the right dock has one width for all its panels, so this widens the others too.
-            self.links_width = self.links_width.clamp(PANEL_WIDTH, crate::settings::MAX_PANEL_WIDTH);
+            self.links_width = self.links_width.max(PANEL_WIDTH);
         }
         if let Some(view) = self.panel_agent() {
             self.focus_agent(&view, window, cx);
