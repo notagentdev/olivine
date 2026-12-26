@@ -10,7 +10,7 @@ use gpui::{
     AnyElement, Context, Entity, EntityId, Focusable, FontWeight, MouseDownEvent, SharedString, Window, div,
     prelude::*, px,
 };
-use olivin_agent_view::{AgentView, AgentViewEvent, Host, MENU_HEIGHT, StartFn};
+use olivin_agent_view::{AgentView, AgentViewEvent, Chosen, Host, MENU_HEIGHT, StartFn};
 use olivin_agents::{AgentKind, Attached, Conversation, Entry, History, Model, Program, Rights, StartOptions};
 use olivin_core::VaultPath;
 use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, IconName, RADIUS_M, RADIUS_S, icon, icon_button, theme};
@@ -61,6 +61,9 @@ pub(super) struct Agents {
 
 /// The key of the rights chosen last, beside the agents in the setting `agent_window`.
 const RIGHTS: &str = "rights";
+/// In the setting `agent_window`: the agent chosen last (`AGENT`), and by its id the model and the level of each.
+const CHOSEN: &str = "chosen";
+const AGENT: &str = "agent";
 
 /// The width of the panel when it is first opened.
 const PANEL_WIDTH: f32 = 440.;
@@ -118,12 +121,16 @@ impl Workspace {
         self.settings.as_ref().map(|(_, settings)| settings.agent_window.clone()).unwrap_or_default()
     }
 
-    /// The first agent that is on and whose program was found, else the first that is on.
+    /// The agent the user chose last, while it is on and its program was found; else the first agent that is on and
+    /// whose program was found, else the first that is on.
     fn agent_kind(&self) -> Option<AgentKind> {
         let stored = self.agent_setting();
         let found = |kind| self.agents.found.iter().flatten().any(|(other, found)| *other == kind && found.is_ok());
         let on = || AgentKind::ALL.into_iter().filter(|kind| agent_on(&stored, *kind));
-        on().find(|kind| found(*kind)).or_else(|| on().next())
+        let last = stored.get(CHOSEN).and_then(|chosen| chosen.get(AGENT)?.as_str());
+        on().find(|kind| found(*kind) && Some(kind.id()) == last)
+            .or_else(|| on().find(|kind| found(*kind)))
+            .or_else(|| on().next())
     }
 
     /// Whether any agent is on: only then are the panel, the tab, the ribbon button and the commands there.
@@ -156,10 +163,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Some((_, settings)) = &mut self.settings {
-            // The settings page does not know the rights: they stay as chosen in the agent window.
-            stored.remove(RIGHTS);
-            if let Some(rights) = settings.agent_window.get(RIGHTS) {
-                stored.insert(RIGHTS.into(), rights.clone());
+            // The settings page does not know the rights and the model: they stay as chosen in the agent window.
+            for key in [RIGHTS, CHOSEN] {
+                stored.remove(key);
+                if let Some(value) = settings.agent_window.get(key) {
+                    stored.insert(key.into(), value.clone());
+                }
             }
             settings.agent_window = stored;
         }
@@ -294,6 +303,14 @@ impl Workspace {
         let mut host = Host::new(root.clone(), data_folder(&root).unwrap_or_default(), agents);
         host.models = AgentKind::ALL.into_iter().map(|kind| (kind, self.agent_models(kind))).collect();
         host.rights = stored.get(RIGHTS).and_then(|rights| rights.as_str()).and_then(Rights::from_id);
+        host.chosen = AgentKind::ALL
+            .into_iter()
+            .filter_map(|kind| {
+                let of = stored.get(CHOSEN)?.get(kind.id())?;
+                let text = |key| Some(of.get(key)?.as_str()?.to_owned());
+                Some((kind, Chosen { model: text("model"), effort: text("effort") }))
+            })
+            .collect();
         let workspace = cx.weak_entity();
         host.find = Rc::new(move |target, cx| {
             let workspace = workspace.upgrade()?;
@@ -319,6 +336,8 @@ impl Workspace {
         let host = self.agent_host(cx);
         if conversation.turns.is_empty() {
             conversation.rights = host.rights.unwrap_or_else(|| Rights::start(conversation.kind));
+            let chosen = host.chosen(conversation.kind);
+            (conversation.model, conversation.effort) = (chosen.model, chosen.effort);
         }
         let view = cx.new(|cx| AgentView::new(conversation, host, window, cx));
         cx.subscribe_in(&view, window, |this, view, event: &AgentViewEvent, window, cx| {
@@ -585,6 +604,17 @@ impl Workspace {
                 }
                 self.save_settings(cx);
                 // The view that sent this is told too, once its own update is over.
+                self.share_agent_host(cx);
+            }
+            AgentViewEvent::Chosen(kind, chosen) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    let mut all =
+                        settings.agent_window.get(CHOSEN).and_then(|all| all.as_object()).cloned().unwrap_or_default();
+                    all.insert(AGENT.into(), kind.id().into());
+                    all.insert(kind.id().into(), serde_json::json!({ "model": chosen.model, "effort": chosen.effort }));
+                    settings.agent_window.insert(CHOSEN.into(), all.into());
+                }
+                self.save_settings(cx);
                 self.share_agent_host(cx);
             }
             AgentViewEvent::Undo { turn } => self.undo_agent_turn(view, *turn, window, cx),

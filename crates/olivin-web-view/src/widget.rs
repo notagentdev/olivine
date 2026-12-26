@@ -42,7 +42,8 @@ impl EventEmitter<Message> for WidgetFrame {}
 
 impl WidgetFrame {
     /// Builds no native view yet: that happens when the frame is first painted while it may be shown.
-    pub fn new(_window: &mut Window, _cx: &mut Context<Self>) -> Self {
+    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.on_release(|this, cx| page::cover(false, false, this.host.as_ref(), cx)).detach();
         if cfg!(any(test, feature = "test-support")) {
             Self::with_build(None, Some("No native web view in a test window.".to_owned()))
         } else {
@@ -139,6 +140,12 @@ impl WidgetFrame {
         if page::set_shown(&mut self.shown, shown, self.host.as_ref()) {
             cx.notify();
         }
+    }
+
+    /// As `WebView::set_placed`.
+    pub fn set_placed(&mut self, placed: bool, covered: bool, cx: &mut Context<Self>) {
+        page::cover(placed, covered, self.host.as_ref(), cx);
+        self.set_shown(placed && !covered, cx);
     }
 
     pub fn shown(&self) -> bool {

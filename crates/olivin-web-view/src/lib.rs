@@ -3,9 +3,10 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use async_channel::Sender;
-use gpui::{Bounds, Context, EventEmitter, IntoElement, Pixels, Render, Task, Window};
+use gpui::{Bounds, Context, EventEmitter, IntoElement, Pixels, Render, RenderImage, Task, Window};
 use serde_json::Value;
 
 #[cfg(feature = "test-support")]
@@ -39,6 +40,10 @@ impl EventEmitter<WebViewEvent> for WebView {}
 pub(crate) trait NativeView {
     fn set_bounds(&self, bounds: Bounds<Pixels>) -> bool;
     fn set_visible(&self, visible: bool) -> bool;
+    /// What the native view shows now; `None` where the system has no way to tell.
+    fn picture(&self) -> Option<Arc<RenderImage>> {
+        None
+    }
     fn focus(&self);
     fn focus_parent(&self);
     fn load(&self, address: &str);
@@ -69,6 +74,7 @@ impl WebView {
         } else {
             native::build(&address, window, cx)
         };
+        cx.on_release(|this, cx| page::cover(false, false, this.host.as_ref().ok(), cx)).detach();
         Self::with_native(address, native)
     }
 
@@ -132,6 +138,13 @@ impl WebView {
         if page::set_shown(&mut self.shown, shown, self.host.as_ref().ok()) {
             cx.notify();
         }
+    }
+
+    /// `placed`: a tab shows the page. `covered`: something of the app lies over the content, and the native child, which
+    /// is above all of gpui, gives way to a picture of itself.
+    pub fn set_placed(&mut self, placed: bool, covered: bool, cx: &mut Context<Self>) {
+        page::cover(placed, covered, self.host.as_ref().ok(), cx);
+        self.set_shown(placed && !covered, cx);
     }
 
     /// The owner's last visibility request, not the visibility of the native child.

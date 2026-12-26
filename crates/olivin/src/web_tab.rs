@@ -261,7 +261,8 @@ impl Workspace {
         }
     }
 
-    /// The native page lives above gpui, so every content overlay and drag belongs here.
+    /// The native page lives above gpui, so every content overlay and drag belongs here: a picture of the page takes its
+    /// place meanwhile.
     pub(super) fn content_covered(&self, cx: &App) -> bool {
         self.agent_asks.dialog().is_some()
             || self.palette.is_some()
@@ -327,8 +328,8 @@ impl Workspace {
         self.sync_widget_visibility(covered, cx);
         for (index, tab) in self.tabs.iter().enumerate() {
             if let TabKind::Web(web) = &tab.kind {
-                let shown = self.tab_is_shown(index, tab) && !covered;
-                web.page.update(cx, |page, cx| page.set_shown(shown, cx));
+                let placed = self.tab_is_shown(index, tab);
+                web.page.update(cx, |page, cx| page.set_placed(placed, covered, cx));
             }
         }
     }

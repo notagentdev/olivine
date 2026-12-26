@@ -17,6 +17,7 @@ test-support = []
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+image = { version = "0.25.10", default-features = false }
 
 [dependencies]
 async-channel = "2"
@@ -29,3 +30,9 @@ url = "2.5.9"
 # The native web view. On Linux the crate has none: see `docs/contracts.md`, "Stage 6".
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 wry = { version = "0.53.3", package = "lb-wry" }
+
+# The picture of a page that something lies over.
+[target.'cfg(target_os = "macos")'.dependencies]
+image = { version = "0.25.10", default-features = false, features = ["tiff"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSBitmapImageRep", "NSGraphics", "NSImageRep", "NSResponder", "NSView", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData", "NSGeometry", "objc2-core-foundation"] }

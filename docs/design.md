@@ -749,7 +749,8 @@ command palette, unchanged.
 **Web viewer: the stand-in of a page.** Shown while the native web view is hidden or missing. Fill `background`.
 In the middle, one below the other with a gap of 6 (c), each in one line, cut with an ellipsis, at most 480 wide
 (c): the title of the page in `text` at `FONT_UI_MEDIUM`, the address in `text_muted` at `FONT_UI_SMALL`, and,
-only when there is no native web view, the reason in `text_faint` at `FONT_UI_SMALL`. No picture of the page.
+only when there is no native web view, the reason in `text_faint` at `FONT_UI_SMALL`. While something of the
+app lies over the page, a picture of the page stands there instead, on macOS (o).
 
 **Web viewer: the header.** The view header of a web tab (36 high, `background`). Left: back (`ArrowLeft`),
 forward (`ArrowRight`), reload (`Refresh`), each an icon button. Then the address field: it fills the rest, 26
