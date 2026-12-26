@@ -70,13 +70,6 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --keep-going -- -D warnings
 
-      # The test platform of gpui starts and ends COM in every test. With several threads the test program crashed on
-      # Windows (0xc0000005), each run at another test.
-      - name: One test at a time on Windows
-        if: runner.os == 'Windows'
-        shell: bash
-        run: echo "RUST_TEST_THREADS=1" >> "$GITHUB_ENV"
-
       - name: Test
         # Every crate is tested, also after one failed: one run shows all there is to fix.
         run: cargo test --workspace --no-fail-fast

@@ -156,7 +156,8 @@ fn echo_reaches_grid_and_resize_changes_grid() {
     #[cfg(windows)]
     let args = &["/D", "/Q"];
     let (terminal, events) = Terminal::spawn(options(&temp, shell, args)).unwrap();
-    terminal.send_input("echo olivin-pty-echo\r");
+    // Typed before the shell has its prompt, the prompt comes after it: the echo gets a row of its own.
+    terminal.send_input(if cfg!(windows) { "echo olivin-pty-echo\r" } else { "echo; echo olivin-pty-echo\r" });
     until_grid(&terminal, &events, |row| row == "olivin-pty-echo");
     assert!(terminal.take_dirty());
     let generation = terminal.content_generation();

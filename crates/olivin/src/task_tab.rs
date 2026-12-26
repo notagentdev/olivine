@@ -197,6 +197,13 @@ enum View {
     Clock(Entity<clock::Clock>),
 }
 
+/// The name of the time zone of the system. A test on Windows does without: the crate keeps a COM object for good, but
+/// the test platform of gpui ends COM after each test, and the next use of the object crashes the test program. The app
+/// ends COM only when it quits.
+fn system_zone() -> Option<String> {
+    if cfg!(all(test, windows)) { None } else { iana_time_zone::get_timezone().ok() }
+}
+
 impl Workspace {
     /// The listeners of the actions of [`COMMANDS`] on the root of the workspace.
     pub(super) fn task_actions(root: Div, cx: &Context<Self>) -> Div {
@@ -307,7 +314,7 @@ impl Workspace {
             state.zone = olivin_tasks::time::zone(
                 None,
                 zone,
-                iana_time_zone::get_timezone().ok().and_then(|name| name.parse().ok()).unwrap_or_default(),
+                system_zone().and_then(|name| name.parse().ok()).unwrap_or_default(),
             );
         }
         let paths = if rescan {
