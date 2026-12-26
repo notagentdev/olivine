@@ -133,9 +133,22 @@ pub fn read(syntax: &Syntax, index: usize) -> Option<Source> {
     })
 }
 
-/// The grid can only rewrite a table whose rows all have the same literal container prefix.
+/// Whether a row has a cell past the columns of the head. Such a cell is not in `Source`.
+pub fn has_extra_cells(text: &str, source: &Source) -> bool {
+    source.rows.iter().any(|row| {
+        let after = row.cells.last().and_then(|cell| text.get(cell.end..row.line.end)).unwrap_or_default();
+        after.trim_start().strip_prefix('|').is_some_and(|more| !more.trim().is_empty())
+    })
+}
+
+/// The grid can only rewrite a table whose rows all have the same literal container prefix and no more cells than the
+/// head.
 pub fn read_editable(syntax: &Syntax, index: usize, text: &str) -> Option<Source> {
     let mut source = read(syntax, index)?;
+    // Writing the grid would delete such a cell.
+    if has_extra_cells(text, &source) {
+        return None;
+    }
     let lines = syntax.lines.get(syntax.tables.get(index)?.lines.clone())?;
     let head = lines.first()?;
     if head.prefix.is_empty() {

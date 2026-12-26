@@ -1257,6 +1257,15 @@ mod tests {
     }
 
     #[gpui::test]
+    fn typing_beside_a_cell_past_the_head_deletes_nothing(cx: &mut TestAppContext) {
+        let (view, cx) = open("| a | b |\n| --- | --- |\n| 1 | 2 | extra |", cx);
+        focus(&view, cx);
+        move_caret(&view, cx, 3);
+        press(&view, cx, "x");
+        assert_eq!(text(&view, cx), "| ax | b |\n| --- | --- |\n| 1 | 2 | extra |");
+    }
+
+    #[gpui::test]
     fn tab_in_the_last_cell_writes_a_row_below_the_table(cx: &mut TestAppContext) {
         let (view, cx) = open(TABLE, cx);
         focus(&view, cx);

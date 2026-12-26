@@ -318,7 +318,7 @@ fn shift(text: &str, lines: &[&Line], offset: usize, level: usize, stage: Stage)
         return None;
     }
     let start = range.start as isize;
-    let end = range.end as isize;
+    let end = start + rebuilt.len() as isize;
     let caret = ((offset as isize + delta).clamp(start, end)) as usize;
     Some(Edit::Replace { range, text: rebuilt, select: caret..caret })
 }
