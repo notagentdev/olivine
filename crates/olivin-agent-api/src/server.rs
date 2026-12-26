@@ -5,7 +5,7 @@ use std::io::{self, BufReader};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, TryLockError, Weak};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, TryLockError, Weak, mpsc};
 use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -414,6 +414,8 @@ struct ConnState {
 
 struct Connection {
     writer: Mutex<TcpStream>,
+    /// The same socket: ends a write that waits for the client and holds `writer`.
+    closer: Option<TcpStream>,
     state: Mutex<ConnState>,
     closed: AtomicBool,
     worker: OnceLock<Thread>,
@@ -422,6 +424,7 @@ struct Connection {
 impl Connection {
     fn new(stream: TcpStream) -> Self {
         Self {
+            closer: stream.try_clone().ok(),
             writer: Mutex::new(stream),
             state: Mutex::new(ConnState { token: None, subscriptions: HashSet::new() }),
             closed: AtomicBool::new(false),
@@ -436,7 +439,9 @@ impl Connection {
 
     fn shutdown(&self) {
         self.mark_closed();
-        if let Ok(stream) = self.writer.lock() {
+        if let Some(stream) = &self.closer {
+            let _ = stream.shutdown(Shutdown::Both);
+        } else if let Ok(stream) = self.writer.lock() {
             let _ = stream.shutdown(Shutdown::Both);
         }
     }
@@ -550,6 +555,24 @@ pub struct Server {
     endpoint_file: PathBuf,
     shared: Arc<Shared>,
     accept_thread: Mutex<Option<JoinHandle<()>>>,
+    /// Events on their way: `emit` runs on the thread of the window and must not wait for a client.
+    events: Mutex<Option<mpsc::Sender<Delivery>>>,
+    event_thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+/// The frame of one event and who gets it.
+type Delivery = (Vec<Arc<Connection>>, Vec<u8>);
+
+/// Writes the events in their order. A client that takes none within `WRITE_TIMEOUT` has a part of a frame, so its
+/// connection ends, and it holds up the others only once.
+fn deliver(events: &mpsc::Receiver<Delivery>) {
+    for (connections, frame) in events {
+        for connection in connections {
+            if !connection.closed.load(Ordering::Acquire) && connection.write_frame(&frame).is_err() {
+                connection.shutdown();
+            }
+        }
+    }
 }
 
 impl fmt::Debug for Server {
@@ -599,7 +622,18 @@ impl Server {
             accept_loop(listener, accept_shared);
         })?;
 
-        Ok(Server { port, endpoint_file, shared, accept_thread: Mutex::new(Some(accept_handle)) })
+        let (events, waiting) = mpsc::channel();
+        let event_handle =
+            thread::Builder::new().name("olivin-api-events".to_string()).spawn(move || deliver(&waiting))?;
+
+        Ok(Server {
+            port,
+            endpoint_file,
+            shared,
+            accept_thread: Mutex::new(Some(accept_handle)),
+            events: Mutex::new(Some(events)),
+            event_thread: Mutex::new(Some(event_handle)),
+        })
     }
 
     pub fn port(&self) -> u16 {
@@ -627,6 +661,7 @@ impl Server {
             Ok(map) => map.values().cloned().collect(),
             Err(_) => return,
         };
+        let mut receivers = Vec::new();
         for conn in conns {
             let token = match conn.state.lock() {
                 Ok(state) => {
@@ -644,8 +679,14 @@ impl Server {
                 continue;
             };
             if event.paths.iter().all(|path| profile.decide("files.read", Some(path)) == Decision::Allow) {
-                let _ = conn.write_frame(&frame);
+                receivers.push(conn);
             }
+        }
+        if !receivers.is_empty()
+            && let Ok(events) = self.events.lock()
+            && let Some(events) = events.as_ref()
+        {
+            let _ = events.send((receivers, frame));
         }
     }
 
@@ -656,6 +697,10 @@ impl Server {
         }
         let _ = fs::remove_file(&self.endpoint_file);
         self.shared.queue.close();
+        // The thread of the events ends after the last one.
+        if let Ok(mut events) = self.events.lock() {
+            *events = None;
+        }
 
         // Wake the blocking `TcpListener::accept` immediately.
         let addr = SocketAddr::from(([127, 0, 0, 1], self.port));
@@ -682,6 +727,11 @@ impl Server {
         };
         for conn in remaining_conns {
             conn.shutdown();
+        }
+        if let Ok(mut events) = self.event_thread.lock()
+            && let Some(handle) = events.take()
+        {
+            let _ = handle.join();
         }
 
         let handles: Vec<JoinHandle<()>> = match self.shared.threads.lock() {

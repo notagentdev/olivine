@@ -1039,3 +1039,21 @@ fn local_call_runs_steps_2_to_4_and_returns_answer() {
     drop(call);
     assert_eq!(answered.take().unwrap().unwrap_err().code, ErrorCode::Internal);
 }
+
+#[test]
+fn a_client_that_reads_nothing_does_not_hold_up_the_one_who_emits() {
+    let h = Harness::new(&["@read"], &[], &[], Otherwise::Deny);
+    let mut client = h.connect();
+    client.call("events.subscribe", Map::new()).unwrap();
+    let mut extra = Map::new();
+    extra.insert("text".into(), json!("x".repeat(100_000)));
+    let start = Instant::now();
+    // More than the buffers of a socket take.
+    for _ in 0..300 {
+        h.server.emit(&Event { kind: "file.changed", paths: vec!["a.md".into()], extra: extra.clone() });
+    }
+    assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+    let start = Instant::now();
+    h.server.stop();
+    assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+}
