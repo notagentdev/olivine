@@ -149,8 +149,13 @@ fn moves_and_pruning() {
     assert_eq!(s.of(&path("dest/sub/b.md")).unwrap().len(), 1);
     s.moved(&path("dest/c.md"), &path("renamed.md")).unwrap();
     assert_eq!(s.of(&path("renamed.md")).unwrap().len(), 1);
-    let bucket = fs::read_dir(dir.path()).unwrap().next().unwrap().unwrap().path();
-    let folder = fs::read_dir(bucket).unwrap().next().unwrap().unwrap().path();
+    // A move can leave an empty bucket, and no system promises an order of the entries.
+    let folder = fs::read_dir(dir.path())
+        .unwrap()
+        .find_map(|bucket| fs::read_dir(bucket.unwrap().path()).unwrap().next())
+        .unwrap()
+        .unwrap()
+        .path();
     fs::write(folder.join(".crash.tmp"), "x").unwrap();
     fs::write(folder.join("bad.snapshot"), "x").unwrap();
     let total: usize = s.notes().unwrap().iter().map(|note| s.of(note).unwrap().len()).sum();

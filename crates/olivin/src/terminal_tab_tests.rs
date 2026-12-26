@@ -102,7 +102,8 @@ fn the_command_opens_the_terminal_in_the_vault_and_close_ends_the_shell(cx: &mut
         assert_eq!(titles(cx, &ws), ["a", "Terminal"]);
     }
 
-    enter(cx, if cfg!(windows) { "cd" } else { "pwd" });
+    // Typed before the shell has its prompt, the prompt comes after it: the path gets a row of its own.
+    enter(cx, if cfg!(windows) { "cd" } else { "echo; pwd" });
     let vault = fixture.root.to_string_lossy();
     wait(cx, "the vault path", |_| has_line(&shell, vault.trim_start_matches(r"\\?\")));
 
