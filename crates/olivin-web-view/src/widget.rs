@@ -211,14 +211,8 @@ impl WidgetFrame {
         }
     }
 
-    /// A message of the native view, as text.
-    pub(crate) fn receive_text(&mut self, text: String, cx: &mut Context<Self>) {
-        if let Some(message) = olivin_widgets::message(&text) {
-            self.take(message, cx);
-        }
-    }
-
-    fn take(&mut self, message: Message, cx: &mut Context<Self>) {
+    /// A message of the page.
+    pub fn receive(&mut self, message: Message, cx: &mut Context<Self>) {
         match message {
             Message::Ready => {
                 self.ready = true;
@@ -253,12 +247,6 @@ impl WidgetFrame {
     #[cfg(any(test, feature = "test-support"))]
     pub fn posts(&self) -> &[Post] {
         &self.posts
-    }
-
-    /// A message as from the page.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn receive(&mut self, message: Message, cx: &mut Context<Self>) {
-        self.take(message, cx);
     }
 }
 
