@@ -37,6 +37,9 @@ type PickFn = Rc<dyn Fn(&mut App) -> Task<Vec<PathBuf>>>;
 /// Starts a session: `Session::start` in the app, a scripted session in a test.
 pub type StartFn = Rc<dyn Fn(AgentKind, StartOptions) -> Result<(Session, Receiver<Event>), AgentError>>;
 
+/// Finds a file of the vault by the name a link gives.
+pub type FindFn = Rc<dyn Fn(&str, &App) -> Option<PathBuf>>;
+
 /// What the app knows.
 #[derive(Clone)]
 pub struct Host {
@@ -51,11 +54,21 @@ pub struct Host {
     /// The rights the user chose last, in any conversation; `None`: never chosen.
     pub rights: Option<Rights>,
     pub start: StartFn,
+    /// The picture of the vault that an answer names without its folder.
+    pub find: FindFn,
 }
 
 impl Host {
     pub fn new(folder: PathBuf, data: PathBuf, agents: Vec<(AgentKind, PathBuf)>) -> Self {
-        Host { folder, data, agents, models: Vec::new(), rights: None, start: Rc::new(Session::start) }
+        Host {
+            folder,
+            data,
+            agents,
+            models: Vec::new(),
+            rights: None,
+            start: Rc::new(Session::start),
+            find: Rc::new(|_, _| None),
+        }
     }
 }
 
@@ -901,7 +914,11 @@ impl AgentView {
             editor.set_bare(true, cx);
             editor
         });
-        cx.subscribe(&editor, |_, _, event, cx| match event {
+        cx.subscribe(&editor, |this, _, event, cx| match event {
+            EditorEvent::OpenPicture(path) => {
+                this.large = Some(path.clone());
+                cx.notify();
+            }
             EditorEvent::OpenLink(link) => {
                 let mut target = link.target.clone();
                 if let Some(heading) = &link.heading {
@@ -921,22 +938,23 @@ impl AgentView {
 
     /// The reading editor of an answer draws the pictures it may show; every other embed stays a box.
     fn show_embeds(&self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
-        let embeds = self.answer_embeds(editor.read(cx).embeds());
+        let embeds = self.answer_embeds(editor.read(cx).embeds(), cx);
         editor.update(cx, |editor, cx| editor.set_embeds(embeds, cx));
     }
 
     /// The pictures of an answer that are drawn: a file of the vault (the folder of the session) or below
     /// `Host::data`, compared after following links. Any other file and every address of the web is left out.
-    fn answer_embeds(&self, links: Vec<Link>) -> Vec<(Link, Embed)> {
+    fn answer_embeds(&self, links: Vec<Link>, cx: &App) -> Vec<(Link, Embed)> {
         links
             .into_iter()
             .filter_map(|link| {
                 let target = Path::new(&link.target);
                 let file = if target.is_absolute() { target.to_path_buf() } else { self.host.folder.join(target) };
                 picture_mime(&file)?;
+                let file = if file.is_file() { file } else { (self.host.find)(&link.target, cx)? };
                 let allowed = olivin_agents::relative(&file, &self.host.folder).is_ok()
                     || olivin_agents::relative(&file, &self.host.data).is_ok();
-                (allowed && file.is_file()).then(|| (link, Embed::Image(file)))
+                allowed.then(|| (link, Embed::Image(file)))
             })
             .collect()
     }

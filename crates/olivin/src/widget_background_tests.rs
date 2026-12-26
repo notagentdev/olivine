@@ -214,6 +214,19 @@ fn a_widget_that_never_asked_ends_with_its_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_widget_that_is_still_to_start_counts(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[(BITCOIN, V1), (FEED, V1)]);
+    let (ws, cx) = open(cx, &fixture, &[BITCOIN]);
+    limit(cx, &ws, &fixture, 1);
+    let waiting = VecDeque::from([(path(FEED), DEFAULT_STATE.to_owned())]);
+    ws.update(cx, |ws, _| ws.background_widgets.starts = Some(waiting));
+    let taken =
+        |cx: &VisualTestContext, at| cx.read(|app| ws.read(app).background_widgets.taken(&path(at), DEFAULT_STATE));
+    assert_eq!(taken(cx, BITCOIN), 1);
+    assert_eq!(taken(cx, FEED), 0, "its own place");
+}
+
+#[gpui::test]
 fn the_seventh_asks_once_and_allow_and_dont_allow_work_by_mouse(cx: &mut TestAppContext) {
     let mut files: Vec<(String, &str)> = (1..=6).map(|n| (format!("Widgets/W{n}.widget"), V1)).collect();
     files.extend([(BITCOIN.to_owned(), V1), (FEED.to_owned(), V1)]);

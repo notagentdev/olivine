@@ -56,6 +56,7 @@ fn open(cx: &mut TestAppContext) -> Ui<'_> {
             *shared.model.borrow_mut() = options.model;
             Ok((session, events))
         }),
+        find: Rc::new(|_, _| None),
     };
     let (view, cx) =
         cx.add_window_view(|window, cx| AgentView::new(Conversation::new(AgentKind::ClaudeCode), host, window, cx));
@@ -1611,8 +1612,12 @@ fn an_answer_draws_only_the_pictures_it_may_show(cx: &mut TestAppContext) {
     let reader = ui.read(|view| view.readers.first().cloned().flatten()).expect("a reader");
     let links = ui.cx.update(|_, app| reader.read(app).embeds());
     assert_eq!(links.len(), lines.len() - 1, "the editor asks for every embed but the one of the web");
-    let answered: Vec<String> =
-        ui.read(|view| view.answer_embeds(links)).into_iter().map(|(link, _)| link.target).collect();
+    let answered: Vec<String> = ui
+        .cx
+        .read(|app| ui.view.read(app).answer_embeds(links, app))
+        .into_iter()
+        .map(|(link, _)| link.target)
+        .collect();
     assert_eq!(answered, ["pics/tall.png".to_owned(), made.display().to_string()]);
     // The answer has the height of its picture once it is loaded.
     for _ in 0..4 {
@@ -1620,6 +1625,30 @@ fn an_answer_draws_only_the_pictures_it_may_show(cx: &mut TestAppContext) {
     }
     let answer = bounds(&mut ui, "agent-reader-0");
     assert!(answer.size.height >= px(300.), "{answer:?}");
+
+    // A click on it shows it large.
+    ui.cx.simulate_click(answer.origin + gpui::point(px(10.), px(40.)), gpui::Modifiers::none());
+    assert_eq!(ui.read(|view| view.large.clone()), Some(vault.path().join("pics/tall.png")));
+}
+
+#[gpui::test]
+fn an_answer_finds_a_picture_by_its_name_alone(cx: &mut TestAppContext) {
+    let vault = tempfile::tempdir().expect("dir");
+    std::fs::create_dir(vault.path().join("pics")).expect("dir");
+    let plot = vault.path().join("pics/plot.png");
+    std::fs::write(&plot, picture_bytes(4, 4, image::ImageFormat::Png)).expect("write");
+    let mut ui = open(cx);
+    with_folders(&mut ui, vault.path(), vault.path());
+    let found = plot.clone();
+    ui.view.update(ui.cx, |view, _| {
+        view.host.find = Rc::new(move |name, _| (name == "plot.png").then(|| found.clone()));
+    });
+    ui.send("Show");
+    ui.push(Event::Text("![[plot.png]] ![[gone.png]]".into()));
+    let reader = ui.read(|view| view.readers.first().cloned().flatten()).expect("a reader");
+    let links = ui.cx.read(|app| reader.read(app).embeds());
+    let answered = ui.cx.read(|app| ui.view.read(app).answer_embeds(links, app));
+    assert!(matches!(answered.as_slice(), [(_, olivin_editor::Embed::Image(file))] if *file == plot));
 }
 
 #[gpui::test]

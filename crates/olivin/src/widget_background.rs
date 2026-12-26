@@ -88,6 +88,12 @@ impl Background {
             .then(|| format!("{} widgets already run in the background. Let {} run too?", self.held.len(), path.stem()))
     }
 
+    /// How many run or are about to start, without this one.
+    fn taken(&self, path: &VaultPath, state: &str) -> usize {
+        let starts = self.starts.iter().flatten().filter(|(other, of)| other != path || of != state);
+        self.held.len() + starts.count()
+    }
+
     #[cfg(test)]
     pub(super) fn held_frames(&self) -> Vec<(VaultPath, String, Entity<WidgetFrame>)> {
         self.held.iter().map(|held| (held.path.clone(), held.state.clone(), held.frame.clone())).collect()
@@ -354,7 +360,7 @@ impl Workspace {
                 self.hold(path, state, frame.clone());
                 Ok(())
             }
-            _ if self.background_widgets.held.len() < self.max_background_widgets() as usize => {
+            _ if self.background_widgets.taken(path, state) < self.max_background_widgets() as usize => {
                 self.store_run(path, state, Some(Run::On), cx);
                 self.hold(path, state, frame.clone());
                 Ok(())

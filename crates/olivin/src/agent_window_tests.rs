@@ -457,6 +457,16 @@ fn closing_ends_the_session_and_keeps_the_history(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_host_finds_a_picture_of_the_vault_by_its_name(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("pics/plot.png", "")]);
+    let (ws, cx, _) = open(cx, &fixture, both());
+    let find = ws.update(cx, |ws, cx| ws.agent_host_for_test(cx).find);
+    let found = cx.read(|app| find("plot.png", app)).expect("found");
+    assert!(found.ends_with("pics/plot.png") && found.is_file(), "{}", found.display());
+    assert_eq!(cx.read(|app| find("gone.png", app)), None);
+}
+
+#[gpui::test]
 fn two_agents_on_reach_the_host_and_a_switch_closes_only_its_conversations(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "one")]);
     let (ws, cx, _) = open(cx, &fixture, both());
@@ -464,7 +474,7 @@ fn two_agents_on_reach_the_host_and_a_switch_closes_only_its_conversations(cx: &
     // Both agents, with the program of their setting, in the order of `AgentKind::ALL`.
     let claude = (AgentKind::ClaudeCode, PathBuf::from("/agents/claude"));
     let codex = (AgentKind::Codex, PathBuf::from("/agents/codex"));
-    let host = ws.update(cx, |ws, _| ws.agent_host_for_test().agents);
+    let host = ws.update(cx, |ws, cx| ws.agent_host_for_test(cx).agents);
     assert_eq!(host, [claude.clone(), codex.clone()]);
 
     // A conversation of each kind; the list under the title names both.
@@ -486,7 +496,7 @@ fn two_agents_on_reach_the_host_and_a_switch_closes_only_its_conversations(cx: &
         ws.read(app).agent_views_for_test().iter().map(|view| view.read(app).conversation().kind).collect()
     });
     assert_eq!(kinds, [AgentKind::ClaudeCode]);
-    assert_eq!(ws.update(cx, |ws, _| ws.agent_host_for_test().agents), [claude]);
+    assert_eq!(ws.update(cx, |ws, cx| ws.agent_host_for_test(cx).agents), [claude]);
 }
 
 #[gpui::test]

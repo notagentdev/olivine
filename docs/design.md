@@ -962,7 +962,7 @@ All (c). A picture has `RADIUS_S` and a border of 1 in `border`, never cut in th
 - **In the input and in the queue**: 56 high, at most 100 wide, cut to fill; the cross in a round mark of 16, `surface` with a border, at its upper right corner under the pointer.
 - **In a message**: under the bubble, at the right, 160 high and 260 wide at most, side by side while they fit.
 - **Under a step**: 120 high and 220 wide at most, at the left where the text of the step begins.
-- **In an answer**: as the reading view draws it, not wider than the answer, 420 high at most.
+- **In an answer**: as the reading view draws it, not wider than the answer.
 - **Large**: over the whole agent window, `background` at 90 %, the picture in the middle with 24 around it, its name below in `text_muted`, `Close` at the upper right.
 - **While files are over the window**: a line of 2 in `accent` around the input card and "Drop to attach" in its place of the placeholder.
 - The button `Add` of the input stands at the left of the send button, `text_muted`, tooltip "Attach pictures or files". When the row gets too narrow it stays.
