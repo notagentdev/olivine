@@ -1595,17 +1595,17 @@ fn an_answer_draws_only_the_pictures_it_may_show(cx: &mut TestAppContext) {
     std::fs::write(&made, picture_bytes(2, 2, image::ImageFormat::Png)).expect("write");
     let other = outside.path().join("other.png");
     std::fs::write(&other, picture_bytes(2, 2, image::ImageFormat::Png)).expect("write");
-    let mut lines = vec![
-        "![](pics/tall.png)".to_owned(),
-        format!("![]({})", made.display()),
-        format!("![]({})", other.display()),
-        "![](https://example.com/web.png)".to_owned(),
-    ];
     #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(&other, vault.path().join("link.png")).expect("link");
-        lines.push("![](link.png)".to_owned());
-    }
+    std::os::unix::fs::symlink(&other, vault.path().join("link.png")).expect("link");
+    // Without the link (Windows) it is a file that is not there: refused as well. A `\` would be an escape in Markdown.
+    let slashes = |path: &std::path::Path| path.display().to_string().replace('\\', "/");
+    let lines = [
+        "![](pics/tall.png)".to_owned(),
+        format!("![]({})", slashes(&made)),
+        format!("![]({})", slashes(&other)),
+        "![](https://example.com/web.png)".to_owned(),
+        "![](link.png)".to_owned(),
+    ];
     let mut ui = open(cx);
     with_folders(&mut ui, data.path(), vault.path());
     ui.send("Show");
@@ -1619,7 +1619,7 @@ fn an_answer_draws_only_the_pictures_it_may_show(cx: &mut TestAppContext) {
         .into_iter()
         .map(|(link, _)| link.target)
         .collect();
-    assert_eq!(answered, ["pics/tall.png".to_owned(), made.display().to_string()]);
+    assert_eq!(answered, ["pics/tall.png".to_owned(), slashes(&made)]);
     // The answer has the height of its picture once it is loaded.
     for _ in 0..4 {
         ui.paint();
