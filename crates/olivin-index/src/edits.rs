@@ -205,6 +205,11 @@ fn link_text(link: &Link, target: &str) -> String {
             }
             // For a wikilink the alias is the `|display text` after the target.
             if let Some(alias) = &link.alias {
+                // In a table the bar is written `\|`, and the backslash was read as the end of the target. A heading
+                // still has it.
+                if link.heading.is_none() && link.target.ends_with('\\') {
+                    text.push('\\');
+                }
                 text.push('|');
                 text.push_str(alias);
             }

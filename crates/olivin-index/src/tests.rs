@@ -1120,3 +1120,11 @@ fn the_links_of_a_note_are_those_it_was_last_given_with() {
     index.remove(&path("a.md"));
     assert!(index.links(&path("a.md")).is_empty());
 }
+
+#[test]
+fn rename_edits_keep_the_escaped_bar_of_a_link_in_a_table() {
+    let notes = [("a.md", "| a | b |\n| --- | --- |\n| [[Old\\|Name]] | [[Old#Part\\|Name]] |")];
+    let index = vault_index(&notes, &["Old.md"]);
+    let edits = index.rename_edits(&path_moves(&[("Old.md", "New.md")]));
+    assert_eq!(edit_texts(&edits, "a.md"), ["[[New\\|Name]]", "[[New#Part\\|Name]]"]);
+}
