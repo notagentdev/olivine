@@ -1,0 +1,10 @@
+# Stands in for xattr 0.2.3, which gpui pulls in through zed-async-tar: that version names `libc::ENOATTR`, which
+# libc 0.2.191 no longer has on Linux. Remove it when zed-async-tar uses xattr 1.
+[package]
+name = "xattr"
+version = "0.2.3"
+edition = "2024"
+publish = false
+
+[target.'cfg(unix)'.dependencies]
+xattr1 = { package = "xattr", version = "1.6.1", default-features = false }
