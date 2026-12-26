@@ -2,30 +2,37 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_channel::Receiver;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Corner, Div, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
-    FontWeight, Hsla, IntoElement, KeyDownEvent, ListAlignment, ListHorizontalSizingBehavior, ListOffset, ListState,
-    MouseButton, MouseDownEvent, ScrollHandle, ScrollStrategy, SharedString, Stateful, Task, UniformListScrollHandle,
-    Window, anchored, canvas, deferred, div, list, point, prelude::*, px, relative, uniform_list,
+    AnyElement, App, ClickEvent, Context, Corner, Div, DragMoveEvent, Entity, EntityId, EventEmitter, ExternalPaths,
+    FocusHandle, Focusable, FontWeight, Hsla, ImgResourceLoader, IntoElement, KeyDownEvent, ListAlignment,
+    ListHorizontalSizingBehavior, ListOffset, ListState, MouseButton, MouseDownEvent, MouseUpEvent, ObjectFit,
+    PathPromptOptions, Resource, ScrollHandle, ScrollStrategy, SharedString, Stateful, Task, UniformListScrollHandle,
+    Window, anchored, canvas, deferred, div, img, list, point, prelude::*, px, relative, uniform_list,
 };
+use image::{AnimationDecoder, ImageFormat};
 use olivin_agents::{
     AgentError, AgentKind, Answer, Ask, Attached, Change, Command, Conversation, DiffLine, Doing, Event, Image, Model,
     Now, Rights, Session, StartOptions, Step, StepKind, Turn, TurnEnd, diff, summary,
 };
-use olivin_core::VaultPath;
-use olivin_editor::{Attachment, Editor, EditorEvent, Mode};
+use olivin_core::{Link, VaultPath};
+use olivin_editor::{Attachment, Editor, EditorEvent, Embed, Mode};
 use olivin_ui::{
     FONT_TEXT, FONT_UI_SMALL, FONT_UI_SMALLER, Hue, IconName, RADIUS_L, RADIUS_M, RADIUS_S, icon, theme, tooltip,
 };
 
 #[cfg(test)]
 mod ui_tests;
+
+/// Asks for files to attach: the file dialog in the app, a list in a test.
+type PickFn = Rc<dyn Fn(&mut App) -> Task<Vec<PathBuf>>>;
 
 /// Starts a session: `Session::start` in the app, a scripted session in a test.
 pub type StartFn = Rc<dyn Fn(AgentKind, StartOptions) -> Result<(Session, Receiver<Event>), AgentError>>;
@@ -87,8 +94,13 @@ const OUTPUT_LINE: f32 = 17.;
 const OUTPUT_HEIGHT: f32 = 240.;
 /// The most a picture that goes along may have, in bytes.
 const PICTURE_MAX: u64 = 5 * 1024 * 1024;
-const REFUSED: &str =
-    "Only PNG, JPEG, GIF and WebP pictures of 5 MB at most, and notes and folders of the vault, go along";
+/// The longest side of a picture that goes along, in pixels: a larger one is made smaller.
+const PICTURE_SIDE: u32 = 2000;
+/// The largest file that is read to be made fit, in bytes.
+const READ_MAX: u64 = 200 * 1024 * 1024;
+/// The width of the button `Add` and the gap between it and the send button.
+const ADD_WIDTH: f32 = 22.;
+const ADD_GAP: f32 = 8.;
 const MONOSPACE: &str = if cfg!(target_os = "macos") {
     "Menlo"
 } else if cfg!(target_os = "windows") {
@@ -186,6 +198,12 @@ pub struct AgentView {
     clock: Option<Task<()>>,
     tab: bool,
     width: Rc<Cell<f32>>,
+    height: Rc<Cell<f32>>,
+    /// The picture shown large over the view.
+    large: Option<PathBuf>,
+    /// The files dragged over the view from outside, while they are.
+    dragged: Option<Vec<PathBuf>>,
+    pick: PickFn,
     /// The vault folder as the host names it and with its links followed: the program names the real path.
     folders: Places,
     /// The parts the app last said go along: the active tab and its selection.
@@ -271,6 +289,10 @@ impl AgentView {
             clock: None,
             tab: false,
             width: Rc::new(Cell::new(400.)),
+            height: Rc::new(Cell::new(600.)),
+            large: None,
+            dragged: None,
+            pick: Rc::new(ask_paths),
             folders,
             context: Vec::new(),
             removed: Vec::new(),
@@ -312,44 +334,31 @@ impl AgentView {
             .collect()
     }
 
-    /// A pasted picture is written below `Host::data`, off the main thread, and goes along as a chip.
+    /// A pasted picture is made fit off the main thread and goes along as a chip.
     fn paste_picture(&mut self, attachment: &Attachment, cx: &mut Context<Self>) {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let name = Path::new(&attachment.name);
-        let extension = name.extension().map(|ext| ext.to_string_lossy().to_lowercase());
-        let (Some(extension), Some(_)) = (extension, picture_mime(name)) else { return self.refuse(cx) };
-        if attachment.bytes.len() as u64 > PICTURE_MAX {
-            return self.refuse(cx);
-        }
-        let folder = self.host.data.join("pictures");
-        let file = folder.join(format!("{}-{}.{extension}", now(), NEXT.fetch_add(1, Ordering::Relaxed)));
-        let bytes = attachment.bytes.clone();
-        let write = cx.background_executor().spawn(async move {
-            std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&file, bytes)).map(|()| file)
-        });
+        let (name, bytes, data) = (attachment.name.clone(), attachment.bytes.clone(), self.host.data.clone());
+        let made = cx.background_executor().spawn(async move { fit_picture(&name, &bytes, None, &data) });
         cx.spawn(async move |view, cx| {
-            let written = write.await;
-            let _ = view.update(cx, |view, cx| match written {
-                Ok(file) => view.add(vec![Attached::Image(file)], false, cx),
-                Err(error) => {
-                    view.notice = Some(format!("The picture could not be saved: {error}"));
-                    cx.notify();
-                }
+            let made = made.await;
+            let _ = view.update(cx, |view, cx| match made {
+                Ok(file) => view.add(vec![Attached::Image(file)], Vec::new(), cx),
+                Err(sentence) => view.add(Vec::new(), vec![sentence], cx),
             });
         })
         .detach();
     }
 
-    /// Dropped pictures go along, and notes and folders of the vault; they are looked at off the main thread.
+    /// Dropped or chosen pictures go along, made fit, and notes and folders of the vault; they are looked at off the
+    /// main thread.
     fn drop_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let folder = self.host.folder.clone();
+        let (folder, data) = (self.host.folder.clone(), self.host.data.clone());
         let look = cx.background_executor().spawn(async move {
             let mut parts = Vec::new();
-            let mut refused = false;
+            let mut refused = Vec::new();
             for path in paths {
-                match dropped(&path, &folder) {
-                    Some(part) => parts.push(part),
-                    None => refused = true,
+                match dropped(&path, &folder, &data) {
+                    Ok(part) => parts.push(part),
+                    Err(sentence) => refused.push(sentence),
                 }
             }
             (parts, refused)
@@ -361,18 +370,34 @@ impl AgentView {
         .detach();
     }
 
-    fn add(&mut self, parts: Vec<Attached>, refused: bool, cx: &mut Context<Self>) {
+    /// The button `Add`: the files chosen in the dialog go along as dropped files do.
+    fn pick_files(&mut self, cx: &mut Context<Self>) {
+        let paths = (self.pick)(cx);
+        cx.spawn(async move |view, cx| {
+            let paths = paths.await;
+            if !paths.is_empty() {
+                let _ = view.update(cx, |view, cx| view.drop_files(paths, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn add(&mut self, parts: Vec<Attached>, refused: Vec<String>, cx: &mut Context<Self>) {
         for part in parts {
             if !self.added.contains(&part) {
                 self.added.push(part);
             }
         }
-        self.notice = refused.then(|| REFUSED.to_owned());
+        self.notice = (!refused.is_empty()).then(|| refused.join("\n"));
         cx.notify();
     }
 
-    fn refuse(&mut self, cx: &mut Context<Self>) {
-        self.notice = Some(REFUSED.to_owned());
+    /// Shows `path` large over the view; the view takes the focus, so that Escape reaches it.
+    fn enlarge(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.large = Some(path);
+        if !self.focus.contains_focused(window, cx) {
+            window.focus(&self.focus);
+        }
         cx.notify();
     }
 
@@ -862,11 +887,12 @@ impl AgentView {
             self.readers.resize(turn + 1, None);
         }
         let slot = self.readers.get_mut(turn)?;
-        if let Some(editor) = slot {
+        if let Some(editor) = slot.clone() {
             if editor.read(cx).text() != text {
                 editor.update(cx, |editor, cx| editor.set_text(text, cx));
+                self.show_embeds(&editor, cx);
             }
-            return Some(editor.clone());
+            return Some(editor);
         }
         let editor = cx.new(|cx| {
             let mut editor = Editor::new(text, cx);
@@ -889,7 +915,30 @@ impl AgentView {
         })
         .detach();
         *slot = Some(editor.clone());
+        self.show_embeds(&editor, cx);
         Some(editor)
+    }
+
+    /// The reading editor of an answer draws the pictures it may show; every other embed stays a box.
+    fn show_embeds(&self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+        let embeds = self.answer_embeds(editor.read(cx).embeds());
+        editor.update(cx, |editor, cx| editor.set_embeds(embeds, cx));
+    }
+
+    /// The pictures of an answer that are drawn: a file of the vault (the folder of the session) or below
+    /// `Host::data`, compared after following links. Any other file and every address of the web is left out.
+    fn answer_embeds(&self, links: Vec<Link>) -> Vec<(Link, Embed)> {
+        links
+            .into_iter()
+            .filter_map(|link| {
+                let target = Path::new(&link.target);
+                let file = if target.is_absolute() { target.to_path_buf() } else { self.host.folder.join(target) };
+                picture_mime(&file)?;
+                let allowed = olivin_agents::relative(&file, &self.host.folder).is_ok()
+                    || olivin_agents::relative(&file, &self.host.data).is_ok();
+                (allowed && file.is_file()).then(|| (link, Embed::Image(file)))
+            })
+            .collect()
     }
 }
 
@@ -949,19 +998,148 @@ fn picture_mime(path: &Path) -> Option<&'static str> {
     }
 }
 
-/// What a dropped file is as a chip: a picture of 5 MB at most, a note or a folder of the vault. Blocks.
-fn dropped(path: &Path, folder: &Path) -> Option<Attached> {
-    if picture_mime(path).is_some() {
-        let size = std::fs::metadata(path).ok().filter(|meta| meta.is_file())?.len();
-        return (size <= PICTURE_MAX).then(|| Attached::Image(path.to_path_buf()));
+/// Whether a file is taken for a picture, by its extension.
+fn picture_like(path: &Path) -> bool {
+    path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
+        ["png", "jpg", "jpeg", "gif", "webp", "tif", "tiff", "bmp", "svg"].contains(&ext.to_ascii_lowercase().as_str())
+    })
+}
+
+/// What a dropped or chosen file is as a chip: a picture made fit, a note or a folder of the vault; `Err`: the
+/// sentence that says why it does not go along. Blocks.
+fn dropped(path: &Path, folder: &Path, data: &Path) -> Result<Attached, String> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    if picture_like(path) {
+        let size = std::fs::metadata(path).map_err(|_| format!("{name} could not be read"))?.len();
+        if size > READ_MAX {
+            return Err(format!("{name} is too large to be read"));
+        }
+        let bytes = std::fs::read(path).map_err(|_| format!("{name} could not be read"))?;
+        return fit_picture(&name, &bytes, Some(path), data).map(Attached::Image);
     }
-    let inside = olivin_agents::relative(path, folder).ok()?;
-    let vault = VaultPath::from_fs(folder, &folder.join(inside))?;
-    if path.is_dir() {
-        Some(Attached::Folder(vault))
+    let vault =
+        olivin_agents::relative(path, folder).ok().and_then(|inside| VaultPath::from_fs(folder, &folder.join(inside)));
+    match vault {
+        Some(vault) if path.is_dir() => Ok(Attached::Folder(vault)),
+        Some(vault) if path.extension().is_some_and(|ext| ext == "md") => Ok(Attached::Note(vault)),
+        _ => Err(format!("{name} does not go along: only pictures, and notes and folders of the vault")),
+    }
+}
+
+/// The file of a picture that goes along: a PNG, JPEG, GIF or WebP within the limits as it is (`file`, when it has
+/// the extension of its kind), else made smaller or turned into PNG below `Host::data`. `Err`: the sentence that
+/// names it and says why it does not go along. Blocks.
+fn fit_picture(name: &str, bytes: &[u8], file: Option<&Path>, data: &Path) -> Result<PathBuf, String> {
+    if Path::new(name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("svg")) {
+        return Err(format!("{name} is an SVG: only PNG, JPEG, GIF, WebP, TIFF and BMP pictures go along"));
+    }
+    let unreadable = || format!("{name} could not be read as a picture");
+    let format = image::guess_format(bytes).map_err(|_| unreadable())?;
+    let (width, height) =
+        image::ImageReader::with_format(Cursor::new(bytes), format).into_dimensions().map_err(|_| unreadable())?;
+    let small = bytes.len() as u64 <= PICTURE_MAX && width.max(height) <= PICTURE_SIDE;
+    let sent = matches!(format, ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP);
+    if small && sent {
+        if let Some(file) = file.filter(|file| picture_mime(file) == Some(format.to_mime_type())) {
+            return Ok(file.to_path_buf());
+        }
+        return save(name, bytes, format.extensions_str().first().unwrap_or(&"png"), data);
+    }
+    if !sent && !matches!(format, ImageFormat::Tiff | ImageFormat::Bmp) {
+        return Err(format!("{name} is no PNG, JPEG, GIF, WebP, TIFF or BMP picture"));
+    }
+    if animated(bytes, format) {
+        return Err(format!("{name} is an animation larger than 5 MB or 2,000 px"));
+    }
+    let picture = image::load_from_memory_with_format(bytes, format).map_err(|_| unreadable())?;
+    let picture = if width.max(height) > PICTURE_SIDE {
+        picture.resize(PICTURE_SIDE, PICTURE_SIDE, image::imageops::FilterType::Triangle)
     } else {
-        path.extension().is_some_and(|ext| ext == "md").then_some(Attached::Note(vault))
+        picture
+    };
+    let mut png = Vec::new();
+    picture.write_to(&mut Cursor::new(&mut png), ImageFormat::Png).map_err(|_| unreadable())?;
+    if png.len() as u64 <= PICTURE_MAX {
+        return save(name, &png, "png", data);
     }
+    // A photo is smaller as JPEG.
+    let mut jpeg = Vec::new();
+    image::DynamicImage::ImageRgb8(picture.to_rgb8())
+        .write_to(&mut Cursor::new(&mut jpeg), ImageFormat::Jpeg)
+        .map_err(|_| unreadable())?;
+    if jpeg.len() as u64 <= PICTURE_MAX {
+        return save(name, &jpeg, "jpg", data);
+    }
+    Err(format!("{name} is larger than 5 MB even when made smaller"))
+}
+
+/// A GIF or WebP of more than one frame.
+fn animated(bytes: &[u8], format: ImageFormat) -> bool {
+    match format {
+        ImageFormat::Gif => image::codecs::gif::GifDecoder::new(Cursor::new(bytes))
+            .is_ok_and(|decoder| decoder.into_frames().take(2).count() > 1),
+        ImageFormat::WebP => {
+            image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).is_ok_and(|decoder| decoder.has_animation())
+        }
+        _ => false,
+    }
+}
+
+/// Writes a picture below `Host::data`. Blocks.
+fn save(name: &str, bytes: &[u8], extension: &str, data: &Path) -> Result<PathBuf, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let folder = data.join("pictures");
+    let file = folder.join(format!("{}-{}.{extension}", now(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    std::fs::create_dir_all(&folder)
+        .and_then(|()| std::fs::write(&file, bytes))
+        .map(|()| file)
+        .map_err(|error| format!("{name} could not be saved: {error}"))
+}
+
+/// The file dialog for several pictures, notes and folders.
+fn ask_paths(cx: &mut App) -> Task<Vec<PathBuf>> {
+    let answer = cx.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: true,
+        multiple: true,
+        prompt: Some("Attach".into()),
+    });
+    cx.spawn(async move |_| answer.await.ok().and_then(Result::ok).flatten().unwrap_or_default())
+}
+
+/// How a picture fills the room it has.
+#[derive(Clone, Copy, PartialEq)]
+enum Fit {
+    /// As high as the room, cut at the sides where it is wider.
+    Cover,
+    /// Whole, made smaller where it is larger.
+    Contain,
+    /// Whole, as large as the room.
+    Grow,
+}
+
+/// The size a picture is drawn at in a room of `max`: from its own size, decoded once by the asset cache of gpui and
+/// off the main thread. `None` while it loads and when it does not load: the view is drawn again once it did.
+fn fitted(path: &Path, (width, height): (f32, f32), how: Fit, window: &mut Window, cx: &mut App) -> Option<(f32, f32)> {
+    let data = window.use_asset::<ImgResourceLoader>(&Resource::Path(Arc::from(path)), cx)?.ok()?;
+    let size = data.size(0);
+    let (own_width, own_height) = (size.width.0 as f32, size.height.0 as f32);
+    if own_width <= 0. || own_height <= 0. {
+        return None;
+    }
+    Some(match how {
+        Fit::Cover => ((height * own_width / own_height).min(width), height),
+        Fit::Contain | Fit::Grow => {
+            let scale = (width / own_width).min(height / own_height);
+            let scale = if how == Fit::Grow { scale } else { scale.min(1.) };
+            (own_width * scale, own_height * scale)
+        }
+    })
+}
+
+/// The pictures among the parts of a message.
+fn images(parts: &[Attached]) -> impl Iterator<Item = &PathBuf> {
+    parts.iter().filter_map(|part| if let Attached::Image(path) = part { Some(path) } else { None })
 }
 
 /// The bytes of a picture that goes along. Blocks.
@@ -1082,8 +1260,8 @@ fn text_width(text: &str) -> f32 {
 /// whether the percentage still fits.
 fn row_form(width: f32, menus: [f32; 3], has_percent: bool) -> (RowForm, bool) {
     let gaps = 14. * (menus.len() - 1) as f32;
-    // The button, the gap before it, and the percentage with its gap.
-    let right = 28. + 14.;
+    // The buttons `Add` and send, the gaps before them, and the percentage with its gap.
+    let right = 28. + ADD_GAP + ADD_WIDTH + 14.;
     let percent = if has_percent { 26. + 14. } else { 0. };
     let left = width - right - percent;
     if left >= menus.iter().sum::<f32>() + gaps {
@@ -1215,23 +1393,6 @@ fn diff_block(path: &Path, lines: &[DiffLine], folders: &Places, cx: &App) -> Di
         })))
 }
 
-/// A chip of 22: its icon and its name.
-fn chip(key: String, glyph: IconName, name: String, cx: &App) -> Stateful<Div> {
-    let t = theme(cx);
-    named(div(), key)
-        .flex()
-        .items_center()
-        .gap(px(5.))
-        .h(px(22.))
-        .px(px(7.))
-        .rounded(RADIUS_S)
-        .bg(t.control)
-        .text_size(FONT_UI_SMALLER)
-        .text_color(t.text_muted)
-        .child(icon(glyph).size(px(12.)).text_color(t.text_muted))
-        .child(name)
-}
-
 fn counts_label(added: usize, removed: usize, cx: &App) -> Div {
     let t = theme(cx);
     div()
@@ -1242,8 +1403,55 @@ fn counts_label(added: usize, removed: usize, cx: &App) -> Div {
 }
 
 impl AgentView {
-    /// The message, its pictures as chips under it, then what the user sent into the running turn.
-    fn user_message(&self, index: usize, turn: &Turn, cx: &App) -> AnyElement {
+    /// A picture in a room of `max`, with its border; a click shows it large. While it loads, and when its file is
+    /// gone, its name.
+    fn picture(
+        key: String,
+        path: &Path,
+        max: (f32, f32),
+        how: Fit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let size = fitted(path, max, how, window, cx);
+        let t = theme(cx);
+        let open = path.to_path_buf();
+        let frame = named(div(), key)
+            .flex_none()
+            .overflow_hidden()
+            .rounded(RADIUS_S)
+            .border_1()
+            .border_color(t.border)
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.enlarge(open.clone(), window, cx)));
+        match size {
+            Some((width, height)) => {
+                frame.child(img(path.to_path_buf()).w(px(width)).h(px(height)).object_fit(if how == Fit::Cover {
+                    ObjectFit::Cover
+                } else {
+                    ObjectFit::Contain
+                }))
+            }
+            None => frame
+                .max_w(px(max.0))
+                .p(px(6.))
+                .text_size(FONT_UI_SMALLER)
+                .text_color(t.text_muted)
+                .truncate()
+                .child(path.file_name().unwrap_or_default().to_string_lossy().into_owned()),
+        }
+    }
+
+    /// The message, its pictures under it, then what the user sent into the running turn.
+    fn user_message(&self, index: usize, turn: &Turn, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let pictures: Vec<Stateful<Div>> = turn
+            .images
+            .iter()
+            .enumerate()
+            .map(|(at, path)| {
+                Self::picture(format!("agent-picture-{index}-{at}"), path, (260., 160.), Fit::Contain, window, cx)
+            })
+            .collect();
         let t = theme(cx);
         let bubble = |key: String| {
             named(div(), key)
@@ -1254,13 +1462,12 @@ impl AgentView {
                 .py(px(9.))
                 .text_size(px(14.))
         };
-        let pictures: Vec<String> = turn
+        let names: Vec<String> = turn
             .images
             .iter()
             .map(|path| path.file_name().unwrap_or_default().to_string_lossy().into_owned())
             .collect();
-        let names: Vec<&str> =
-            turn.attached.iter().filter(|name| !pictures.contains(name)).map(String::as_str).collect();
+        let names: Vec<&str> = turn.attached.iter().filter(|name| !names.contains(name)).map(String::as_str).collect();
         div()
             .flex()
             .flex_col()
@@ -1278,11 +1485,7 @@ impl AgentView {
                 )
             })
             .when(!pictures.is_empty(), |column| {
-                column.child(div().flex().flex_wrap().justify_end().gap(px(6.)).children(
-                    pictures.iter().enumerate().map(|(at, name)| {
-                        chip(format!("agent-picture-{index}-{at}"), IconName::FileMedia, name.clone(), cx)
-                    }),
-                ))
+                column.child(div().flex().flex_wrap().justify_end().gap(px(6.)).children(pictures))
             })
             .children(
                 turn.steered
@@ -1291,6 +1494,53 @@ impl AgentView {
                     .map(|(at, text)| bubble(format!("agent-steered-{index}-{at}")).child(text.clone())),
             )
             .into_any_element()
+    }
+
+    /// The picture over the whole view, as large as fits, its name below; a click or Escape closes it.
+    fn large_picture(&self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let room = (self.width.get() - 2. * 24., self.height.get() - 2. * 24. - 28.);
+        let size = fitted(path, room, Fit::Grow, window, cx);
+        let t = theme(cx);
+        let close = |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+            this.large = None;
+            cx.notify();
+        };
+        let overlay = named(div(), "agent-large")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(t.background.opacity(0.9))
+            .p(px(24.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .on_click(cx.listener(close))
+            .when_some(size, |overlay, (width, height)| {
+                overlay.child(
+                    img(path.to_path_buf())
+                        .w(px(width))
+                        .h(px(height))
+                        .rounded(RADIUS_S)
+                        .border_1()
+                        .border_color(t.border),
+                )
+            })
+            .child(
+                div()
+                    .text_size(FONT_UI_SMALL)
+                    .text_color(t.text_muted)
+                    .child(path.file_name().unwrap_or_default().to_string_lossy().into_owned()),
+            )
+            .child(
+                button("agent-large-close", "Close", t.control, t.text)
+                    .absolute()
+                    .top(px(12.))
+                    .right(px(12.))
+                    .on_click(cx.listener(close)),
+            );
+        deferred(overlay).with_priority(3).into_any_element()
     }
 
     /// The counts and diffs of an ended turn, worked out the first time they are drawn.
@@ -1386,7 +1636,7 @@ impl AgentView {
             .child(rows)
     }
 
-    fn card(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn card(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let has_text = self.conversation.turns.get(index).is_some_and(|turn| !turn.text.is_empty());
         let reader = if has_text { self.reader(index, cx) } else { None };
         let worked = self.worked(index);
@@ -1400,8 +1650,26 @@ impl AgentView {
         let open = running || self.open_steps.contains(&index);
         let waiting: Vec<&str> = turn.requests.iter().filter_map(|request| request.step.as_deref()).collect();
         let width = self.width.get() - 2. * 13. - 2. * 14.;
+        // The pictures of each step, under its row; under the head while the steps are folded.
+        let mut pictures: Vec<Vec<Stateful<Div>>> = turn
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(s, step)| {
+                step.pictures
+                    .iter()
+                    .enumerate()
+                    .map(|(at, path)| {
+                        let key = format!("agent-step-picture-{index}-{s}-{at}");
+                        Self::picture(key, path, (220., 120.), Fit::Contain, window, cx)
+                    })
+                    .collect()
+            })
+            .collect();
         let cx = &*cx;
         let t = theme(cx);
+        // Where the text of a step begins: after its icon and the gap.
+        let shelf = || div().flex().flex_wrap().gap(px(6.)).pl(px(13. + 8.)).pt(px(4.));
 
         let head = named(div(), format!("agent-card-head-{index}"))
             .flex()
@@ -1429,8 +1697,10 @@ impl AgentView {
 
         // The room of a step's label: the card, its padding, the icon and the chevron.
         let row_width = column - 2. - 2. * 13. - 13. - 8. - 20.;
+        let folded: Vec<Stateful<Div>> =
+            if open { Vec::new() } else { std::mem::take(&mut pictures).into_iter().flatten().collect() };
         let steps = div().px(px(13.)).pb(px(10.)).flex().flex_col().gap(px(6.)).text_color(t.text_muted).children(
-            turn.steps.iter().enumerate().map(|(s, step)| {
+            turn.steps.iter().zip(pictures).enumerate().map(|(s, (step, shots))| {
                 let active = step.done.is_none() && running;
                 let waits = waiting.contains(&step.id.as_str());
                 let detail = has_detail(step, row_width);
@@ -1466,6 +1736,7 @@ impl AgentView {
                     .flex_col()
                     .child(row)
                     .when_some(shown, |item, shown| item.child(self.output_box(index, s, shown, cx)))
+                    .when(!shots.is_empty(), |item| item.child(shelf().children(shots)))
             }),
         );
 
@@ -1477,7 +1748,10 @@ impl AgentView {
             .overflow_hidden()
             .text_size(FONT_UI_SMALL)
             .when((!running && !compaction) || !turn.steps.is_empty(), |card| card.child(head))
-            .when(open && !turn.steps.is_empty(), |card| card.child(steps));
+            .when(open && !turn.steps.is_empty(), |card| card.child(steps))
+            .when(!folded.is_empty(), |card| {
+                card.child(shelf().px(px(13.)).pl(px(13. + 13. + 8.)).pb(px(10.)).children(folded))
+            });
         if let Some(reader) = reader {
             let estimate = lines_of(&turn.text, width) as f32 * ANSWER_LINE;
             card = card.child(div().px(px(13.)).pt(px(4.)).pb(px(if running { 6. } else { 12. })).child(editor_box(
@@ -1613,17 +1887,17 @@ impl AgentView {
         card.into_any_element()
     }
 
-    fn item(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn item(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let turn = index / 2;
         let content = if index.is_multiple_of(2) {
             match self.conversation.turns.get(turn) {
                 // A summary of the conversation has no message above its card.
                 Some(of) if of.message.is_empty() && of.steered.is_empty() => return div().into_any_element(),
-                Some(of) => self.user_message(turn, of, cx),
+                Some(of) => self.user_message(turn, of, window, cx),
                 None => div().into_any_element(),
             }
         } else {
-            self.card(turn, cx)
+            self.card(turn, window, cx)
         };
         div()
             .w_full()
@@ -1841,16 +2115,32 @@ impl AgentView {
         Some(bar.into_any_element())
     }
 
-    fn queue(&self, cx: &Context<Self>) -> Div {
+    fn queue(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let pictures: Vec<Vec<Stateful<Div>>> = self
+            .conversation
+            .queue
+            .iter()
+            .enumerate()
+            .map(|(index, queued)| {
+                images(&queued.attached)
+                    .enumerate()
+                    .map(|(at, path)| {
+                        let key = format!("agent-queued-picture-{index}-{at}");
+                        Self::picture(key, path, (100., 56.), Fit::Cover, window, cx)
+                    })
+                    .collect()
+            })
+            .collect();
+        let cx = &*cx;
         let t = theme(cx);
         let running = self.conversation.running();
         let refused = running
             && self.steer_refused.is_some()
             && self.steer_refused == self.conversation.turns.len().checked_sub(1);
-        let rows = self.conversation.queue.iter().enumerate().map(|(index, queued)| {
+        let rows = self.conversation.queue.iter().zip(pictures).enumerate().map(|(index, (queued, shots))| {
             // A message with pictures cannot go into a running turn.
-            let steer = running && !queued.attached.iter().any(|part| matches!(part, Attached::Image(_)));
-            div()
+            let steer = running && shots.is_empty();
+            let row = div()
                 .flex()
                 .items_center()
                 .gap(px(8.))
@@ -1884,7 +2174,10 @@ impl AgentView {
                             this.conversation.unqueue(index);
                             cx.notify();
                         })),
-                )
+                );
+            div().flex().flex_col().child(row).when(!shots.is_empty(), |item| {
+                item.child(div().flex().flex_wrap().gap(px(6.)).px(px(13.)).pb(px(4.)).children(shots))
+            })
         });
         div().flex().flex_col().children(rows).when(refused, |queue| {
             queue.child(
@@ -1898,14 +2191,68 @@ impl AgentView {
         })
     }
 
-    fn composer(&self, cx: &Context<Self>) -> Stateful<Div> {
+    fn composer(&self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let attached = self.chips();
+        let thumbs: Vec<Option<Stateful<Div>>> = attached
+            .iter()
+            .enumerate()
+            .map(|(index, part)| match part {
+                Attached::Image(path) => Some(Self::picture(
+                    format!("agent-chip-picture-{index}"),
+                    path,
+                    (100., 56.),
+                    Fit::Cover,
+                    window,
+                    cx,
+                )),
+                _ => None,
+            })
+            .collect();
+        let cx = &*cx;
         let t = theme(cx);
         let running = self.conversation.running();
         let text = self.input.read(cx).text().to_owned();
-        let attached = self.chips();
-        let chips = div().flex().flex_wrap().gap(px(6.)).pb(px(4.)).children(attached.iter().enumerate().map(
-            |(index, part)| {
+        let dropping = self.dragged.is_some() && cx.has_active_drag();
+        let chips = div().flex().flex_wrap().items_center().gap(px(6.)).pb(px(4.)).children(
+            attached.iter().zip(thumbs).enumerate().map(|(index, (part, thumb))| {
                 let taken = part.clone();
+                let remove = cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    match this.added.iter().position(|part| *part == taken) {
+                        Some(at) => drop(this.added.remove(at)),
+                        None => this.removed.push(taken.clone()),
+                    }
+                    cx.notify();
+                });
+                let group: SharedString = format!("agent-chip-{index}").into();
+                if let Some(thumb) = thumb {
+                    // The picture with its cross in a round mark at its upper right corner, under the pointer.
+                    return named(div(), format!("agent-chip-{index}"))
+                        .group(group.clone())
+                        .relative()
+                        .pt(px(4.))
+                        .pr(px(4.))
+                        .child(thumb)
+                        .child(
+                            named(div(), format!("agent-chip-remove-{index}"))
+                                .absolute()
+                                .top_0()
+                                .right_0()
+                                .size(px(16.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .bg(t.surface)
+                                .border_1()
+                                .border_color(t.border)
+                                .cursor_pointer()
+                                .occlude()
+                                .opacity(0.)
+                                .group_hover(group, |style| style.opacity(1.))
+                                .child(icon(IconName::Close).size(px(10.)).text_color(t.text_muted))
+                                .on_click(remove),
+                        );
+                }
                 let glyph = match part {
                     Attached::Note(_) => IconName::FileText,
                     Attached::Lines { .. } => IconName::Quote,
@@ -1913,7 +2260,6 @@ impl AgentView {
                     Attached::Widget { .. } => IconName::Extensions,
                     Attached::Image(_) => IconName::FileMedia,
                 };
-                let group: SharedString = format!("agent-chip-{index}").into();
                 named(div(), format!("agent-chip-{index}"))
                     .group(group.clone())
                     .flex()
@@ -1936,19 +2282,15 @@ impl AgentView {
                                     .text_color(Hsla::transparent_black())
                                     .group_hover(group, |style| style.text_color(t.text_muted)),
                             )
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                match this.added.iter().position(|part| *part == taken) {
-                                    Some(at) => drop(this.added.remove(at)),
-                                    None => this.removed.push(taken.clone()),
-                                }
-                                cx.notify();
-                            })),
+                            .on_click(remove),
                     )
-            },
-        ));
+            }),
+        );
         let width = self.width.get() - 2. * 14. - 2. * 12.;
         let estimate = lines_of(&text, width).max(1) as f32 * ANSWER_LINE;
-        let placeholder = if running {
+        let placeholder = if dropping {
+            "Drop to attach".to_owned()
+        } else if running {
             "Add to the queue\u{2026}".to_owned()
         } else {
             format!("Message {}\u{2026}", self.conversation.kind.name())
@@ -1964,9 +2306,9 @@ impl AgentView {
                 cx.entity_id(),
                 cx,
             ))
-            .when(text.is_empty(), |field| {
+            .when(text.is_empty() || dropping, |field| {
                 field.child(
-                    named(div(), "agent-placeholder")
+                    named(div(), if dropping { "agent-drop-hint" } else { "agent-placeholder" })
                         .absolute()
                         .top(px(6.))
                         .left_0()
@@ -2009,6 +2351,18 @@ impl AgentView {
                     this.submit(cx);
                 }
             }));
+        let add = named(div(), "agent-add")
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .w(px(ADD_WIDTH))
+            .h(px(28.))
+            .cursor_pointer()
+            .child(icon(IconName::Add).size(px(14.)).text_color(t.text_muted))
+            .tooltip(tooltip("Attach pictures or files"))
+            .on_mouse_down(MouseButton::Left, keep_focus)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_files(cx)));
         let agent = self.conversation.kind.name();
         let rights = self.conversation.rights.name();
         let row_width = self.column() - 2. - 2. * 12.;
@@ -2071,11 +2425,18 @@ impl AgentView {
                     named(div(), "agent-context").flex_none().text_color(t.text_faint).child(format!("{percent}%")),
                 )
             })
-            .child(send);
+            .child(div().flex().flex_none().items_center().gap(px(ADD_GAP)).child(add).child(send));
         named(div(), "agent-composer")
             .relative()
-            .border_1()
-            .border_color(t.border)
+            .map(
+                |card| {
+                    if dropping {
+                        card.border_2().border_color(t.accent)
+                    } else {
+                        card.border_1().border_color(t.border)
+                    }
+                },
+            )
             .rounded(RADIUS_L)
             .bg(t.background)
             .px(px(12.))
@@ -2288,13 +2649,20 @@ impl AgentView {
 }
 
 impl Render for AgentView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.tick(cx);
         self.follow_end();
         let (text, muted) = (theme(cx).text, theme(cx).text_muted);
-        let width = self.width.clone();
-        let measure =
-            canvas(move |bounds, _, _| width.set(f32::from(bounds.size.width)), |_, (), _, _| {}).absolute().inset_0();
+        let (width, height) = (self.width.clone(), self.height.clone());
+        let measure = canvas(
+            move |bounds, _, _| {
+                width.set(f32::from(bounds.size.width));
+                height.set(f32::from(bounds.size.height));
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .inset_0();
         let messages = if self.conversation.turns.is_empty() {
             div()
                 .size_full()
@@ -2305,13 +2673,14 @@ impl Render for AgentView {
                 .child("Ask about your vault")
                 .into_any_element()
         } else {
-            list(self.list.clone(), cx.processor(|this: &mut Self, index, _, cx| this.item(index, cx)))
+            list(self.list.clone(), cx.processor(|this: &mut Self, index, window, cx| this.item(index, window, cx)))
                 .size_full()
                 .into_any_element()
         };
         let approval = self.approval(cx);
-        let queue = self.queue(cx);
-        let composer = self.composer(cx);
+        let queue = self.queue(window, cx);
+        let composer = self.composer(window, cx);
+        let large = self.large.clone().map(|path| self.large_picture(&path, window, cx));
         let bottom = div().w_full().flex().justify_center().px(px(14.)).pb(px(14.)).child(
             div()
                 .w_full()
@@ -2361,9 +2730,28 @@ impl Render for AgentView {
                     this.input.update(cx, |input, cx| input.insert("\n", cx));
                 }
             }))
+            // Files from outside are taken wherever they are dropped, also over an answer, whose editor takes no drop.
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                let paths = event.drag(cx).paths();
+                if !paths.is_empty() && this.dragged.as_deref() != Some(paths) {
+                    this.dragged = Some(paths.to_vec());
+                    cx.notify();
+                }
+            }))
+            .capture_any_mouse_up(cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                let Some(paths) = this.dragged.take() else { return };
+                if cx.has_active_drag() {
+                    cx.stop_propagation();
+                    this.drop_files(paths, cx);
+                }
+                cx.notify();
+            }))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
-                    if this.menu.take().is_some() {
+                    if this.large.take().is_some() {
+                        cx.stop_propagation();
+                        cx.notify();
+                    } else if this.menu.take().is_some() {
                         cx.stop_propagation();
                         cx.notify();
                     } else if !this.command_matches(cx).is_empty() {
@@ -2377,8 +2765,10 @@ impl Render for AgentView {
                     }
                 }
             }))
-            .child(div().relative().flex_1().min_h(px(0.)).child(measure).child(messages))
+            .child(measure)
+            .child(div().relative().flex_1().min_h(px(0.)).child(messages))
             .child(bottom)
             .children(shield)
+            .children(large)
     }
 }

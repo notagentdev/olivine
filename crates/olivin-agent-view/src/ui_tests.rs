@@ -1004,7 +1004,9 @@ fn check_row(ui: &mut Ui<'_>, width: f32) {
     let send = bounds(ui, "agent-send");
     assert!(composer.left() <= send.left() && send.right() <= composer.right() - px(12.) + px(0.5), "{width}");
     assert!((send.size.width - px(28.)).abs() < px(0.5), "{width}: the button is whole");
-    let keys = ["agent-kind", "agent-model", "agent-rights", "agent-context", "agent-send"];
+    let add = bounds(ui, "agent-add");
+    assert!((add.size.width - px(super::ADD_WIDTH)).abs() < px(0.5), "{width}: the button Add is whole");
+    let keys = ["agent-kind", "agent-model", "agent-rights", "agent-context", "agent-add", "agent-send"];
     let parts: Vec<_> = keys.iter().map(|key| bounds(ui, key)).collect();
     for (a, first) in parts.iter().enumerate() {
         assert!(first.left() >= composer.left() && first.right() <= composer.right(), "{width}: {}", keys[a]);
@@ -1141,6 +1143,8 @@ fn a_waiting_message_is_sent_now_or_says_that_it_waits(cx: &mut TestAppContext) 
 #[gpui::test]
 fn the_thinking_level_is_chosen_in_the_model_menu(cx: &mut TestAppContext) {
     let mut ui = open(cx);
+    // Wide enough for the level beside the button `Add`.
+    ui.resize(560.);
     models(&mut ui, 2);
     ui.click("agent-model");
     assert!(!shown(&mut ui, "agent-thinking"), "no levels: no section");
@@ -1314,24 +1318,29 @@ fn a_pasted_picture_is_saved_and_goes_along(cx: &mut TestAppContext) {
     let data = tempfile::tempdir().expect("dir");
     let mut ui = open(cx);
     with_folders(&mut ui, data.path(), data.path());
-    paste_picture(&mut ui, gpui::ImageFormat::Png, vec![1, 2, 3]);
+    let png = picture_bytes(2, 2, image::ImageFormat::Png);
+    paste_picture(&mut ui, gpui::ImageFormat::Png, png.clone());
     let chips = ui.read(|view| view.chips());
     let [Attached::Image(path)] = chips.as_slice() else { panic!("{chips:?}") };
     assert!(path.starts_with(data.path().join("pictures")));
-    assert_eq!(std::fs::read(path).expect("written"), [1, 2, 3]);
+    assert_eq!(std::fs::read(path).expect("written"), png, "a small PNG goes as it is");
+    ui.paint();
     assert!(shown(&mut ui, "agent-chip-0"));
+    assert!(shown(&mut ui, "agent-chip-picture-0"), "the picture itself, not a chip with its name");
+    assert!(shown(&mut ui, "agent-chip-remove-0"), "with its cross");
     ui.type_text("What is it?");
     ui.keys("enter");
     assert_eq!(ui.user_texts(), ["What is it?"]);
     assert_eq!(ui.read(|view| view.conversation.turns[0].images.clone()), std::slice::from_ref(path));
-    assert!(shown(&mut ui, "agent-picture-0-0"), "the picture as a chip under the bubble");
+    assert!(shown(&mut ui, "agent-picture-0-0"), "the picture under the bubble");
     assert!(ui.read(|view| view.chips().is_empty()));
     // A queued message keeps its picture and cannot be sent into the running turn.
-    paste_picture(&mut ui, gpui::ImageFormat::Gif, vec![4]);
+    paste_picture(&mut ui, gpui::ImageFormat::Gif, picture_bytes(1, 1, image::ImageFormat::Gif));
     ui.type_text("And this?");
     ui.keys("enter");
     assert_eq!(ui.read(|view| view.conversation.queue[0].attached.len()), 1);
     assert!(!shown(&mut ui, "agent-steer-0"));
+    assert!(shown(&mut ui, "agent-queued-picture-0-0"), "the picture of the waiting message");
     ui.push(Event::TurnEnded(TurnEnd::Done));
     assert_eq!(ui.read(|view| view.conversation.turns[1].images.len()), 1);
     assert_eq!(ui.user_texts(), ["What is it?", "And this?"]);
@@ -1345,6 +1354,7 @@ fn a_picture_that_is_too_large_or_of_another_kind_gives_a_sentence(cx: &mut Test
     paste_picture(&mut ui, gpui::ImageFormat::Png, vec![0; 5 * 1024 * 1024 + 1]);
     assert!(ui.read(|view| view.chips().is_empty()));
     assert!(shown(&mut ui, "agent-attach-notice"));
+    assert_eq!(notice(&mut ui), "Pasted image.png could not be read as a picture", "it names the file");
     paste_picture(&mut ui, gpui::ImageFormat::Bmp, vec![1]);
     assert!(ui.read(|view| view.chips().is_empty()));
     assert!(!data.path().join("pictures").exists(), "nothing was written");
@@ -1356,7 +1366,7 @@ fn dropped_pictures_notes_and_folders_go_along(cx: &mut TestAppContext) {
     let outside = tempfile::tempdir().expect("dir");
     std::fs::create_dir(vault.path().join("Drafts")).expect("dir");
     std::fs::write(vault.path().join("Drafts/One.md"), "one").expect("write");
-    std::fs::write(outside.path().join("photo.JPG"), [1, 2]).expect("write");
+    std::fs::write(outside.path().join("photo.JPG"), picture_bytes(3, 2, image::ImageFormat::Jpeg)).expect("write");
     std::fs::write(outside.path().join("large.png"), vec![0; 5 * 1024 * 1024 + 1]).expect("write");
     std::fs::write(outside.path().join("other.txt"), "x").expect("write");
     let mut ui = open(cx);
@@ -1381,6 +1391,8 @@ fn dropped_pictures_notes_and_folders_go_along(cx: &mut TestAppContext) {
         ]
     );
     assert!(shown(&mut ui, "agent-attach-notice"), "the large picture and the other file give a sentence");
+    let sentence = notice(&mut ui);
+    assert!(sentence.contains("large.png") && sentence.contains("other.txt"), "{sentence}");
     ui.click("agent-chip-remove-0");
     assert_eq!(ui.read(|view| view.chips().len()), 2, "a chip of a drop is taken away");
 }
@@ -1390,7 +1402,7 @@ fn the_level_of_thinking_goes_first_when_the_row_gets_narrow() {
     let menus = [91., 183., 96.];
     assert_eq!(super::row_layout(700., menus, 33., true), (super::RowForm::Full, true, true));
     // Room for the names, not for the level as well.
-    assert_eq!(super::row_layout(480., menus, 80., true), (super::RowForm::Full, true, false));
+    assert_eq!(super::row_layout(510., menus, 80., true), (super::RowForm::Full, true, false));
     assert!(!super::row_layout(240., menus, 33., true).2);
     assert_eq!(super::row_layout(700., menus, 0., true), (super::RowForm::Full, true, false), "no level chosen");
 }
@@ -1435,7 +1447,7 @@ fn a_stop_while_a_picture_is_read_ends_the_turn_and_sends_nothing(cx: &mut TestA
     let data = tempfile::tempdir().expect("dir");
     let mut ui = open(cx);
     with_folders(&mut ui, data.path(), data.path());
-    paste_picture(&mut ui, gpui::ImageFormat::Png, vec![1]);
+    paste_picture(&mut ui, gpui::ImageFormat::Png, picture_bytes(1, 1, image::ImageFormat::Png));
     let view = ui.view.clone();
     ui.cx.update(|_, app| {
         view.update(app, |view, cx| {
@@ -1447,4 +1459,189 @@ fn a_stop_while_a_picture_is_read_ends_the_turn_and_sends_nothing(cx: &mut TestA
     ui.paint();
     assert_eq!(ui.read(|view| view.conversation.turns[0].end.clone()), Some(TurnEnd::Stopped));
     assert!(ui.user_texts().is_empty());
+}
+
+/// A black picture of `width` × `height` in `format`.
+fn picture_bytes(width: u32, height: u32, format: image::ImageFormat) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    image::DynamicImage::new_rgba8(width, height)
+        .write_to(&mut std::io::Cursor::new(&mut bytes), format)
+        .or_else(|_| {
+            bytes.clear();
+            image::DynamicImage::new_rgb8(width, height).write_to(&mut std::io::Cursor::new(&mut bytes), format)
+        })
+        .expect("encode");
+    bytes
+}
+
+fn notice(ui: &mut Ui<'_>) -> String {
+    ui.read(|view| view.notice.clone()).unwrap_or_default()
+}
+
+/// Files from outside dropped at the middle of `key`. The paths of a real drop cannot be made in a test: they are
+/// given to the view as its drag move would.
+fn drop_on(ui: &mut Ui<'_>, key: &str, paths: Vec<std::path::PathBuf>) {
+    let at = bounds(ui, key).center();
+    update(ui, |view, _| view.dragged = Some(paths));
+    ui.cx.simulate_event(gpui::FileDropEvent::Entered { position: at, paths: gpui::ExternalPaths::default() });
+    ui.paint();
+    assert!(shown(ui, "agent-drop-hint"), "while files are over the view: Drop to attach");
+    ui.cx.simulate_event(gpui::FileDropEvent::Submit { position: at });
+    ui.paint();
+    ui.paint();
+}
+
+#[gpui::test]
+fn a_pasted_tiff_goes_as_png(cx: &mut TestAppContext) {
+    let data = tempfile::tempdir().expect("dir");
+    let mut ui = open(cx);
+    with_folders(&mut ui, data.path(), data.path());
+    paste_picture(&mut ui, gpui::ImageFormat::Tiff, picture_bytes(4, 3, image::ImageFormat::Tiff));
+    let chips = ui.read(|view| view.chips());
+    let [Attached::Image(path)] = chips.as_slice() else { panic!("{chips:?} {:?}", notice(&mut ui)) };
+    assert!(path.starts_with(data.path().join("pictures")));
+    assert_eq!(path.extension().and_then(|ext| ext.to_str()), Some("png"));
+    assert_eq!(image::image_dimensions(path).expect("a picture"), (4, 3));
+}
+
+#[gpui::test]
+fn files_dropped_on_the_list_and_on_the_input_go_along(cx: &mut TestAppContext) {
+    let vault = tempfile::tempdir().expect("dir");
+    let data = tempfile::tempdir().expect("dir");
+    std::fs::write(vault.path().join("One.md"), "one").expect("write");
+    std::fs::write(vault.path().join("photo.png"), picture_bytes(2, 2, image::ImageFormat::Png)).expect("write");
+    let mut ui = open(cx);
+    with_folders(&mut ui, data.path(), vault.path());
+    ui.send("Hi");
+    drop_on(&mut ui, "agent-message-0", vec![vault.path().join("photo.png")]);
+    assert_eq!(ui.read(|view| view.chips()), [Attached::Image(vault.path().join("photo.png"))], "dropped on the list");
+    assert!(ui.read(|view| view.dragged.is_none()), "the drag ended");
+    drop_on(&mut ui, "agent-input-box", vec![vault.path().join("One.md")]);
+    assert_eq!(ui.read(|view| view.chips().len()), 2, "dropped on the input: {:?}", ui.read(|view| view.chips()));
+    // A press without a drag takes nothing.
+    ui.click("agent-message-0");
+    assert_eq!(ui.read(|view| view.chips().len()), 2);
+}
+
+#[gpui::test]
+fn the_button_add_takes_pictures_notes_and_folders_and_makes_them_fit(cx: &mut TestAppContext) {
+    let vault = tempfile::tempdir().expect("dir");
+    let data = tempfile::tempdir().expect("dir");
+    let outside = tempfile::tempdir().expect("dir");
+    std::fs::create_dir(vault.path().join("Drafts")).expect("dir");
+    std::fs::write(vault.path().join("Drafts/One.md"), "one").expect("write");
+    std::fs::write(outside.path().join("wide.png"), picture_bytes(3000, 30, image::ImageFormat::Png)).expect("write");
+    std::fs::write(outside.path().join("broken.png"), "no picture").expect("write");
+    std::fs::write(outside.path().join("logo.svg"), "<svg/>").expect("write");
+    let mut ui = open(cx);
+    with_folders(&mut ui, data.path(), vault.path());
+    let paths = vec![
+        outside.path().join("wide.png"),
+        vault.path().join("Drafts/One.md"),
+        vault.path().join("Drafts"),
+        outside.path().join("broken.png"),
+        outside.path().join("logo.svg"),
+    ];
+    update(&mut ui, move |view, _| view.pick = Rc::new(move |_| gpui::Task::ready(paths.clone())));
+    ui.click("agent-add");
+    ui.paint();
+    let chips = ui.read(|view| view.chips());
+    let [Attached::Image(wide), Attached::Note(_), Attached::Folder(_)] = chips.as_slice() else { panic!("{chips:?}") };
+    assert!(wide.starts_with(data.path().join("pictures")), "made smaller below the data folder: {wide:?}");
+    assert_eq!(image::image_dimensions(wide).expect("a picture"), (2000, 20));
+    let sentence = notice(&mut ui);
+    assert!(sentence.contains("broken.png could not be read"), "{sentence}");
+    assert!(sentence.contains("logo.svg is an SVG"), "{sentence}");
+}
+
+#[gpui::test]
+fn a_step_shows_its_pictures_folded_and_not(cx: &mut TestAppContext) {
+    let data = tempfile::tempdir().expect("dir");
+    let shot = data.path().join("shot.png");
+    std::fs::write(&shot, picture_bytes(30, 20, image::ImageFormat::Png)).expect("write");
+    let mut ui = open(cx);
+    ui.send("Look");
+    ui.push(Event::Step { id: "s1".into(), step: olivin_agents::StepKind::Other("screenshot".into()) });
+    ui.push(Event::Picture { id: "s1".into(), picture: olivin_agents::Picture::File(shot.clone()) });
+    ui.paint();
+    assert!(shown(&mut ui, "agent-step-picture-0-0-0"), "under the step of the running turn");
+    let step = bounds(&mut ui, "agent-step-0-0");
+    let picture = bounds(&mut ui, "agent-step-picture-0-0-0");
+    assert!(picture.top() >= step.bottom() && picture.size.height <= px(122.), "{step:?} {picture:?}");
+    ui.push(Event::TurnEnded(TurnEnd::Done));
+    ui.paint();
+    assert!(ui.read(|view| !view.open_steps.contains(&0)), "the steps are folded");
+    // gpui keeps the bounds of elements that are gone: the picture stands right under the head now.
+    let head = bounds(&mut ui, "agent-card-head-0");
+    let picture = bounds(&mut ui, "agent-step-picture-0-0-0");
+    assert!(picture.top() >= head.bottom() && picture.top() <= head.bottom() + px(8.), "{head:?} {picture:?}");
+    ui.click("agent-card-head-0");
+    let step = bounds(&mut ui, "agent-step-0-0");
+    let picture = bounds(&mut ui, "agent-step-picture-0-0-0");
+    assert!(picture.top() >= step.bottom(), "open again: under its step {step:?} {picture:?}");
+}
+
+#[gpui::test]
+fn an_answer_draws_only_the_pictures_it_may_show(cx: &mut TestAppContext) {
+    let vault = tempfile::tempdir().expect("dir");
+    let data = tempfile::tempdir().expect("dir");
+    let outside = tempfile::tempdir().expect("dir");
+    std::fs::create_dir(vault.path().join("pics")).expect("dir");
+    std::fs::write(vault.path().join("pics/tall.png"), picture_bytes(40, 300, image::ImageFormat::Png)).expect("write");
+    std::fs::create_dir(data.path().join("pictures")).expect("dir");
+    let made = data.path().join("pictures/made.png");
+    std::fs::write(&made, picture_bytes(2, 2, image::ImageFormat::Png)).expect("write");
+    let other = outside.path().join("other.png");
+    std::fs::write(&other, picture_bytes(2, 2, image::ImageFormat::Png)).expect("write");
+    let mut lines = vec![
+        "![](pics/tall.png)".to_owned(),
+        format!("![]({})", made.display()),
+        format!("![]({})", other.display()),
+        "![](https://example.com/web.png)".to_owned(),
+    ];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&other, vault.path().join("link.png")).expect("link");
+        lines.push("![](link.png)".to_owned());
+    }
+    let mut ui = open(cx);
+    with_folders(&mut ui, data.path(), vault.path());
+    ui.send("Show");
+    ui.push(Event::Text(lines.join("\n\n")));
+    let reader = ui.read(|view| view.readers.first().cloned().flatten()).expect("a reader");
+    let links = ui.cx.update(|_, app| reader.read(app).embeds());
+    assert_eq!(links.len(), lines.len() - 1, "the editor asks for every embed but the one of the web");
+    let answered: Vec<String> =
+        ui.read(|view| view.answer_embeds(links)).into_iter().map(|(link, _)| link.target).collect();
+    assert_eq!(answered, ["pics/tall.png".to_owned(), made.display().to_string()]);
+    // The answer has the height of its picture once it is loaded.
+    for _ in 0..4 {
+        ui.paint();
+    }
+    let answer = bounds(&mut ui, "agent-reader-0");
+    assert!(answer.size.height >= px(300.), "{answer:?}");
+}
+
+#[gpui::test]
+fn a_picture_is_shown_large_and_closed_by_escape_and_by_a_click(cx: &mut TestAppContext) {
+    let data = tempfile::tempdir().expect("dir");
+    let mut ui = open(cx);
+    with_folders(&mut ui, data.path(), data.path());
+    paste_picture(&mut ui, gpui::ImageFormat::Png, picture_bytes(20, 10, image::ImageFormat::Png));
+    ui.send("This");
+    ui.paint();
+    ui.click("agent-picture-0-0");
+    assert!(shown(&mut ui, "agent-large"));
+    let large = bounds(&mut ui, "agent-large");
+    assert!(large.size.width >= px(439.) && large.size.height >= px(799.), "over the whole view: {large:?}");
+    ui.keys("escape");
+    assert!(ui.read(|view| view.large.is_none()), "Escape closes it");
+    assert!(ui.read(|view| view.conversation.running()), "and stops no turn");
+    ui.click("agent-picture-0-0");
+    assert!(ui.read(|view| view.large.is_some()));
+    ui.click("agent-large");
+    assert!(ui.read(|view| view.large.is_none()), "a click closes it");
+    ui.click("agent-picture-0-0");
+    ui.click("agent-large-close");
+    assert!(ui.read(|view| view.large.is_none()));
 }
