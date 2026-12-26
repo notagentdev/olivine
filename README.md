@@ -214,6 +214,8 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
 - **Web viewer.** A web page opens in a tab, with back, forward, reload and the address. Web pages and widgets run on
   macOS and Windows; on Linux Olivine has no web view yet and shows a stand-in.
 - **Terminal.** A shell in a tab (Cmd/Ctrl-Shift-`).
+- **Sync.** A vault is a folder: put it into iCloud Drive or Google Drive and open it there on each computer.
+  `docs/features/sync.md` says how.
 - **Git.** Commands initialize a repository, commit, pull, push and sync; a panel shows the changes.
 - **Agent window.** Claude Code, Codex and notagent-lite in a panel or a tab, with the same look: an agent reads and
   edits the notes of the vault, shows the diff and takes the changes of a turn back on request. Changes made by a shell
@@ -247,7 +249,7 @@ theme, E Live Preview or Source mode, B bold, I italics, K link, L tick a task, 
 changed in the settings. On a whiteboard, Shift-1 fits the board and
 Shift-2 the selection; V select, L connect, S shape, M mind map, P pen, H highlighter, E eraser.
 
-Not there yet: sync between devices, publishing notes as a website, recording audio, and plugins.
+Not there yet: a sync service of its own, publishing notes as a website, recording audio, and plugins.
 
 Measured on an Apple M-series laptop (120 Hz display, window 1200 × 800) with the development profile, on a
 generated vault of 10,000 notes and 44,000 links: the vault opens in 0.3 to 0.4 s once the files are in the
