@@ -4,7 +4,7 @@
 use gpui::{
     ClipboardItem, Context, Div, EventEmitter, FocusHandle, IntoElement, Render, Stateful, Window, div, prelude::*, px,
 };
-use olivin_core::VaultPath;
+use olivin_core::{VaultPath, plain_path};
 use olivin_ui::{FONT_UI_MEDIUM, FONT_UI_SMALL, FONT_UI_SMALLER, RADIUS_L, RADIUS_S, Theme, theme};
 use olivin_vault::{Trash, VaultEvent};
 
@@ -37,8 +37,11 @@ impl Workspace {
     /// Puts the path of `path` on the clipboard: from the vault folder, or with
     /// `full` from the root of the system.
     pub(super) fn copy_path(&mut self, path: &VaultPath, full: bool, cx: &mut Context<Self>) {
-        let text =
-            if full { path.to_fs(self.session.vault().root()).display().to_string() } else { path.as_str().to_owned() };
+        let text = if full {
+            plain_path(&path.to_fs(self.session.vault().root())).display().to_string()
+        } else {
+            path.as_str().to_owned()
+        };
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         self.report(format!("Copied {text}"), cx);
     }
@@ -59,7 +62,7 @@ impl Workspace {
     /// Shows `path` in the file manager of the system.
     pub(super) fn show_in_system(&mut self, path: &VaultPath, cx: &mut Context<Self>) {
         #[cfg(not(test))]
-        cx.reveal_path(&path.to_fs(self.session.vault().root()));
+        cx.reveal_path(&plain_path(&path.to_fs(self.session.vault().root())));
         // A test window has no file manager and no programs to open with.
         #[cfg(test)]
         {
@@ -77,7 +80,7 @@ impl Workspace {
     /// Opens `path` with the program the system has for it.
     pub(super) fn open_in_default_app(&mut self, path: &VaultPath, cx: &mut Context<Self>) {
         #[cfg(not(test))]
-        cx.open_with_system(&path.to_fs(self.session.vault().root()));
+        cx.open_with_system(&plain_path(&path.to_fs(self.session.vault().root())));
         #[cfg(test)]
         {
             let _ = cx;

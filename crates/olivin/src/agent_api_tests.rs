@@ -152,7 +152,7 @@ fn every_method_returns_contract_result_on_small_vault(cx: &mut TestAppContext) 
     assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(info["api"], 1);
     assert_eq!(info["vault"]["name"], "vault");
-    assert_eq!(info["vault"]["root"], fixture.root.to_string_lossy().as_ref());
+    assert_eq!(info["vault"]["root"], olivin_core::plain_path(&fixture.root).to_string_lossy().as_ref());
 
     // 2. commands.list
     let cmds = call_host(cx, &ws, &p, "commands.list", Map::new()).unwrap();

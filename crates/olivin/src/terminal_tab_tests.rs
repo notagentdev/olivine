@@ -104,8 +104,8 @@ fn the_command_opens_the_terminal_in_the_vault_and_close_ends_the_shell(cx: &mut
 
     // Typed before the shell has its prompt, the prompt comes after it: the path gets a row of its own.
     enter(cx, if cfg!(windows) { "cd" } else { "echo; pwd" });
-    let vault = fixture.root.to_string_lossy();
-    wait(cx, "the vault path", |_| has_line(&shell, vault.trim_start_matches(r"\\?\")));
+    let vault = olivin_core::plain_path(&fixture.root).to_string_lossy().into_owned();
+    wait(cx, "the vault path", |_| has_line(&shell, &vault));
 
     click(cx, "tab-1-close");
     assert_eq!(titles(cx, &ws), ["a"]);

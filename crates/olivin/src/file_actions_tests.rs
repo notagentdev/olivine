@@ -67,7 +67,7 @@ fn the_paths_of_a_file_are_copied_from_the_vault_or_from_the_root(cx: &mut TestA
     assert_eq!(status(cx, &workspace).as_deref(), Some("Copied docs/Plan.md"));
 
     run(cx, "file:copy-full-path");
-    let full = fixture.root.join("docs/Plan.md").display().to_string();
+    let full = olivin_core::plain_path(&fixture.root.join("docs").join("Plan.md")).display().to_string();
     assert_eq!(clipboard(cx).as_deref(), Some(full.as_str()));
     assert_eq!(status(cx, &workspace).as_deref(), Some(format!("Copied {full}").as_str()));
 }

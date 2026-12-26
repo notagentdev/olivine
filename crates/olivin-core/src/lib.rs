@@ -13,4 +13,4 @@ pub use edit::Edit;
 pub use geom::{Camera, Rect, Vec2};
 pub use graph::{GraphData, GraphEdge, GraphNode, NodeKind};
 pub use note::{Heading, Link, LinkKind, ParsedNote};
-pub use path::{FileKind, VaultPath};
+pub use path::{FileKind, VaultPath, plain_path};

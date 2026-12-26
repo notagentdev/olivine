@@ -22,6 +22,14 @@ pub enum FileKind {
     Other,
 }
 
+/// `path` as other programs and people know it: without the `\\?\` that Windows puts before a canonical path, and so
+/// before the root of a vault. `cmd` does not start in such a folder, Node cannot load a file from it. A path on a
+/// network share keeps its form.
+pub fn plain_path(path: &Path) -> PathBuf {
+    let plain = path.to_str().and_then(|text| text.strip_prefix(r"\\?\")).filter(|text| !text.starts_with(r"UNC\"));
+    plain.map_or_else(|| path.to_path_buf(), PathBuf::from)
+}
+
 impl VaultPath {
     /// Normalizes `path`: accepts `/` and `\`, drops empty and `.` segments.
     /// Returns `None` for an empty path or one containing `..`.
@@ -171,6 +179,18 @@ mod tests {
         assert_eq!(VaultPath::from_fs(root, &on_disk).unwrap(), path);
         assert!(VaultPath::from_fs(root, root).is_none());
         assert!(VaultPath::from_fs(root, Path::new("elsewhere/b.md")).is_none());
+    }
+
+    #[test]
+    fn a_plain_path_has_no_prefix_of_windows() {
+        for (path, plain) in [
+            (r"\\?\C:\notes\a.md", r"C:\notes\a.md"),
+            (r"C:\notes", r"C:\notes"),
+            (r"\\?\UNC\server\share", r"\\?\UNC\server\share"),
+            ("/home/notes", "/home/notes"),
+        ] {
+            assert_eq!(plain_path(Path::new(path)), Path::new(plain));
+        }
     }
 
     #[test]
