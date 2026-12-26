@@ -171,7 +171,7 @@ fn alternative_shell(fixture: &Fixture) -> (String, &'static str) {
         .unwrap();
     let alias = fixture.dir.path().join("olivine-shell");
     std::os::unix::fs::symlink(sh, &alias).unwrap();
-    (alias.to_str().unwrap().to_owned(), "printf 'selected:%s\\n' \"${0##*/}\"")
+    (alias.to_str().unwrap().to_owned(), "printf '\\nselected:%s\\n' \"${0##*/}\"")
 }
 
 #[cfg(windows)]
