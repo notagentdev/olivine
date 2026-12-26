@@ -243,7 +243,8 @@ impl Limits {
 }
 
 fn touch(path: &Path) {
-    if let Ok(file) = File::open(path) {
+    // Windows sets the times only of a file that is open for writing.
+    if let Ok(file) = File::options().write(true).open(path) {
         let _ = file.set_times(FileTimes::new().set_accessed(SystemTime::now()));
     }
 }
