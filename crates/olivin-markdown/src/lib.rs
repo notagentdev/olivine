@@ -101,7 +101,10 @@ fn analyse<S: StyleSink>(text: &str, mut note: Option<&mut ParsedNote>, runs: &m
             }
             NoteLineKind::FenceOpen => {
                 let mut end = i;
-                while let Some(next) = lines.get(end + 1) {
+                // Without a closing fence the code ends with the note, or with its list item.
+                while let Some(next) = lines.get(end + 1)
+                    && matches!(next.kind, NoteLineKind::FenceBody | NoteLineKind::FenceClose)
+                {
                     end += 1;
                     if next.kind == NoteLineKind::FenceClose {
                         break;
@@ -170,9 +173,11 @@ impl NoteLine<'_> {
         self.offset + self.text.len()
     }
 
-    /// The leading run of one repeated character, whatever it is: a fence, a rule.
+    /// The leading run of one repeated character, whatever it is: a fence, a rule. A fence may stand behind the marker
+    /// of a list item.
     fn repeated(&self) -> Option<Range<usize>> {
-        let indent = self.text.len() - self.text.trim_start().len();
+        let from = if self.kind == NoteLineKind::FenceOpen { item_content(self.text) } else { 0 };
+        let indent = self.text.len() - self.text.get(from..)?.trim_start().len();
         let rest = self.text.get(indent..)?;
         let first = rest.chars().next()?;
         let len = rest.len() - rest.trim_start_matches(first).len();
@@ -206,17 +211,28 @@ fn walk(text: &str) -> Vec<NoteLine<'_>> {
     }
 
     let mut fence: Option<(char, usize)> = None;
+    // Where the text of the list item begins that the open fence is in.
+    let mut item = 0;
     for line in lines.iter_mut().skip(body) {
+        let indent = line.text.len() - line.text.trim_start().len();
+        if indent < item && !line.text.trim().is_empty() {
+            // The list item is over, and its code with it.
+            fence = None;
+            item = 0;
+        }
         match fence {
             Some((ch, count)) if fence_closes(line.text, ch, count) => {
+                item = 0;
                 line.kind = NoteLineKind::FenceClose;
                 fence = None;
             }
             Some(_) => line.kind = NoteLineKind::FenceBody,
             None => {
-                if let Some(opened) = fence_open(line.text) {
+                let content = item_content(line.text);
+                if let Some(opened) = line.text.get(content..).and_then(fence_open) {
                     line.kind = NoteLineKind::FenceOpen;
                     fence = Some(opened);
+                    item = content;
                 }
             }
         }
@@ -402,7 +418,26 @@ fn fence_open(line: &str) -> Option<(char, usize)> {
         return None;
     }
     let count = rest.chars().take_while(|c| *c == ch).count();
-    (count >= 3).then_some((ch, count))
+    // Backticks behind the fence make it code inside the line: "```code``` and text".
+    let inline = ch == '`' && rest.get(count..).is_some_and(|info| info.contains('`'));
+    (count >= 3 && !inline).then_some((ch, count))
+}
+
+/// Where the text behind the markers of list items begins; 0 without a marker.
+fn item_content(line: &str) -> usize {
+    let mut at = 0;
+    while let Some(rest) = line.get(at..) {
+        let marker = rest.trim_start();
+        let digits = marker.bytes().take_while(u8::is_ascii_digit).count();
+        let after = match digits {
+            0 => marker.strip_prefix(['-', '*', '+']),
+            1..=9 => marker.get(digits..).and_then(|rest| rest.strip_prefix(['.', ')'])),
+            _ => None,
+        };
+        let Some(after) = after.filter(|after| after.starts_with([' ', '\t'])) else { break };
+        at = line.len() - after.trim_start().len();
+    }
+    at
 }
 
 fn fence_closes(line: &str, ch: char, count: usize) -> bool {
