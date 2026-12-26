@@ -184,7 +184,7 @@ fn one_tab_strip_spans_the_centre_up_to_the_dock_icons_or_toggle(cx: &mut TestAp
 
         click(cx, "links-toggle");
         repaint(cx);
-        assert_eq!(bounds(cx, "group-0-strip").right(), bounds(cx, "links-toggle").left());
+        assert_eq!(bounds(cx, "group-0-strip").right(), bounds(cx, "alerts-toggle").left());
     }
 }
 

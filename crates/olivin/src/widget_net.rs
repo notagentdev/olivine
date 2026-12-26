@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use gpui::{Context, Div, Entity, EntityId, Stateful, WeakEntity, div, prelude::*, px};
+use gpui::{Context, Div, Entity, EntityId, Hsla, Stateful, WeakEntity, div, prelude::*, px};
 use olivin_core::VaultPath;
 use olivin_ui::{FONT_UI_SMALL, IconName, RADIUS_S, Theme, icon};
 use olivin_web_view::WidgetFrame;
@@ -111,7 +111,7 @@ fn answers_file(root: &Path) -> Option<PathBuf> {
 }
 
 /// Writes `text` to `file` whole or not at all.
-fn write_whole(file: &Path, text: &str) -> io::Result<()> {
+pub(super) fn write_whole(file: &Path, text: &str) -> io::Result<()> {
     let folder = file.parent().ok_or(io::ErrorKind::NotFound)?;
     fs::create_dir_all(folder)?;
     let mut temporary = tempfile::NamedTempFile::new_in(folder)?;
@@ -120,22 +120,24 @@ fn write_whole(file: &Path, text: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// The row under the bar of a tab or of a widget in a note: the question and its two answers.
+/// The row under the bar of a tab or of a widget in a note: a question and its two answers, `answer` gets which.
 pub(super) fn question_row(
     key: &str,
     text: String,
+    sign: IconName,
+    color: Hsla,
     workspace: WeakEntity<Workspace>,
-    path: &VaultPath,
     theme: &Theme,
+    answer: impl Fn(&mut Workspace, bool, &mut Context<Workspace>) + Clone + 'static,
 ) -> Stateful<Div> {
     let button = |name: &str, label: &'static str, allowed: bool| {
-        let (workspace, path) = (workspace.clone(), path.clone());
+        let (workspace, answer) = (workspace.clone(), answer.clone());
         named(
             div().flex().flex_none().items_center().h(px(24.)).px(px(8.)).rounded(RADIUS_S).cursor_pointer(),
             format!("{key}-{name}"),
         )
         .on_click(move |_, _, cx| {
-            let _ = workspace.update(cx, |ws, cx| ws.set_widget_internet(&path, allowed, cx));
+            let _ = workspace.update(cx, |ws, cx| answer(ws, allowed, cx));
         })
         .child(label)
     };
@@ -153,7 +155,7 @@ pub(super) fn question_row(
             .text_size(FONT_UI_SMALL),
         format!("{key}-question"),
     )
-    .child(icon(IconName::Globe).flex_none().text_color(theme.accent_text))
+    .child(icon(sign).flex_none().text_color(color))
     .child(
         div()
             .flex_1()

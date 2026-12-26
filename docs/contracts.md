@@ -6351,7 +6351,7 @@ and the end of a step mean `Waiting`, `Text` means `Writing`: no driver sends th
   is" also means without the open note, lines and folders, because the program reads what follows the name; pictures go
   with it. `Conversation::is_command` tells the view, whose chips stay for the next message.
 - **Compact:** only between two turns; `Doing(Compacting)` begins a turn without a message, which ends as every turn does.
-- **Pictures:** PNG, JPEG, GIF, WebP of 5 MB at most, read off the main thread.
+- **Pictures:** PNG, JPEG, GIF, WebP of 5 MB at most, read off the main thread. How they come in and are shown: Stage 25.
 - **A stop takes back what was steered and not read:** a `Notice` "Not delivered (stopped): …" names it.
 - **The process starts when the user begins to write** or opens the model menu, once per agent, so that `Efforts` and
   `Commands` are there before the first message. No message goes out.
@@ -6817,3 +6817,79 @@ at its first request, and never again.
   `Host`, `Cookie`, `Content-Length`, `Connection` and `Proxy-*` are left out, and `Set-Cookie` is not handed on.
 - **Limits:** 10 MB for an answer (`FETCH_MAX`), 30 seconds, 5 redirects, 6 requests of a widget at the same time (more wait). A
   redirect to another host loses the `Authorization` header. A request ends when its frame is gone.
+
+## Stage 24: widgets in the background, and their alerts (olivin-widgets, olivin-web-view, olivin)
+
+A widget that watches something (a price, a feed, a timer) runs on while nobody looks, and tells the user when it matters.
+
+### In the page
+
+- **`olivine.alert(alert)`**: a text, or `{title, text, key}`. A promise, fulfilled when the alert stands in the list of the bell, rejected
+  with a sentence. A new alert with the key of an older one of the widget with this state takes its place; without a key the text is the key.
+  `message` cuts the title at 100 characters, the text at 300 and the key at 100; an empty text is an error of the page.
+- **`olivine.background(on = true)`**: a promise, fulfilled when the widget runs in the background (or no longer does), rejected
+  with a sentence when the user does not let it. A widget calls it each time it starts; it may call it from any place, without a click.
+- An older version of a widget gets both refused with "This is an older version".
+
+### In the background
+
+`widget_background.rs`. "Background" means: Olivine is open with this vault, and no tab and no note shows the widget. When the window
+is closed, nothing runs.
+
+- **One frame.** What runs is a widget with one of its states: `Widgets/Bitcoin.widget` with `default`. The workspace holds its frame, so
+  that it lives when the tab or the note that made it goes, and gives the same frame to the next tab or note that shows
+  this widget with this state: it goes on where it was and is not loaded anew. A second place that shows it at the same time gets
+  a frame of its own. So there is never an unseen second copy that asks the internet or alerts twice.
+- **What is kept**, outside the vault, in `<data folder>/widget-background/<vault id>.json`: `{"Widgets/Bitcoin.widget": {"default": "on"}}`, where `on` is a
+  widget that asked and runs, `more` one that the user let run beyond the limit, `off` one that the user stopped or refused. A widget in
+  a vault from somebody else runs in the background only after it was opened here once.
+- **At the start** of the workspace the widgets with `more`, then those with `on` up to the limit, are started without a tab
+  (`WidgetFrame::start`), one per frame of the window, so that the window opens as fast as before. Each one that the limit
+  leaves out stands in the bell: "Does not run in the background: 6 other widgets do" (key `olivine-background`).
+- **The limit** is the setting `max_background_widgets` (6, from 0 to 50; page "General"). It counts every widget that runs in the background, also
+  while it is seen. A widget that asks while the limit is reached does not run in the background yet, and a warning
+  asks the user, in the row under the bar as the question for the internet: "6 widgets already run in the background. Let Bitcoin run too?", "Don't
+  allow", "Allow". The answer is kept (`more`, `off`), so it is asked once for each widget. A smaller limit stops nothing that
+  runs; it counts at the next start. When both questions wait, the internet comes first.
+- **The menu of the tab**: "Run in background" / "Stop running in background". "Run" by the user needs no question. A widget that the user stopped gets its next
+  `background(true)` refused with "The user does not let this widget run in the background".
+- It moves with the widget and goes with it when the widget is deleted. A widget whose file changes runs the new text. A frame that comes
+  back from a tab with an older version runs the newest again.
+- In the panel "Widgets" a widget that runs in the background has a mark.
+- The native view of a widget has the background throttling of the web view turned off: without that a hidden widget stands still at once
+  (measured 2026-12-26 on macOS 26.5). With it, timers of a hidden widget run in steps of about 2 seconds.
+
+### The alerts
+
+`widget_alerts.rs`.
+
+- **The bell** (`alerts-toggle`) stands in the window header at the right, left of the button for the right dock, always. While
+  there are alerts that were not seen, it shows their number, "9+" from 10 on.
+- **A click**, or the command `widget:alerts`, opens the list over the content, newest first: the title of the alert (else the name of the widget), the text, the
+  name of the widget when the title is another, and when it was. Opening the list counts as seen: the number goes; the rows that were new keep a mark until
+  the list closes. A click on a row opens the widget (a state of its own: the first note that shows it, else the widget) and
+  closes the list. Each row has a cross under the pointer; "Clear all" at the head. Escape and a click outside close it.
+- **A new alert** also stands in the status bar: "Bitcoin: Above $60,000". The same alert again (same key and text) while it is not seen changes only its
+  time and is not told again.
+- **Kept** outside the vault in `<data folder>/widget-alerts/<vault id>.json`, the newest 100, 20 for one widget at most. They move with the
+  widget and go with it.
+- The text is the text of a stranger: drawn as plain text, no link, no picture.
+
+## Stage 25: pictures in the agent window (olivin-agents, olivin-agent-view)
+
+- **In.** A picture comes in by paste, by a drop anywhere on the agent window (not only on the field), and by the button `Add` in the last row of the
+  input, which opens the file dialog for several files. All three agents take them.
+- **What is made fit:** PNG, JPEG, GIF and WebP go as they are when they have 5 MB and 2,000 px a side at most. A larger one is made smaller, and TIFF and BMP
+  (what macOS puts on the clipboard) become PNG; the result stands below `Host::data`. An SVG, an animation over the limit or a file that cannot
+  be read is refused with a sentence that names it. All of it off the main thread.
+- **Shown, not named:** a picture that waits in the input is a small picture with its cross; in the message it stands under the text. The
+  same for a picture of a message in the queue.
+- **What the agent shows:** a picture in the answer (`![](Attachments/plot.png)`, `![[plot.png]]`, an absolute path) is drawn when it is a file of the vault or below
+  the folder of the session or `Host::data`; any other local file and every address of the web stays a link. A step that gave pictures (`Step::pictures`) has them under its
+  row, also while the steps are folded: a screenshot, a picture it read, one it made.
+- **A click** on a picture shows it large over the agent window, as large as fits; a click or Escape closes it.
+- **From the programs** (`Event::Picture`): Claude Code: the blocks `image` in the `content` of a `tool_result`. Codex: `imageView` (`path`), `imageGeneration` (`savedPath`, else
+  `result` as base64), and the `image` contents of the result of `mcpToolCall` and `dynamicToolCall`. notagent-lite: the `image` contents of the result of a tool. At most 10 MB each and 10 for one
+  step. The session writes bytes to `<StartOptions::data>/pictures/`, named by the hash of the bytes, before the event leaves it; a picture that cannot
+  be read is left out without an error.
+- **Kept:** the history has the paths. A file that is gone is drawn as its name.

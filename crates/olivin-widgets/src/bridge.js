@@ -209,6 +209,22 @@
     return ask({ kind: "send", value: JSON.parse(json) });
   };
 
+  // An alert is a text or `{title, text, key}`; the app cuts the texts. No text is an error of the caller.
+  const alert = (value) => {
+    const alert = typeof value === "string" ? { text: value } : value;
+    if (!isObject(alert) || typeof alert.text !== "string" || alert.text.trim() === "") {
+      return Promise.reject(new TypeError("olivine.alert needs a text or {title, text, key} with a text"));
+    }
+    const part = (text) => (text == null ? undefined : String(text));
+    return ask({ kind: "alert", alert: { title: part(alert.title), text: alert.text, key: part(alert.key) } });
+  };
+  const background = (on = true) => {
+    const settled = ask({ kind: "background", on: !!on });
+    // The user may say no: that is no error of the widget, also when it does not wait for the answer.
+    settled.catch(() => {});
+    return settled;
+  };
+
   // `fetch`: the app does the request, so the page needs no permission of a server and sends no cookie. `data:` and
   // `blob:` stay with the browser's own.
   const FETCH_BODY_MAX = 512 * 1024;
@@ -310,7 +326,7 @@
     if (!scrolls(event.target, event.deltaX, event.deltaY)) post({ kind: "wheel", dx: event.deltaX, dy: event.deltaY });
   }, { passive: true });
 
-  Object.defineProperty(window, "olivine", { value: Object.freeze({ state, send }), enumerable: false });
+  Object.defineProperty(window, "olivine", { value: Object.freeze({ state, send, alert, background }), enumerable: false });
   show();
   post({ kind: "ready" });
 })

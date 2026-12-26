@@ -145,6 +145,14 @@ impl WidgetFrame {
         self.shown
     }
 
+    /// Makes the native view now, hidden, when there is none: the widget runs without having been painted.
+    pub fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.host.is_none() && self.build_native(window, cx).strong_count() > 0 {
+            let place = Bounds::new(gpui::Point::default(), gpui::size(gpui::px(400.), gpui::px(300.)));
+            self.set_place(place, place);
+        }
+    }
+
     /// Gives the visible widget the keyboard.
     pub fn focus(&mut self, _cx: &mut Context<Self>) {
         if self.shown

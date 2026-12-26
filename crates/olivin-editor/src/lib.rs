@@ -235,6 +235,8 @@ pub enum EditorEvent {
     SaveRequested,
     /// The user `secondary`-clicked a link. The editor does not resolve it.
     OpenLink(Link),
+    /// A picture was clicked while reading; the click goes on as a click into the text.
+    OpenPicture(std::path::PathBuf),
     /// A link was followed inside a passage.
     OpenLinkFrom {
         link: Link,

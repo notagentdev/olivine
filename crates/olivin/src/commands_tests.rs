@@ -234,6 +234,7 @@ fn known_command_ids_and_default_keys_are_unique() {
         "agent:stop",
         "widget:new",
         "widget:show",
+        "widget:alerts",
         "bookmarks:open",
         "bookmarks:bookmark-current-view",
         "bookmarks:bookmark-current-search",

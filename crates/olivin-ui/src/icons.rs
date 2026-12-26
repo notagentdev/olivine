@@ -57,6 +57,7 @@ icons![
     ("arrow-up" => ArrowUp),
     ("bold" => Bold),
     ("book" => Book),
+    ("bell" => Bell),
     ("bookmark" => Bookmark),
     ("bug" => Bug),
     ("calendar" => Calendar),

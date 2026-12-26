@@ -510,6 +510,7 @@ pub fn click(line: &Line, state: &mut State, click: &Click) -> Answer {
             Answer::Event(EditorEvent::OpenUrl(placed.key.clone()))
         }
         _ if click.modifiers.secondary() => Answer::Pass,
+        Kind::Picture(path) if crate::reading::on(click.mode) => Answer::Event(EditorEvent::OpenPicture(path.clone())),
         Kind::File => open(placed.link.clone()),
         Kind::Note if placed.name_band(bounds).contains(&click.point) => open(placed.link.clone()),
         _ => Answer::Pass,

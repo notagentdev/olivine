@@ -4,6 +4,7 @@
 //! "Agent window".
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gpui::{
     AnyElement, Context, Entity, EntityId, Focusable, FontWeight, MouseDownEvent, SharedString, Window, div,
@@ -239,7 +240,7 @@ impl Workspace {
     }
 
     fn share_agent_host(&mut self, cx: &mut Context<Self>) {
-        let host = self.agent_host();
+        let host = self.agent_host(cx);
         for view in self.agents.open.clone() {
             view.update(cx, |view, cx| view.set_host(host.clone(), cx));
         }
@@ -248,7 +249,7 @@ impl Workspace {
     /// An agent that is on and never ran here has no list of models yet: its program is asked once, so that a
     /// model can be chosen before the first message.
     fn ask_agent_models(&mut self, cx: &mut Context<Self>) {
-        let host = self.agent_host();
+        let host = self.agent_host(cx);
         for (kind, program) in host.agents {
             if !self.agent_models(kind).is_empty() || self.agents.asking.contains(&kind) {
                 continue;
@@ -279,7 +280,7 @@ impl Workspace {
         }
     }
 
-    fn agent_host(&mut self) -> Host {
+    fn agent_host(&mut self, cx: &Context<Self>) -> Host {
         let stored = self.agent_setting();
         let agents = self
             .agents
@@ -293,6 +294,13 @@ impl Workspace {
         let mut host = Host::new(root.clone(), data_folder(&root).unwrap_or_default(), agents);
         host.models = AgentKind::ALL.into_iter().map(|kind| (kind, self.agent_models(kind))).collect();
         host.rights = stored.get(RIGHTS).and_then(|rights| rights.as_str()).and_then(Rights::from_id);
+        let workspace = cx.weak_entity();
+        host.find = Rc::new(move |target, cx| {
+            let workspace = workspace.upgrade()?;
+            let session = &workspace.read(cx).session;
+            let found = session.index().resolve(target, &VaultPath::new("answer.md")?)?;
+            Some(found.to_fs(session.vault().root()))
+        });
         if let Some(start) = &self.agents.start {
             host.start = start.clone();
         }
@@ -308,7 +316,7 @@ impl Workspace {
         if conversation.turns.is_empty() {
             conversation.models = self.agent_models(conversation.kind);
         }
-        let host = self.agent_host();
+        let host = self.agent_host(cx);
         if conversation.turns.is_empty() {
             conversation.rights = host.rights.unwrap_or_else(|| Rights::start(conversation.kind));
         }
@@ -930,8 +938,8 @@ impl Workspace {
     }
 
     /// The agents that are on with their programs, as a session would get them.
-    pub(crate) fn agent_host_for_test(&mut self) -> Host {
-        self.agent_host()
+    pub(crate) fn agent_host_for_test(&mut self, cx: &Context<Self>) -> Host {
+        self.agent_host(cx)
     }
 
     /// A conversation of `kind`: the window always takes the first agent that is on, so a test that needs two

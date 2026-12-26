@@ -63,6 +63,19 @@ impl Widgets {
     pub(super) fn doc_of(&self, id: EntityId) -> Option<(&VaultPath, &Doc)> {
         self.docs.iter().find(|(_, doc)| doc.joined(id).is_some())
     }
+
+    /// A living frame of `path` on the state `state`.
+    pub(super) fn joined_frame(&self, path: &VaultPath, state: &str) -> Option<Entity<WidgetFrame>> {
+        let doc = self.docs.get(path)?;
+        doc.frames.iter().filter(|joined| joined.state == state).find_map(|joined| joined.frame.upgrade())
+    }
+
+    /// The path, the state and the frame `id`.
+    pub(super) fn frame_of(&self, id: EntityId) -> Option<(VaultPath, String, Entity<WidgetFrame>)> {
+        let (path, doc) = self.doc_of(id)?;
+        let joined = doc.joined(id)?;
+        Some((path.clone(), joined.state.clone(), joined.frame.upgrade()?))
+    }
 }
 
 pub(super) struct Doc {
@@ -90,6 +103,11 @@ struct Joined {
 impl Doc {
     fn joined(&self, id: EntityId) -> Option<&Joined> {
         self.frames.iter().find(|joined| joined.id == id)
+    }
+
+    /// The state the frame `id` shows.
+    pub(super) fn state_of(&self, id: EntityId) -> Option<&str> {
+        self.joined(id).map(|joined| joined.state.as_str())
     }
 
     /// The version the frame `id` runs, `None` for the file.
@@ -181,8 +199,9 @@ fn versions_folder(root: &Path) -> Option<PathBuf> {
 }
 
 impl Workspace {
-    /// A new frame of the widget `path` with its state `state`, joined to the document: it follows the file, the state
-    /// and the theme, and its messages are handled. The caller keeps the entity and places it; dropping it ends it.
+    /// A frame of the widget `path` with its state `state`, joined to the document: it follows the file, the state
+    /// and the theme, and its messages are handled. The caller keeps the entity and places it; dropping it ends it,
+    /// unless it runs in the background. That frame is given out while no other tab or note has it, else a new one.
     pub(super) fn widget_frame(
         &mut self,
         path: &VaultPath,
@@ -190,6 +209,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<WidgetFrame> {
+        if let Some(frame) = self.take_background_frame(path, state) {
+            return frame;
+        }
         let frame = cx.new(|cx| WidgetFrame::new(window, cx));
         let id = frame.entity_id();
         self.load_widget_internet();
@@ -306,6 +328,17 @@ impl Workspace {
             Message::Wheel { dx, dy } => self.scroll_widget_host(frame, *dx, *dy, cx),
             // An older version uses the same answer: it counts for the widget.
             Message::Fetch { id: fetch, request } => self.widget_fetch(&path, frame, *fetch, request, cx),
+            Message::Alert { id: alert_id, alert } => {
+                let result =
+                    if version.is_some() { Err(OLDER.to_owned()) } else { self.widget_alert(&path, &state, alert, cx) };
+                frame.update(cx, |frame, cx| frame.settle(*alert_id, result, cx));
+            }
+            Message::Background { id: asked, on } if version.is_none() => {
+                self.widget_background(&path, &state, frame, *asked, *on, cx);
+            }
+            Message::Background { id: asked, .. } => {
+                frame.update(cx, |frame, cx| frame.settle(*asked, Err(OLDER.to_owned()), cx));
+            }
             _ => {}
         }
     }
@@ -427,6 +460,8 @@ impl Workspace {
     pub(super) fn widgets_moved(&mut self, moves: &[(VaultPath, VaultPath)], cx: &mut Context<Self>) {
         if moves.iter().any(|(from, _)| olivin_widgets::is_widget(from)) {
             self.widget_internet_moved(moves, cx);
+            self.widget_alerts_moved(moves, cx);
+            self.widget_background_moved(moves, cx);
         }
         for (from, to) in moves.iter().filter(|(from, _)| olivin_widgets::is_widget(from)) {
             if let Some(doc) = self.widgets.docs.remove(from) {
@@ -472,6 +507,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.widget_internet_deleted(path, cx);
+        self.widget_alerts_deleted(path, cx);
+        self.widget_background_deleted(path, cx);
         let Some(state) = state_path(path) else { return };
         if !self.session.entries().iter().any(|entry| entry.path == state) {
             return;

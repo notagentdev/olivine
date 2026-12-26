@@ -123,8 +123,12 @@ mod web_tab_tests;
 mod whiteboard_files;
 #[path = "widget_agent.rs"]
 mod widget_agent;
+#[path = "widget_alerts.rs"]
+mod widget_alerts;
 #[path = "widget_api.rs"]
 mod widget_api;
+#[path = "widget_background.rs"]
+mod widget_background;
 #[path = "widget_embed.rs"]
 mod widget_embed;
 #[path = "widget_net.rs"]
@@ -496,6 +500,8 @@ pub struct Workspace {
     /// The open conversations of the agent window (`agent_window.rs`).
     agents: agent_window::Agents,
     widgets: widgets::Widgets,
+    alerts: widget_alerts::Alerts,
+    background_widgets: widget_background::Background,
     library: widgets_panel::Library,
     /// Whether the front matter block is hidden in the note editors.
     properties_hidden: bool,
@@ -758,6 +764,8 @@ impl Workspace {
             recovery: recovery::Recovery::new(session.vault().root(), cx),
             agents: agent_window::Agents::new(session.vault().root()),
             widgets: widgets::Widgets::default(),
+            alerts: widget_alerts::Alerts::default(),
+            background_widgets: widget_background::Background::default(),
             library: widgets_panel::Library::default(),
             slides: None,
             epub: epub_tab::Positions::load(session.vault(), cx),
@@ -2460,7 +2468,8 @@ impl Workspace {
         let title = self.title_bar.layout(window);
         let ribbon = if self.ribbon_shown() { RIBBON_WIDTH } else { 0. };
         let right_panel = if links_shown { self.links_width + SPLITTER_WIDTH } else { 0. };
-        let right_content = CHROME_BUTTON_SIZE + if title.captions { CAPTION_GAP + CAPTION_WIDTH } else { FLOAT_GAP };
+        let right_content =
+            2. * CHROME_BUTTON_SIZE + if title.captions { CAPTION_GAP + CAPTION_WIDTH } else { FLOAT_GAP };
         let right_width =
             right_panel.max(right_content + if links_shown { self.dock_header_width(Side::Right) } else { 0. });
         let left_panel = ribbon + self.left_width();
@@ -2494,6 +2503,7 @@ impl Workspace {
                     .items_center()
                     .children(right)
                     .child(drag(div().flex_1().h_full()))
+                    .child(self.alerts_button(&theme, window, cx))
                     .child(links)
                     .when_else(
                         title.captions,
@@ -2885,6 +2895,7 @@ impl Workspace {
             ribbon,
             translucent_window: self.settings.as_ref().is_some_and(|(_, settings)| settings.translucent_window),
             startup_notice: self.settings.as_ref().is_some_and(|(_, settings)| settings.startup_notice),
+            max_background_widgets: self.max_background_widgets(),
             startup_time: self.startup_time.map(crate::root::StartupTime::line),
             ribbon_hidden: self
                 .settings
@@ -3007,6 +3018,11 @@ impl Workspace {
             SettingsEvent::StartupNotice(on) => {
                 if let Some((_, settings)) = &mut self.settings {
                     settings.startup_notice = *on;
+                }
+            }
+            SettingsEvent::MaxBackgroundWidgets(count) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.max_background_widgets = *count;
                 }
             }
             SettingsEvent::ModeInStatus(on) => {
@@ -4049,6 +4065,7 @@ impl Render for Workspace {
         self.sync_web_address_fields(window, cx);
         self.sync_web_visibility(cx);
         self.agent_frame(window, cx);
+        self.background_frame(window, cx);
         let content = self.slides_element(cx).unwrap_or_else(|| self.render_workspace(window, cx));
         let dialog = self.agent_asks.dialog();
         if let Some(dialog) = dialog {

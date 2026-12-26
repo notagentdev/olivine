@@ -1132,6 +1132,7 @@ impl Workspace {
             "ribbon" => SettingsEvent::Ribbon(next.ribbon),
             "translucent_window" => SettingsEvent::TranslucentWindow(next.translucent_window),
             "startup_notice" => SettingsEvent::StartupNotice(next.startup_notice),
+            "max_background_widgets" => SettingsEvent::MaxBackgroundWidgets(next.max_background_widgets),
             "mode_in_status" => SettingsEvent::ModeInStatus(next.mode_in_status),
             "inline_title" => SettingsEvent::InlineTitle(next.inline_title),
             "focus_new_tabs" => SettingsEvent::FocusNewTabs(next.focus_new_tabs),

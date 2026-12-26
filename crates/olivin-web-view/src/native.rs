@@ -6,7 +6,7 @@ use async_channel::Sender;
 use gpui::{Bounds, Context, Pixels, Window};
 use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::http::{HeaderValue, Response, header::CONTENT_TYPE};
-use wry::{NewWindowResponse, PageLoadEvent, Rect, WebViewBuilder};
+use wry::{BackgroundThrottlingPolicy, NewWindowResponse, PageLoadEvent, Rect, WebViewBuilder};
 
 use crate::events::{NativeMessage, forward, listen};
 use crate::{BLANK, Native, NativeView, WebView, WebViewEvent, WidgetFrame, allows_navigation};
@@ -87,6 +87,8 @@ pub(crate) fn build_widget(window: &mut Window, cx: &mut Context<WidgetFrame>) -
     let frames: Rc<Cell<u32>> = Rc::default();
     let allowed = frames.clone();
     let view = hidden()
+        // A widget that runs in the background is a hidden view: its timers must go on.
+        .with_background_throttling(BackgroundThrottlingPolicy::Disabled)
         .with_custom_protocol(SCHEME.to_owned(), |_, _| {
             let mut response = Response::new(Cow::Borrowed(olivin_widgets::shell().as_bytes()));
             response.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));

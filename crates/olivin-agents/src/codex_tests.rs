@@ -1034,3 +1034,57 @@ fn pictures_are_local_images_with_the_absolute_path() {
         ])
     );
 }
+
+fn picture_bytes(id: &str) -> Event {
+    let bytes = crate::picture::TEST_PNG.to_vec();
+    Event::Picture { id: id.into(), picture: crate::Picture::Bytes { mime: "image/png".into(), bytes } }
+}
+
+fn png_base64() -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(crate::picture::TEST_PNG)
+}
+
+fn completed(item: &Value) -> Vec<Event> {
+    let mut codex = ready();
+    let line = json!({"method": "item/completed", "params": {"threadId": "t1", "item": item}});
+    feed(&mut codex, &line.to_string()).0
+}
+
+#[test]
+fn pictures_of_items_come_before_the_step_is_done() {
+    let done = |id: &str| Event::StepDone { id: id.into(), ok: true, change: None };
+    let file = |id: &str, path: &str| Event::Picture { id: id.into(), picture: crate::Picture::File(path.into()) };
+    assert_eq!(
+        completed(&json!({"type": "imageView", "id": "v", "path": "/v/a.png"})),
+        vec![file("v", "/v/a.png"), done("v")]
+    );
+    assert_eq!(
+        completed(
+            &json!({"type": "imageGeneration", "id": "g", "status": "completed", "savedPath": "/d/g.png", "result": "x"})
+        ),
+        vec![file("g", "/d/g.png"), done("g")]
+    );
+    assert_eq!(
+        completed(
+            &json!({"type": "imageGeneration", "id": "g", "status": "completed", "savedPath": null, "result": png_base64()})
+        ),
+        vec![picture_bytes("g"), done("g")]
+    );
+    let mcp = json!({"type": "mcpToolCall", "id": "m", "tool": "shot", "status": "completed", "result": {"content": [
+        {"type": "text", "text": "seen"}, {"type": "image", "data": png_base64(), "mimeType": "image/png"},
+        {"type": "image", "data": "no base64!"}]}});
+    assert_eq!(
+        completed(&mcp),
+        vec![Event::Output { id: "m".into(), text: "seen".into() }, picture_bytes("m"), done("m")],
+        "a text beside a picture still gives its output; a wrong one is left out"
+    );
+    let dynamic = json!({"type": "dynamicToolCall", "id": "d", "tool": "shot", "status": "completed", "contentItems": [
+        {"type": "inputText", "text": "seen"}, {"type": "inputImage", "imageUrl": format!("data:image/png;base64,{}", png_base64())}]});
+    assert_eq!(completed(&dynamic), vec![picture_bytes("d"), done("d")]);
+    let many: Vec<Value> = (0..11).map(|_| json!({"type": "image", "data": png_base64()})).collect();
+    let events = completed(&json!({"type": "mcpToolCall", "id": "m", "result": {"content": many}}));
+    assert_eq!(events.len(), 11, "ten pictures and the end of the step");
+    let text = json!([{"type": "image", "data": "aGVsbG8="}]);
+    assert_eq!(completed(&json!({"type": "mcpToolCall", "id": "m", "result": {"content": text}})), vec![done("m")]);
+}

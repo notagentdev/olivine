@@ -160,8 +160,10 @@ impl Editor {
                 true
             }
             Answer::Event(event) => {
+                // A press on a picture may still start a selection.
+                let taken = !matches!(event, EditorEvent::OpenPicture(_));
                 cx.emit(event);
-                true
+                taken
             }
             Answer::Edit(Edit::Select(target)) => {
                 // A click is delivered twice: the page moves when the button goes up, once.

@@ -1750,3 +1750,36 @@ fn auto_lets_every_tool_through_and_the_way_back_asks_again() {
     ]);
     assert_eq!(run_extension(&steps), [(false, false), (false, false), (true, true), (true, true)]);
 }
+
+#[test]
+fn pictures_of_a_tool_come_before_the_step_is_done() {
+    use base64::Engine;
+    let (mut driver, _) = ready(None);
+    let png = base64::engine::general_purpose::STANDARD.encode(crate::picture::TEST_PNG);
+    let end = |content: Value| {
+        json!({"type": "tool_execution_end", "toolCallId": "c1", "toolName": "screenshot", "isError": false,
+            "result": {"content": content}})
+    };
+    let bytes = crate::picture::TEST_PNG.to_vec();
+    let events = lines(
+        &mut driver,
+        &[end(json!([{"type": "text", "text": "seen"}, {"type": "image", "data": png, "mimeType": "image/jpeg"}]))],
+    );
+    assert_eq!(
+        events,
+        vec![
+            Event::Output { id: "c1".into(), text: "seen".into() },
+            Event::Picture { id: "c1".into(), picture: crate::Picture::Bytes { mime: "image/png".into(), bytes } },
+            Event::StepDone { id: "c1".into(), ok: true, change: None },
+        ]
+    );
+    let done = vec![Event::StepDone { id: "c1".into(), ok: true, change: None }];
+    let bad = [json!({"type": "image", "data": "no base64!"}), json!({"type": "image", "data": "aGVsbG8="})];
+    assert_eq!(lines(&mut driver, &[end(json!(bad))]), done, "no picture, wrong base64");
+    let many = vec![json!({"type": "image", "data": png}); 11];
+    assert_eq!(lines(&mut driver, &[end(Value::Array(many))]).len(), 11, "ten pictures and the end");
+    let mut big = crate::picture::TEST_PNG.to_vec();
+    big.resize(10 * 1024 * 1024 + 1, 0);
+    let big = base64::engine::general_purpose::STANDARD.encode(&big);
+    assert_eq!(lines(&mut driver, &[end(json!([{"type": "image", "data": big}]))]), done);
+}

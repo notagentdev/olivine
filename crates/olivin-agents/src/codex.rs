@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use crate::claude::{SYSTEM_PROMPT, output_text};
 use crate::driver::{Driver, ReadFile};
+use crate::picture;
 use crate::{
     Answer, Ask, Change, Doing, Event, Image, Model, OUTPUT_MAX, Question, QuestionOption, Request, Rights,
     StartOptions, StepKind, TurnEnd,
@@ -648,6 +649,7 @@ impl Codex {
                 if let Some(output) = output.filter(|output| !output.is_empty()) {
                     out.events.push(Event::Output { id: id.clone(), text: output_text(&output) });
                 }
+                out.events.extend(pictures(item, &id));
                 out.events.push(Event::StepDone { id, ok, change: None });
             }
             _ => {}
@@ -775,6 +777,27 @@ fn mcp_output(item: &Value) -> Option<String> {
     }
     let content = item.pointer("/result/content")?.as_array()?;
     Some(content.iter().filter_map(|part| part.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n"))
+}
+
+/// The pictures an item gave: the file of a viewed or generated one, or base64 in a generated one and in the
+/// results of tools (MCP: `image` with `data`; dynamic: `inputImage` with `imageUrl`).
+fn pictures(item: &Value, id: &str) -> Vec<Event> {
+    let given = |key: &str| item.get(key).and_then(Value::as_str).filter(|text| !text.is_empty());
+    match text(item, "type").as_str() {
+        "imageView" => given("path").map(|path| picture::files(id, [PathBuf::from(path)])).unwrap_or_default(),
+        "imageGeneration" => match (given("savedPath"), given("result")) {
+            (Some(path), _) => picture::files(id, [PathBuf::from(path)]),
+            (None, Some(data)) => picture::events(id, [data]),
+            (None, None) => Vec::new(),
+        },
+        "mcpToolCall" => picture::events(id, picture::blocks(item.pointer("/result/content"))),
+        "dynamicToolCall" => {
+            let items = item.get("contentItems").and_then(Value::as_array).into_iter().flatten();
+            let images = items.filter(|part| text(part, "type") == "inputImage");
+            picture::events(id, images.filter_map(|part| part.get("imageUrl")?.as_str()))
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// The `input` of a turn: the pictures by their paths, then the text.
