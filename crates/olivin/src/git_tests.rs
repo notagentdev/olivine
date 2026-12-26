@@ -12,8 +12,10 @@ use olivin_vault::{Git, GitError, Vault, VaultConfig, fill, now};
 
 use crate::commands::actions;
 use crate::root::Launch;
-use crate::settings::RightTab;
+use crate::settings::{RightTab, WindowFrame};
 use crate::settings_view::{FieldId, Section};
+use crate::title_bar::{Platform, TitleBar};
+use crate::title_bar_tests;
 use crate::ui_tests::{
     Fixture, active_path, advance, bounds, click, disk, opening, repaint, selector, start, status, text, workspace,
 };
@@ -33,6 +35,8 @@ fn author(root: &Path) {
     git(root, &["config", "user.name", "Olivine Test"]);
     git(root, &["config", "user.email", "olivine@example.com"]);
     git(root, &["config", "commit.gpgsign", "false"]);
+    // Git for Windows would write `\r\n` on a checkout.
+    git(root, &["config", "core.autocrlf", "false"]);
 }
 
 fn fixture() -> Fixture {
@@ -66,7 +70,7 @@ fn repo(seed_remote: bool, config: VaultConfig) -> Fixture {
 }
 
 fn clone_remote(fixture: &Fixture) {
-    git(fixture.dir.path(), &["clone", "-q", "remote.git", "clone"]);
+    git(fixture.dir.path(), &["clone", "-q", "-c", "core.autocrlf=false", "remote.git", "clone"]);
     author(&fixture.dir.path().join("clone"));
 }
 
@@ -148,7 +152,12 @@ fn assert_saved_git(fixture: &Fixture, on: bool) {
 fn the_git_switch_shows_and_hides_git_at_once(cx: &mut TestAppContext) {
     let fixture = fixture();
     git(&fixture.root, &["init", "-q", "-b", "main"]);
-    let (workspace, cx) = launch(cx, &fixture, false);
+    // The title bar of one system for all: with the buttons of the window on the right, the other icons move to the
+    // place of the icon that goes away.
+    let title_bar = TitleBar::new(Platform::Mac, WindowFrame::Custom);
+    let (root, cx) = title_bar_tests::start(cx, &fixture, opening(&fixture), title_bar);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
     bounds(cx, "right-tab-links");
     assert!(cx.debug_bounds(selector("right-tab-git")).is_none());
     assert!(cx.debug_bounds(selector("status-git")).is_none());

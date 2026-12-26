@@ -176,7 +176,7 @@ impl Codex {
     fn thread_request(&mut self) -> String {
         self.thread_asked = true;
         let mut params = json!({
-            "cwd": self.folder.to_string_lossy(),
+            "cwd": olivin_core::plain_path(&self.folder).to_string_lossy(),
             "approvalPolicy": APPROVAL,
             "sandbox": match self.rights {
                 Rights::AskFirst => "read-only",

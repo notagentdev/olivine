@@ -32,7 +32,7 @@ impl Workspace {
             return;
         };
         let options = SpawnOptions {
-            cwd: self.vault_root().to_owned(),
+            cwd: olivin_core::plain_path(self.vault_root()),
             program: self.terminal_shell().map(str::to_owned),
             args: Vec::new(),
             env: Vec::new(),

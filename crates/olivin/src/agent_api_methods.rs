@@ -392,7 +392,7 @@ impl Workspace {
             "api": API_VERSION,
             "vault": {
                 "name": vault.name(),
-                "root": vault.root().to_string_lossy(),
+                "root": olivin_core::plain_path(vault.root()).to_string_lossy(),
             },
         }))
     }
