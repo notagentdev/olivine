@@ -6,7 +6,7 @@
 
 **A local-first knowledge base. Your notes stay plain Markdown.**
 
-Notes, a knowledge graph, whiteboards, boards and tasks in one desktop app,<br>
+Notes, a knowledge graph, whiteboards, tasks, AI agents and widgets in one desktop app,<br>
 written in Rust with [gpui](https://crates.io/crates/gpui): one code base for macOS, Windows and Linux.
 
 ![Rust 1.95.0](https://img.shields.io/badge/Rust-1.95.0-a5c848?style=flat-square&logo=rust&logoColor=white&labelColor=1e1e1e)
@@ -35,6 +35,13 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
 ## Screenshots
 
 <table>
+  <tr>
+    <td colspan="2" valign="top">
+      <a href="assets/screenshots/widget.png"><img src="assets/screenshots/widget.png" alt="A widget in a note, and the list of alerts"></a>
+      <br><b>Widgets.</b> A small tool in a note, here a tide gauge. It runs on in the background, and the bell at the
+      top right lists what it tells.
+    </td>
+  </tr>
   <tr>
     <td width="50%" valign="top">
       <a href="assets/screenshots/editor.png"><img src="assets/screenshots/editor.png" alt="A note in Live Preview"></a>
@@ -88,8 +95,9 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
   accent. The app follows the appearance of the system; the button at the foot of the ribbon, or
   Cmd/Ctrl-Shift-T, steps through system, dark and light, and the choice is kept in
   `<config dir>/olivin/settings.json`. `docs/design.md` has every size and colour with its source.
-- **Window.** The sidebar and the links panel have a splitter: drag it to make the panel between 180 and 600
-  wide, double-click it for the default width; the widths are kept. Tabs are moved by drag and drop. "Split right"
+- **Window.** The sidebar and the links panel have a splitter: drag it to make the panel as wide as you like, 180 at
+  least, double-click it for the default width; the widths are kept, and the panels give way in a window that is too
+  narrow for them. Tabs are moved by drag and drop. "Split right"
   (the menu of a tab, the command palette) opens the note a second time in a group at its right: the groups stand
   side by side, each with its own tabs, and the border between them is dragged. "Split down" does the same in a group
   below its group, in the same column, with half of its height; that border is dragged too, and no group gets
@@ -129,7 +137,8 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
   `<em>`, `<u>`, `<s>`, `<del>`, `<strike>`, `<mark>`, `<code>`, `<kbd>`, `<sub>`, `<sup>`, `<small>`, and a
   colour from `<span style="color: …">` or `<font color="…">`; the tags hide as the Markdown syntax does. An
   `<img>` of a file of the vault is drawn as an embedded picture, a comment `<!-- … -->` is hidden in the
-  reading view. No other HTML is drawn, and nothing in a note is run or loaded from the web.
+  reading view. No other HTML is drawn, and no script in the text of a note is run. Pictures from the web are loaded
+  only after a setting is switched on ("Load pictures from the web").
   What counts as Markdown is what Obsidian's help lists: CommonMark, the tables, task lists, strikethrough,
   footnotes and autolinks of GitHub Flavored Markdown, and wikilinks, embeds, tags, highlights, comments, block
   ids, callouts and math.
@@ -202,15 +211,28 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
   files and of pictures.
 - **Editing toolbar.** A toolbar for formatting at the top of a note, one that follows the selection and one
   that stays fixed; each can be switched on and off.
-- **Web viewer.** A web page opens in a tab, with back, forward, reload and the address.
+- **Web viewer.** A web page opens in a tab, with back, forward, reload and the address. Web pages and widgets run on
+  macOS and Windows; on Linux Olivine has no web view yet and shows a stand-in.
 - **Terminal.** A shell in a tab (Cmd/Ctrl-Shift-`).
 - **Git.** Commands initialize a repository, commit, pull, push and sync; a panel shows the changes.
 - **Agent window.** Claude Code, Codex and notagent-lite in a panel or a tab, with the same look: an agent reads and
-  edits the notes of the vault, asks before a change, shows the diff and takes the changes of a turn back on request.
-  Changes made by a shell command count too, with their diff and the output of the command. The agent, its model and
-  its thinking level are chosen at the message; pictures, slash commands, a message into the running turn and a
-  summary of the conversation work from the same input. Olivine uses the programs that are installed on the computer.
-  Settings that a vault brings along start nothing. Each agent is off until it is switched on in Settings → Agents.
+  edits the notes of the vault, shows the diff and takes the changes of a turn back on request. Changes made by a shell
+  command count too, with their diff and the output of the command. Three rights say what it may do: "Ask first" asks
+  before every change, "Edit freely" before commands, "Auto" never (Claude Code and Codex then check their commands themselves). The agent, its model and its thinking level
+  are chosen at the message, and the last choice is remembered for each agent. Slash commands, a message into the
+  running turn and a summary of the conversation work from the same input. Olivine uses the programs that are installed
+  on the computer. Settings that a vault brings along start nothing. Each agent is off until it is switched on in
+  Settings → Agents.
+- **Pictures for and from an agent.** A picture is pasted, dropped or picked into a message. Pictures that an agent
+  reads, makes or puts into its answer are drawn in the conversation; a click shows them large.
+- **Widgets.** Ask an agent for a small tool, such as a price watcher, a checklist or a form, and it writes one: a
+  `.widget` file in the vault, one HTML document that runs sealed off in a tab or in a note (`![[Trip.widget]]`). What
+  you enter is kept in a file beside it, and every version is kept too. Making a widget needs an agent; using one does
+  not. A widget reaches the internet only after you allow it, once for each widget, and Olivine fetches for it: without
+  your cookies and never from the local network.
+- **Widgets in the background, and alerts.** A widget can go on while no tab shows it, as long as the vault is open, and
+  tell you when something happens, for example a price that is reached. The bell at the top right counts the new alerts
+  and lists them. Six widgets run in the background; Olivine asks before it lets more run, and the number is a setting.
 - **Agents.** An agent or a script steers the running app through a local connection with `olivin-cli`, which
   is also an MCP server. The user decides for each agent what it may do. The connection is off until it is
   switched on in Settings → Agents. An agent can also read a page of the web viewer and act on it: click, fill
@@ -288,7 +310,8 @@ it on the first `cargo` command in this directory.
 | Windows | Visual Studio C++ Build Tools with the Windows SDK; the MSVC linker and `rc.exe` are used. |
 
 `.github/workflows/ci.yml` builds and tests all three platforms on every push to `main` and every pull request.
-It has not run yet: so far the code has been built and run on macOS only.
+Its first run, on 2026-12-23, failed on all three: on Linux the code did not compile, on macOS and Windows some tests
+failed. So far Olivine is used and tested on macOS only.
 
 ## Crates
 
