@@ -100,10 +100,10 @@ impl Workspace {
                 .into_any_element()
         } else {
             let active = self.active_file();
-            let rows = shown
-                .iter()
-                .enumerate()
-                .map(|(index, path)| widget_row(index, path, active.as_ref() == Some(path), &colors, cx));
+            let rows = shown.iter().enumerate().map(|(index, path)| {
+                let runs = self.background_widgets.runs_any(path);
+                widget_row(index, path, active.as_ref() == Some(path), runs, &colors, cx)
+            });
             named(div().flex_1().min_h(px(0.)).px(px(PADDING)), "widgets-list")
                 .overflow_y_scroll()
                 .children(rows)
@@ -296,11 +296,13 @@ impl Workspace {
     }
 }
 
-/// One row: the icon, the name, the folder; under the pointer the buttons "Insert into note" and the menu.
+/// One row: the icon, the name with the mark of the background, the folder; under the pointer the buttons "Insert into
+/// note" and the menu.
 fn widget_row(
     index: usize,
     path: &VaultPath,
     selected: bool,
+    runs: bool,
     colors: &Theme,
     cx: &mut Context<Workspace>,
 ) -> Stateful<Div> {
@@ -325,7 +327,22 @@ fn widget_row(
     .when(selected, |row| row.bg(hover))
     .hover(move |style| style.bg(hover))
     .child(icon(IconName::Extensions).size(px(14.)).text_color(colors.text_faint))
-    .child(div().flex_1().truncate().child(path.stem().to_owned()))
+    .child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(div().min_w_0().truncate().child(path.stem().to_owned()))
+            .when(runs, |name| {
+                name.child(
+                    named(div().flex_none(), format!("widget-background-{index}"))
+                        .child(icon(IconName::CircleSmallFilled).size(px(10.)).text_color(colors.accent_text))
+                        .tooltip(tooltip("Runs in the background")),
+                )
+            }),
+    )
     .children(folder.map(|folder| {
         div()
             .flex_none()
