@@ -4,8 +4,11 @@
 use gpui::{Bounds, Entity, Pixels, SharedString, TestAppContext, VisualTestContext, px, size};
 
 use crate::root::Launch;
+use crate::settings::WindowFrame;
 use crate::tabs::{DrawnTabTitles, MAX_WIDTH, MIN_WIDTH};
-use crate::ui_tests::{Fixture, active_path, bounds, click, opening, repaint, start, titles, workspace};
+use crate::title_bar::{Platform, TitleBar};
+use crate::title_bar_tests::start;
+use crate::ui_tests::{Fixture, active_path, bounds, click, opening, repaint, titles, workspace};
 use crate::workspace::Workspace;
 
 const LONG: [&str; 4] =
@@ -23,7 +26,8 @@ fn open<'a>(
     files: &[&str],
 ) -> (Entity<Workspace>, &'a mut VisualTestContext) {
     let launch = Launch { open: files.iter().map(|name| format!("{name}.md")).collect(), ..opening(fixture) };
-    let (root, cx) = start(cx, fixture, launch);
+    // One title bar on every system: the window buttons of Windows would take room from the tabs.
+    let (root, cx) = start(cx, fixture, launch, TitleBar::new(Platform::Mac, WindowFrame::Custom));
     cx.simulate_resize(size(px(1260.), px(800.)));
     repaint(cx);
     (workspace(cx, &root), cx)

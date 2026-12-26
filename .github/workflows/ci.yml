@@ -71,4 +71,5 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Test
-        run: cargo test --workspace
+        # Every crate is tested, also after one failed: one run shows all there is to fix.
+        run: cargo test --workspace --no-fail-fast

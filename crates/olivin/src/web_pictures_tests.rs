@@ -226,12 +226,17 @@ fn cache_reuses_fresh_files_expires_old_files_and_evicts_the_oldest_use() {
     assert_eq!(picture(limits.load(&a)), file);
     assert_eq!(server.count(), 1);
     let old = SystemTime::now() - Duration::from_secs(8 * 86400);
-    File::open(&file).unwrap().set_times(FileTimes::new().set_modified(old)).unwrap();
+    File::options().write(true).open(&file).unwrap().set_times(FileTimes::new().set_modified(old)).unwrap();
     assert_eq!(picture(limits.load(&a)), file);
     assert_eq!(server.count(), 2);
     let other = picture(limits.load(&server.url("/b")));
-    File::open(&file).unwrap().set_times(FileTimes::new().set_accessed(old)).unwrap();
-    File::open(&other).unwrap().set_times(FileTimes::new().set_accessed(old + Duration::from_secs(1))).unwrap();
+    File::options().write(true).open(&file).unwrap().set_times(FileTimes::new().set_accessed(old)).unwrap();
+    File::options()
+        .write(true)
+        .open(&other)
+        .unwrap()
+        .set_times(FileTimes::new().set_accessed(old + Duration::from_secs(1)))
+        .unwrap();
     picture(limits.load(&a)); // a is less recent on disk, but was just used
     let newest = picture(limits.load(&server.url("/c")));
     assert!(file.is_file() && newest.is_file());

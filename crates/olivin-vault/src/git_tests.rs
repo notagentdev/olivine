@@ -36,7 +36,7 @@ fn repository(dir: &Path) {
 fn bare_remote(dir: &Path) -> std::path::PathBuf {
     let remote = dir.join("remote.git");
     fs::create_dir(&remote).unwrap();
-    git_in(&remote, &["init", "-q", "--bare"]);
+    git_in(&remote, &["init", "-q", "--bare", "-b", "main"]);
     remote
 }
 

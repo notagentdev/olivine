@@ -59,7 +59,7 @@ fn title_bar_policy() {
     }
 }
 
-fn start<'a>(
+pub(crate) fn start<'a>(
     cx: &'a mut TestAppContext,
     fixture: &Fixture,
     launch: Launch,
