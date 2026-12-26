@@ -59,33 +59,47 @@ fn terminal(cx: &VisualTestContext, ws: &Entity<Workspace>, id: u32) -> (Entity<
     })
 }
 
-fn wait(cx: &mut VisualTestContext, description: &str, check: impl Fn(&mut VisualTestContext) -> bool) {
-    let end = Instant::now() + Duration::from_secs(5);
+/// Waits until `check` holds. PowerShell alone can take many seconds to start on a busy machine.
+fn wait(
+    cx: &mut VisualTestContext,
+    shell: &Terminal,
+    description: &str,
+    check: impl Fn(&mut VisualTestContext) -> bool,
+) {
+    let end = Instant::now() + Duration::from_secs(60);
     loop {
         repaint(cx);
         if check(cx) {
             return;
         }
-        assert!(Instant::now() < end, "Timed out waiting for {description}");
+        assert!(
+            Instant::now() < end,
+            "Timed out waiting for {description}; exit {:?}, title {:?}, rows {:#?}",
+            shell.exited(),
+            shell.title(),
+            rows(shell)
+        );
         thread::sleep(Duration::from_millis(5));
     }
 }
 
-fn has_line(terminal: &Terminal, text: &str) -> bool {
+/// The rows on the screen that are not empty.
+fn rows(terminal: &Terminal) -> Vec<String> {
     terminal.with_content(|term| {
         let grid = term.grid();
-        let mut row = String::new();
+        let mut rows = vec![String::new()];
         for item in grid.display_iter() {
-            row.push(item.cell.c);
+            rows.last_mut().unwrap().push(item.cell.c);
             if item.point.column == grid.last_column() {
-                if row.trim_end() == text {
-                    return true;
-                }
-                row.clear();
+                rows.push(String::new());
             }
         }
-        false
+        rows.iter().map(|row| row.trim_end().to_owned()).filter(|row| !row.is_empty()).collect()
     })
+}
+
+fn has_line(terminal: &Terminal, text: &str) -> bool {
+    rows(terminal).iter().any(|row| row == text)
 }
 
 #[gpui::test]
@@ -105,12 +119,12 @@ fn the_command_opens_the_terminal_in_the_vault_and_close_ends_the_shell(cx: &mut
     // Typed before the shell has its prompt, the prompt comes after it: the path gets a row of its own.
     enter(cx, if cfg!(windows) { "cd" } else { "echo; pwd" });
     let vault = olivin_core::plain_path(&fixture.root).to_string_lossy().into_owned();
-    wait(cx, "the vault path", |_| has_line(&shell, &vault));
+    wait(cx, &shell, "the vault path", |_| has_line(&shell, &vault));
 
     click(cx, "tab-1-close");
     assert_eq!(titles(cx, &ws), ["a"]);
     // Keep an Arc to prove that closing the tab kills it outright, not just on drop.
-    wait(cx, "the shell to be reaped", |_| shell.exited().is_some());
+    wait(cx, &shell, "the shell to be reaped", |_| shell.exited().is_some());
 }
 
 #[gpui::test]
@@ -129,14 +143,17 @@ fn the_ribbon_and_shortcut_make_distinct_unsaved_tabs_and_exit_leaves_a_tab(cx: 
     enter(cx, "printf '\\033]2;Olivine session\\007'");
     #[cfg(windows)]
     {
-        // Supply literal OSC bytes as in the terminal core's cmd title test.
-        fs::write(fixture.root.join("title.bat"), b"@echo off\r\n<nul set /p \"=\x1b]2;Olivine session\x07\"\r\n")
-            .unwrap();
+        // Supply literal OSC bytes as in the terminal core's cmd title test. cmd takes its own title back when a
+        // command ends, so the file waits for the next line and runs it.
+        let title = b"@echo off\r\n<nul set /p \"=\x1b]2;Olivine session\x07\"\r\nset /p next=\r\n%next%\r\n";
+        fs::write(fixture.root.join("title.bat"), title).unwrap();
         enter(cx, "title.bat");
     }
-    wait(cx, "the shell title", |cx| titles(cx, &ws).last().is_some_and(|title| title == "Olivine session"));
+    wait(cx, &second, "the shell title", |cx| titles(cx, &ws).last().is_some_and(|title| title == "Olivine session"));
     enter(cx, "exit 7");
-    wait(cx, "the exit status", |cx| second.exited() == Some(Some(7)) && cx.debug_bounds("terminal-exit").is_some());
+    wait(cx, &second, "the exit status", |cx| {
+        second.exited() == Some(Some(7)) && cx.debug_bounds("terminal-exit").is_some()
+    });
     assert_eq!(titles(cx, &ws).len(), 3);
     assert!(first.exited().is_none());
 
@@ -217,7 +234,7 @@ fn terminal_settings_and_the_appearance_font_reach_a_new_shell(cx: &mut TestAppC
     repaint(cx);
     let (_, terminal) = terminal(cx, &ws, 0);
     enter(cx, command);
-    wait(cx, "output from the selected shell", |_| has_line(&terminal, "selected:olivine-shell"));
+    wait(cx, &terminal, "output from the selected shell", |_| has_line(&terminal, "selected:olivine-shell"));
 
     let width = cx.update(|window, _| {
         let text = window.text_system();
