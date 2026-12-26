@@ -397,3 +397,35 @@ fn import_file_of_3_mib_arrives_byte_for_byte_without_a_temporary_file() {
     assert_eq!(vault.read_bytes(&imported).unwrap(), bytes);
     assert_eq!(fs::read_dir(vault.root().join("Assets")).unwrap().count(), 1);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_write_keeps_the_rights_and_the_attributes_of_the_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, vault) = new_vault();
+    let file = dir.path().join("a.md");
+    fs::write(&file, "one").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    // A file system without extended attributes has none to keep.
+    let tagged = xattr::set(&file, "user.olivine", b"tag").is_ok();
+    vault.write(&path("a.md"), "two").unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "two");
+    assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    if tagged {
+        assert_eq!(xattr::get(&file, "user.olivine").unwrap().as_deref(), Some(b"tag".as_slice()));
+    }
+}
+
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn a_write_keeps_when_the_file_was_created() {
+    let (dir, vault) = new_vault();
+    let file = dir.path().join("a.md");
+    fs::write(&file, "one").unwrap();
+    let created = fs::metadata(&file).unwrap().created().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    vault.write(&path("a.md"), "two").unwrap();
+    let metadata = fs::metadata(&file).unwrap();
+    assert_eq!(metadata.created().unwrap(), created);
+    assert!(metadata.modified().unwrap() > created);
+}

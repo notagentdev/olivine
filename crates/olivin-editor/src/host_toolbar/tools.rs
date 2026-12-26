@@ -7,6 +7,7 @@ use olivin_markdown::syntax::{SpanKind, Table, syntax};
 use regex::Regex;
 
 use super::TextTool;
+use crate::blocks::table_source;
 
 pub(crate) fn plain(input: &str) -> String {
     let mut text = input.to_owned();
@@ -247,6 +248,9 @@ pub(super) fn transform(tool: &TextTool, text: &str) -> Result<String, String> {
             let table = parsed.tables.first().ok_or("Select a table")?;
             if table.lines.start != 0 || table.lines.end < text.lines().count() {
                 return Err("Select just one table".into());
+            }
+            if table_source::read(&parsed, 0).is_some_and(|source| table_source::has_extra_cells(text, &source)) {
+                return Err("A row has more cells than the head of the table".into());
             }
             table_to_list(text, table)
         }

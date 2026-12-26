@@ -306,8 +306,10 @@ pub fn write(t: &TaskNote, map: &FieldMap, original: &str) -> String {
     if before == after {
         return original.into();
     }
+    let mut changes: Vec<(String, Option<Value>)> = Vec::new();
     for k in before.keys().filter(|k| !after.contains_key(*k)) {
         p.shift_remove(k);
+        changes.push((k.clone(), None));
     }
     for (k, mut v) in after {
         if before.get(&k) != Some(&v) {
@@ -317,10 +319,94 @@ pub fn write(t: &TaskNote, map: &FieldMap, original: &str) -> String {
             {
                 v = json!(b);
             }
+            changes.push((k.clone(), Some(v.clone())));
             p.insert(k, v);
         }
     }
-    emit(p).unwrap_or_else(|| original.into())
+    splice(original, changes, &p).or_else(|| emit(p)).unwrap_or_else(|| original.into())
+}
+
+/// `original` with only the lines of the changed keys written anew: the other lines keep their form (`01234`, `1.10`)
+/// and their comments. `None` when the result does not read as `wanted`.
+fn splice(original: &str, changes: Vec<(String, Option<Value>)>, wanted: &Properties) -> Option<String> {
+    // The lines of each key of the top level; `None`: comments and blank lines between two keys.
+    let mut blocks: Vec<(Option<String>, String)> = Vec::new();
+    for line in original.split_inclusive('\n') {
+        let key = top_key(line);
+        if key.is_some() || blocks.is_empty() {
+            blocks.push((key, line.to_owned()));
+        } else if let Some((_, text)) = blocks.last_mut() {
+            text.push_str(line);
+        }
+    }
+    let line_end = if original.contains("\r\n") { "\r\n" } else { "\n" };
+    for (key, value) in changes {
+        let mut written = String::new();
+        if let Some(value) = value {
+            let mut one = Properties::new();
+            one.insert(key.clone(), value);
+            written = emit(one)?.replace('\n', line_end);
+        }
+        match blocks.iter_mut().find(|(known, _)| known.as_ref() == Some(&key)) {
+            Some((_, text)) => {
+                let kept = after_value(text).to_owned();
+                if let Some(comment) = comment_of(text)
+                    && written.lines().count() == 1
+                {
+                    written = format!("{}{comment}{line_end}", written.trim_end());
+                }
+                *text = written + &kept;
+            }
+            None => {
+                if let Some((_, last)) = blocks.last_mut()
+                    && !last.is_empty()
+                    && !last.ends_with('\n')
+                {
+                    last.push_str(line_end);
+                }
+                blocks.push((Some(key), written));
+            }
+        }
+    }
+    let mut text: String = blocks.into_iter().map(|(_, text)| text).collect();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push_str(line_end);
+    }
+    (properties(&text)? == *wanted).then_some(text)
+}
+
+/// The key a line of the top level begins with.
+fn top_key(line: &str) -> Option<String> {
+    if line.starts_with([' ', '\t', '#', '-', '\r', '\n']) {
+        return None;
+    }
+    let line = line.trim_end();
+    let key = line.split_once(": ").map(|(key, _)| key).or_else(|| line.strip_suffix(':'))?.trim_end();
+    let bare = ['"', '\''].iter().find_map(|quote| key.strip_prefix(*quote)?.strip_suffix(*quote));
+    Some(bare.unwrap_or(key).to_owned())
+}
+
+/// The comments and blank lines at the end of the lines of a key: they belong to what comes next.
+fn after_value(block: &str) -> &str {
+    let mut end = block.len();
+    for line in block.split_inclusive('\n').skip(1).collect::<Vec<_>>().into_iter().rev() {
+        if !line.trim().is_empty() && !line.starts_with('#') {
+            break;
+        }
+        end -= line.len();
+    }
+    block.get(end..).unwrap_or_default()
+}
+
+/// The comment behind the value of a key of one line, with the space before it.
+fn comment_of(block: &str) -> Option<&str> {
+    let line = block.strip_suffix(after_value(block))?.trim_end();
+    if line.contains('\n') {
+        return None;
+    }
+    let (value, comment) = line.split_at_checked(line.find(" #")?)?;
+    // A `#` inside of quotes is no comment.
+    (properties(value)? == properties(line)?).then_some(comment)
 }
 
 #[derive(Clone, Debug)]

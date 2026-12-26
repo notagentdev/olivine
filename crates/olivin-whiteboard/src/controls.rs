@@ -183,7 +183,7 @@ impl WhiteboardView {
         let mut changed = false;
         if let Some(label) = self.label_edit.take() {
             let text = label.editor.read(cx).text().to_owned();
-            changed |= links::set_label(&mut self.doc, &mut self.history, &label.edge, &text);
+            changed |= crate::write_label(&mut self.doc, &mut self.history, &label.edge, &text);
         }
         if let Some(editing) = self.edit.take() {
             let text = editing.editor.read(cx).text().to_owned();

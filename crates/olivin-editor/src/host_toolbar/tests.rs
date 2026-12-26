@@ -448,3 +448,9 @@ fn brush_samples_paints_and_cancels(cx: &mut TestAppContext) {
         assert!(!v.brush_active());
     });
 }
+
+#[test]
+fn a_table_with_a_cell_past_its_head_is_not_turned_into_a_list() {
+    let text = "| a | b |\n| --- | --- |\n| 1 | 2 | extra |";
+    assert!(tools::transform(&TextTool::TableToList, text).is_err_and(|error| error.contains("more cells")));
+}

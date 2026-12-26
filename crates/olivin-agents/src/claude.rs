@@ -9,8 +9,8 @@ use serde_json::{Map, Value, json};
 
 use crate::picture;
 use crate::{
-    Answer, Ask, Change, Command, Doing, Event, Image, Model, OUTPUT_MAX, Question, QuestionOption, Request, Rights,
-    StartOptions, StepKind, TurnEnd,
+    AgentError, Answer, Ask, Change, Command, Doing, Event, Image, Model, OUTPUT_MAX, Question, QuestionOption,
+    Request, Rights, StartOptions, StepKind, TurnEnd,
 };
 
 /// The lines the drivers had before the widgets, then the guide to them.
@@ -70,6 +70,32 @@ pub(crate) fn args(options: &StartOptions) -> Vec<String> {
         args.push(format!("--resume={session}"));
     }
     args
+}
+
+/// A program installed by npm is a batch file on Windows, and `cmd` takes no line end in an argument: there the system
+/// prompt goes into a file, and `flag` names it. Every other program gets `args` as they are.
+pub(crate) fn prompt_in_file(
+    mut args: Vec<String>,
+    options: &StartOptions,
+    flag: &str,
+) -> Result<Vec<String>, AgentError> {
+    let batch = |end: &std::ffi::OsStr| end.eq_ignore_ascii_case("cmd") || end.eq_ignore_ascii_case("bat");
+    if !options.program.extension().is_some_and(batch) {
+        return Ok(args);
+    }
+    // A security rule: a file in the vault could be changed by whoever the vault came from.
+    if options.data.as_os_str().is_empty() || crate::relative(&options.data, &options.folder).is_ok() {
+        return Err(AgentError::Start("The folder for the system prompt must be outside the vault".to_owned()));
+    }
+    let file = options.data.join("system-prompt.md");
+    std::fs::create_dir_all(&options.data)
+        .and_then(|()| std::fs::write(&file, SYSTEM_PROMPT.as_str()))
+        .map_err(|error| AgentError::Io(format!("Cannot write {}: {error}", file.display())))?;
+    let file = olivin_core::plain_path(&file).to_string_lossy().into_owned();
+    if let Some(at) = args.iter().position(|arg| *arg == *SYSTEM_PROMPT) {
+        args.splice(at.saturating_sub(1)..=at, [flag.to_owned(), file]);
+    }
+    Ok(args)
 }
 
 /// What the translation remembers between lines.

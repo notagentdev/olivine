@@ -666,3 +666,20 @@ fn a_card_moved_before_a_rename_is_still_moved_after_it(cx: &mut TestAppContext)
     let card = card(cx, &workspace, "card-a");
     assert_eq!((card.x, card.y), (500, 300), "the card the user moved is still where they put it");
 }
+
+#[gpui::test]
+fn text_in_an_open_card_is_saved_when_the_tab_closes(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("board.canvas", CARDS), ("notes/a.md", "a")]);
+    let (root, cx) = start(cx, &fixture, opened(&fixture));
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+    select(cx, &workspace, "card-text");
+    let view = board(cx, &workspace);
+    cx.update(|window, app| view.update(app, |view, cx| view.edit_card(window, cx)));
+    repaint(cx);
+    cx.simulate_input(" typed");
+    repaint(cx);
+    assert!(cx.read(|app| workspace.read(app).tabs_for_test().iter().any(|(_, dirty)| *dirty)));
+    click(cx, "tab-0-close");
+    assert!(disk(&fixture, "board.canvas").contains("second typed"));
+}

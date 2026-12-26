@@ -1006,3 +1006,24 @@ fn the_configuration_of_the_vault_is_loaded_and_a_new_one_is_kept() {
     assert!(session.config().daily.open_at_start);
     assert!(loaded(dir.path()).config().daily.open_at_start);
 }
+
+#[test]
+fn a_folder_takes_its_content_along_when_a_name_sorts_between_them() {
+    let dir = tempdir().unwrap();
+    write(dir.path(), "Plan/a.md", "a");
+    write(dir.path(), "Plan/sub/b.md", "b");
+    write(dir.path(), "Plan.md", "plan");
+    write(dir.path(), "Plan 2.md", "two");
+    write(dir.path(), "from.md", "[[Plan/a]]");
+    let mut session = loaded(dir.path());
+    let renamed = session.rename(&path("Plan"), &path("Work")).unwrap();
+    assert_eq!(renamed.moves.len(), 2);
+    assert_eq!(fs::read_to_string(dir.path().join("from.md")).unwrap(), "[[Work/a]]");
+    let all = ["Plan 2.md", "Plan.md", "Work", "Work/a.md", "Work/sub", "Work/sub/b.md", "from.md"];
+    assert_eq!(names(&session), all);
+
+    write(dir.path(), "Work.md", "work");
+    session.apply(&VaultEvent::Changed(path("Work.md"))).unwrap();
+    session.delete(&path("Work")).unwrap();
+    assert_eq!(names(&session), ["Plan 2.md", "Plan.md", "Work.md", "from.md"]);
+}

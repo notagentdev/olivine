@@ -122,6 +122,8 @@ pub(crate) struct Edit {
     pub field: Entity<Editor>,
     pub error: bool,
     kind: Kind,
+    /// What the field held at the start: enter without a change writes nothing.
+    before: String,
     _changed: Subscription,
 }
 
@@ -189,8 +191,12 @@ impl BaseView {
         if self.editable(at).is_none() {
             return;
         }
-        let text = self.cell_value(at).map_or_else(String::new, field_text);
-        let field = cx.new(|cx| Editor::single_line(text, "", cx));
+        // As the note holds it: a link by its label alone would be written back as plain text.
+        let before = self.cell_value(at).map_or_else(String::new, |value| match value {
+            Value::List(items) => items.iter().map(stored_text).collect::<Vec<_>>().join(", "),
+            _ => stored_text(value),
+        });
+        let field = cx.new(|cx| Editor::single_line(before.clone(), "", cx));
         let changed = cx.subscribe(&field, |this, _, event, cx| {
             if matches!(event, EditorEvent::Changed)
                 && let Some(edit) = &mut this.table.edit
@@ -200,13 +206,14 @@ impl BaseView {
             }
         });
         field.read(cx).focus_handle(cx).focus(window);
-        self.table.edit = Some(Edit { at, kind: self.cell_kind(at), field, error: false, _changed: changed });
+        self.table.edit = Some(Edit { at, kind: self.cell_kind(at), before, field, error: false, _changed: changed });
         cx.notify();
     }
 
     fn edit_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(edit) = &mut self.table.edit else { return false };
         match key {
+            "enter" if edit.field.read(cx).text() == edit.before => {}
             "enter" => {
                 if let Some(value) = edit.kind.parse(edit.field.read(cx).text()) {
                     let at = edit.at;

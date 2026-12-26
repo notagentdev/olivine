@@ -269,6 +269,9 @@ impl Workspace {
                 this.git.busy = false;
                 this.git.last_run = cx.background_executor().now();
                 this.schedule_git(cx);
+                // A pull may have brought other bookmarks, and the watcher does not look into `.olivin`.
+                this.bookmarks.update(cx, |panel, cx| panel.reload(cx));
+                this.sync_bookmarks(cx);
                 if let Some(Err(error)) = result
                     && !cancelled.load(Ordering::Relaxed)
                 {

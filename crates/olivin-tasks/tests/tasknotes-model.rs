@@ -511,3 +511,26 @@ fn r06_r07_reanchor_and_pattern_moves() {
     assert!(t.recurrence.as_ref().unwrap().contains("110000Z"));
     assert!(move_pattern(&mut t, "A", day(), "2026-01-09").unwrap().is_some());
 }
+
+#[test]
+fn a_change_of_one_field_leaves_the_other_lines_as_they_are() {
+    let map = FieldMap::default();
+    let yaml = "# mine\ntitle: 'α'\nzip: 01234\nstatus: open # now\nversion: 1.10\n\n# people\ntags:\n- task\n- a\n# end\ncost: 2\n";
+    let mut t = read(yaml, &map);
+    t.status = "done".into();
+    assert_eq!(write(&t, &map, yaml), yaml.replace("open", "done"));
+    assert_eq!(write(&t, &map, &yaml.replace('\n', "\r\n")), yaml.replace("open", "done").replace('\n', "\r\n"));
+
+    t.tags.push("b".into());
+    t.due = Some("2026-01-20".into());
+    let updated = write(&t, &map, yaml);
+    for kept in ["# mine\n", "zip: 01234\n", "version: 1.10\n\n# people\n", "# end\ncost: 2\n"] {
+        assert!(updated.contains(kept), "{updated}");
+    }
+    assert_eq!(read(&updated, &map), t);
+
+    // A front matter in braces has no lines of its own for a key.
+    let mut t = read("{title: a, status: open}", &map);
+    t.status = "done".into();
+    assert_eq!(read(&write(&t, &map, "{title: a, status: open}"), &map), t);
+}

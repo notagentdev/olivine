@@ -271,3 +271,14 @@ fn enter_feeds_a_list_item_inside_a_quote_with_its_markers(cx: &mut TestAppConte
     press(&view, cx, "enter");
     assert_eq!(text(&view, cx), "> - a\n> - ");
 }
+
+#[gpui::test]
+fn the_caret_stays_behind_the_marker_when_a_new_item_is_indented(cx: &mut TestAppContext) {
+    let (view, cx) = open("- a", cx);
+    focus(&view, cx);
+    move_caret(&view, cx, 3);
+    press(&view, cx, "enter");
+    press(&view, cx, "tab");
+    press(&view, cx, "b");
+    assert_eq!(text(&view, cx), "- a\n  - b");
+}

@@ -749,3 +749,22 @@ fn a_bookmark_in_a_group_follows_a_rename_and_goes_with_a_deletion(cx: &mut Test
     assert_eq!(items(&fixture)[0]["items"], json!([{"type": "file", "path": "Other.md", "subpath": "#One"}]));
     assert_eq!(names(cx, &ws), ["G", "Other > One"]);
 }
+
+#[gpui::test]
+fn a_change_here_keeps_the_bookmarks_that_came_from_outside(cx: &mut TestAppContext) {
+    let entry = |path: &str| json!({"type": "file", "path": path});
+    let fixture = seed(&[("a.md", "one"), ("b.md", "two"), ("c.md", "three")], json!({"items": [entry("a.md")]}));
+    let (ws, cx) = open(cx, &fixture, &["c.md"]);
+    std::fs::write(fixture.root.join(FILE), json!({"items": [entry("b.md"), entry("a.md")]}).to_string()).unwrap();
+    run(cx, "Bookmark the active tab");
+    assert_eq!(items(&fixture), [entry("b.md"), entry("a.md"), entry("c.md")]);
+
+    // A file with the marks of a merge conflict is not written over.
+    let conflict = "<<<<<<< HEAD\n{}\n=======\n{}\n>>>>>>> theirs\n";
+    std::fs::write(fixture.root.join(FILE), conflict).unwrap();
+    let sidebar = cx.read(|app| ws.read(app).sidebar_for_test().clone());
+    sidebar.update(cx, |_, cx| cx.emit(SidebarEvent::ToggleBookmark { path: path("c.md"), is_dir: false }));
+    repaint(cx);
+    assert_eq!(disk(&fixture, FILE), conflict);
+    assert!(status(cx, &ws).is_some_and(|status| status.starts_with("cannot save the bookmarks")));
+}

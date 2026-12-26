@@ -379,7 +379,7 @@ impl Tab {
     fn document(&self, cx: &App) -> Option<Result<String, String>> {
         match &self.kind {
             TabKind::Note(view) => Some(Ok(view.read(cx).text().to_string())),
-            TabKind::Canvas(view) => Some(view.read(cx).doc().to_json().map_err(|error| error.to_string())),
+            TabKind::Canvas(view) => Some(view.read(cx).written(cx).to_json().map_err(|error| error.to_string())),
             TabKind::Base(base) => base.yaml().map(Ok),
             TabKind::Kanban(view) => Some(Ok(match &self.kanban_source {
                 Some(source) => source.read(cx).text().to_string(),
@@ -406,6 +406,8 @@ struct SaveState {
     base: Option<Rc<str>>,
     drawings: whiteboard_files::Drawings,
     dirty: bool,
+    /// Dirty only because the file went away: the user changed nothing, so a file that comes back wins.
+    gone: bool,
     /// Bumped by every change and every save, so a timer can tell it was overtaken.
     generation: u64,
     /// Bumped by every change of the text, not by a save: what the counts were made for.
@@ -422,6 +424,7 @@ impl SaveState {
     /// An edit: the tab is dirty, and returns the token a save must carry.
     fn changed(&mut self) -> u64 {
         self.dirty = true;
+        self.gone = false;
         self.edits += 1;
         self.generation += 1;
         self.generation
@@ -431,8 +434,16 @@ impl SaveState {
     fn saved(&mut self, ok: bool) {
         if ok {
             self.dirty = false;
+            self.gone = false;
         }
         self.generation += 1;
+    }
+
+    /// The file went away. The tab is dirty, so that its text is not lost.
+    fn lost(&mut self) {
+        let gone = !self.dirty || self.gone;
+        self.changed();
+        self.gone = gone;
     }
 
     /// Whether a save that started with `generation` is still the one to do.
@@ -1201,7 +1212,9 @@ impl Workspace {
         if let Target::Panel(panel) = tab.target {
             return self.close_panel_tab(index, panel, window, cx);
         }
-        if !self.has_other_copy(index) && self.tabs.get(index).is_some_and(|tab| tab.save.dirty) {
+        // Two tabs of a note share their text, two tabs of a board do not.
+        let last = !self.has_other_copy(index);
+        if self.tabs.get(index).is_some_and(|tab| tab.save.dirty && (last || matches!(tab.kind, TabKind::Canvas(_)))) {
             self.save(index, cx);
             // A save that failed keeps its tab: closing it would drop the edits.
             if self.tabs.get(index).is_some_and(|tab| tab.save.dirty) {
@@ -3654,7 +3667,9 @@ impl Workspace {
         if tab.parked() {
             return;
         }
-        let dirty = tab.save.dirty;
+        let gone = tab.save.gone;
+        let dirty = tab.save.dirty && !gone;
+        let base = tab.save.base.clone();
         if matches!(tab.kind, TabKind::Widget(_)) {
             // Its document follows the file by `widgets_changed`.
             return;
@@ -3662,8 +3677,7 @@ impl Workspace {
         if matches!(tab.kind, TabKind::File(_)) {
             return self.reload_file_tabs(path, cx);
         }
-        let base = matches!(tab.kind, TabKind::Base(_));
-        let open = if base && !dirty {
+        let open = if matches!(tab.kind, TabKind::Base(_)) && !dirty {
             tab.save.base.as_deref().map(str::to_owned)
         } else {
             tab.document(cx).and_then(Result::ok)
@@ -3672,6 +3686,13 @@ impl Workspace {
             Ok(text) => text,
             Err(_) => return self.gone(path, cx),
         };
+        if gone {
+            self.update_save_state(&Target::File(path.clone()), |save| save.saved(true));
+        }
+        if dirty && base.as_deref() == Some(disk.as_str()) {
+            // What Olivine wrote last, and the user typed on since then.
+            return;
+        }
         let change = open.as_deref().map_or(DiskChange::Reload, |open| live::disk_change(open, dirty, &disk));
         match change {
             DiskChange::Ignore => {}
@@ -3786,9 +3807,7 @@ impl Workspace {
 
     /// A file that was open is gone: keep it, marked unsaved, and say so.
     fn gone(&mut self, path: &VaultPath, cx: &mut Context<Self>) {
-        self.update_save_state(&Target::File(path.clone()), |save| {
-            save.changed();
-        });
+        self.update_save_state(&Target::File(path.clone()), SaveState::lost);
         self.report(format!("{} was removed on disk", path.file_name()), cx);
     }
 
@@ -4016,6 +4035,7 @@ impl Workspace {
                 self.show_file_images(index, &[], cx);
                 self.edited(index, cx);
             }
+            WhiteboardEvent::Typing => self.edited(index, cx),
             WhiteboardEvent::OpenFile(file) => match VaultPath::new(file) {
                 Some(path) => self.open_path(&path, window, cx),
                 None => self.report(format!("cannot open {file}"), cx),

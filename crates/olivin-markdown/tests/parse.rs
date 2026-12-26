@@ -588,3 +588,13 @@ fn every_prefix_of_a_mixed_note_parses_on_character_boundaries() {
         }
     }
 }
+
+#[test]
+fn code_in_a_line_and_code_in_a_list_item_end_where_they_end() {
+    let targets = |text: &str| parse(text).links.into_iter().map(|link| link.target).collect::<Vec<_>>();
+    assert_eq!(targets("```code``` and [[a]]\n[[b]]"), ["a", "b"]);
+    assert_eq!(targets("- ```rust\n  [[no]]\n  ```\n- [[a]]\n\n[[b]]"), ["a", "b"]);
+    assert_eq!(targets("1. ~~~\n   [[no]]\n\n   [[no]]\n   ~~~\n[[a]]"), ["a"]);
+    // The code ends with its list item, also without a closing fence.
+    assert_eq!(targets("- ```\n  [[no]]\n[[a]]"), ["a"]);
+}

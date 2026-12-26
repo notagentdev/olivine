@@ -619,6 +619,21 @@ fn disk_changes_reload_a_clean_tab_and_keep_edits_in_a_dirty_one(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn a_file_that_comes_back_wins_over_a_tab_without_edits(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let launch = Launch { open: vec!["a.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    fs::remove_file(fixture.root.join("a.md")).expect("remove the note");
+    apply(cx, &workspace, vec![VaultEvent::Removed(path("a.md"))]);
+    assert_eq!(tabs(cx, &workspace), [("a".to_string(), true)]);
+    write(&fixture.root, "a.md", "newer");
+    apply(cx, &workspace, vec![VaultEvent::Changed(path("a.md"))]);
+    assert_eq!(text(cx, &workspace).as_deref(), Some("newer"));
+    assert_eq!(tabs(cx, &workspace), [("a".to_string(), false)]);
+}
+
+#[gpui::test]
 fn closing_the_vault_saves_the_open_tabs(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "one")]);
     let launch = Launch { open: vec!["a.md".to_string()], ..opening(&fixture) };

@@ -2,7 +2,7 @@ use gpui::{
     Entity, Modifiers, MouseButton, MouseDownEvent, ScrollDelta, ScrollWheelEvent, TestAppContext, VisualTestContext,
     point, px,
 };
-use olivin_bases::expr::Value;
+use olivin_bases::expr::{LinkValue, Value};
 use olivin_bases::model::View;
 use olivin_bases::query::{Group, Summary};
 use olivin_markdown::PropertyValue;
@@ -374,4 +374,23 @@ fn paste_ending_in_a_line_break_leaves_the_next_row_alone(cx: &mut TestAppContex
         })
         .collect::<Vec<_>>();
     assert_eq!(written, [("A.md".to_owned(), Some(PropertyValue::Text("one".into()))), ("B.md".to_owned(), None)]);
+}
+
+#[gpui::test]
+fn the_field_of_a_link_holds_the_whole_link(cx: &mut TestAppContext) {
+    let link = Value::Link(LinkValue {
+        target: "Plans/Alpha".into(),
+        heading: None,
+        path: Some(path("Plans/Alpha.md")),
+        display: Some(std::sync::Arc::new(text("Alpha"))),
+    });
+    let (base, cx) = open(View::default(), result(&["plan"], vec![row("A.md", vec![link])]), cx);
+    let log = events(&base, cx);
+    click(&base, cx, "base-cell-0-0", Modifiers::none());
+    key(&base, cx, "enter");
+    let field = cx.update(|_, cx| base.read(cx).table.edit.as_ref().map(|edit| edit.field.read(cx).text().to_owned()));
+    assert_eq!(field.as_deref(), Some("[[Plans/Alpha|Alpha]]"));
+    key(&base, cx, "enter");
+    assert!(cx.update(|_, cx| base.read(cx).table.edit.is_none()));
+    assert!(log.borrow().is_empty(), "nothing was changed, so nothing is written");
 }

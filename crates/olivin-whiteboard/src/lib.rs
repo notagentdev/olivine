@@ -30,6 +30,7 @@ pub use controls::{MenuTarget, PickKind};
 pub use links::LinkDirection;
 pub use tools::Tool;
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -38,12 +39,13 @@ use std::sync::Arc;
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, Hsla, KeyBinding, KeyDownEvent, KeyUpEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Path, PathBuilder, Pixels, Point, RenderImage, Rgba, ScrollWheelEvent, SharedString, TextAlign,
-    TextRun, Window, WrappedLine, actions, canvas, div, point, prelude::*, px, quad, rgb, size, transparent_black,
+    MouseUpEvent, Path, PathBuilder, Pixels, Point, RenderImage, Rgba, ScrollWheelEvent, SharedString, Subscription,
+    TextAlign, TextRun, Window, WrappedLine, actions, canvas, div, point, prelude::*, px, quad, rgb, size,
+    transparent_black,
 };
 use olivin_canvas::{CanvasDoc, Dash, End, History, Node, NodeType, Side, Way};
 use olivin_core::{Camera, Rect, Vec2};
-use olivin_editor::Editor;
+use olivin_editor::{Editor, EditorEvent};
 use olivin_ui::{FONT_UI_MEDIUM, FONT_UI_SMALL, RADIUS_M, RADIUS_S, Theme, theme, to_point, to_vec2};
 
 use interact::Preview;
@@ -151,6 +153,9 @@ impl Default for BoardSettings {
 pub enum WhiteboardEvent {
     /// The document was edited and should be saved.
     Changed,
+    /// The user types in a card or a label: [`WhiteboardView::written`] differs from what was saved, but no step of
+    /// undo is made yet.
+    Typing,
     /// The user opened a file card; carries the vault path as written in the
     /// document.
     OpenFile(String),
@@ -216,12 +221,23 @@ pub struct WhiteboardView {
 struct Editing {
     edit: interact::Edit,
     editor: Entity<Editor>,
+    _changed: Subscription,
 }
 
 /// A label being written: which link or group, and the field over it.
 struct LabelEdit {
     edge: String,
     editor: Entity<Editor>,
+    _changed: Subscription,
+}
+
+/// Writes the label of the link or the group `id`. False when nothing changed.
+fn write_label(doc: &mut CanvasDoc, history: &mut History, id: &str, text: &str) -> bool {
+    if doc.edges.iter().any(|link| link.id == id) {
+        links::set_label(doc, history, id, text)
+    } else {
+        cards::set_label(doc, history, id, text)
+    }
 }
 
 /// Text that has been shaped, and what it was shaped for.
@@ -347,6 +363,27 @@ impl WhiteboardView {
     /// The document as it is now, including edits.
     pub fn doc(&self) -> &CanvasDoc {
         &self.doc
+    }
+
+    /// The document as it is to be saved: with the text of a card or a label that is still being typed.
+    pub fn written(&self, cx: &App) -> Cow<'_, CanvasDoc> {
+        let mut doc = Cow::Borrowed(&self.doc);
+        if let Some(label) = &self.label_edit {
+            write_label(doc.to_mut(), &mut History::new(), &label.edge, label.editor.read(cx).text());
+        }
+        if let Some(editing) = &self.edit {
+            interact::end_edit(doc.to_mut(), &mut History::new(), &editing.edit, editing.editor.read(cx).text());
+        }
+        doc
+    }
+
+    /// Tells the host about every change of the text in `editor`.
+    fn typing(editor: &Entity<Editor>, cx: &mut Context<Self>) -> Subscription {
+        cx.subscribe(editor, |_, _, event: &EditorEvent, cx| {
+            if matches!(event, EditorEvent::Changed) {
+                cx.emit(WhiteboardEvent::Typing);
+            }
+        })
     }
 
     /// What the board allows right now.
@@ -761,7 +798,8 @@ impl WhiteboardView {
         // The frame of this board takes the focus back on the same press; it
         // steps aside when the press was already answered.
         window.prevent_default();
-        self.edit = Some(Editing { edit, editor });
+        let changed = Self::typing(&editor, cx);
+        self.edit = Some(Editing { edit, editor, _changed: changed });
         cx.notify();
     }
 
@@ -787,7 +825,8 @@ impl WhiteboardView {
         });
         window.focus(&editor.read(cx).focus_handle(cx));
         window.prevent_default();
-        self.label_edit = Some(LabelEdit { edge: id, editor });
+        let changed = Self::typing(&editor, cx);
+        self.label_edit = Some(LabelEdit { edge: id, editor, _changed: changed });
         cx.notify();
     }
 
@@ -798,11 +837,7 @@ impl WhiteboardView {
             return;
         };
         let text = label.editor.read(cx).text().to_owned();
-        let changed = if self.doc.edges.iter().any(|link| link.id == label.edge) {
-            links::set_label(&mut self.doc, &mut self.history, &label.edge, &text)
-        } else {
-            cards::set_label(&mut self.doc, &mut self.history, &label.edge, &text)
-        };
+        let changed = write_label(&mut self.doc, &mut self.history, &label.edge, &text);
         window.focus(&self.focus_handle);
         if changed {
             cx.emit(WhiteboardEvent::Changed);
