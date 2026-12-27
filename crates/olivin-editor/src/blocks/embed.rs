@@ -44,6 +44,10 @@ const BOX: Pixels = px(44.);
 /// The width of the accent bar at the left of an embedded note.
 const BAR: Pixels = px(2.);
 const NOTE_CHROME: Pixels = px(44.);
+/// The height of a button in the box of a web picture without an answer.
+const BUTTON: Pixels = px(24.);
+/// The room at the left and right of the label of such a button.
+const BUTTON_PAD: Pixels = px(8.);
 
 /// What the host resolved an embed to: what is drawn in place of its text.
 #[derive(Clone, Debug, PartialEq)]
@@ -94,8 +98,10 @@ pub struct State {
     estimates: HashMap<usize, Pixels>,
     heights: HashMap<usize, Pixels>,
     has_views: bool,
-    live: HashMap<usize, (String, Live)>,
+    pub(crate) live: HashMap<usize, (String, Live)>,
     focused: Option<usize>,
+    /// The scale of a bare editor, whose text is a picture of a card: a view with a height of its own grows with it.
+    pub(crate) card_scale: Option<f32>,
     nested: bool,
     revision: u64,
     /// The embeds the text had last: what an edit compares against.
@@ -163,6 +169,9 @@ struct Placed {
     /// The text of the box, shaped.
     name: WrappedLine,
     reason: Option<WrappedLine>,
+    /// "Load this picture" and "Always from <host>" of a web picture without an answer: each label, shaped, and
+    /// whether it allows the host from now on.
+    buttons: Vec<(WrappedLine, bool)>,
     size: Size<Pixels>,
     inset: Pixels,
 }
@@ -199,6 +208,27 @@ impl Placed {
             point(own.origin.x + self.inset, own.origin.y + own.size.height - self.size.height),
             size(width, self.size.height),
         )
+    }
+
+    /// The buttons of the box `bounds` of a web picture without an answer, right-aligned in it and centred in its
+    /// height, each with whether it allows the host from now on.
+    fn button_bounds(&self, bounds: Bounds<Pixels>) -> Vec<(Bounds<Pixels>, bool)> {
+        let mut right = bounds.right() - PAD;
+        let top = bounds.top() + (bounds.size.height - BUTTON) * 0.5;
+        let mut placed: Vec<_> = self
+            .buttons
+            .iter()
+            .rev()
+            .map(|(label, always)| {
+                let width = label.width() + BUTTON_PAD * 2.;
+                right -= width;
+                let button = Bounds::new(point(right, top), size(width, BUTTON));
+                right -= GAP;
+                (button, *always)
+            })
+            .collect();
+        placed.reverse();
+        placed
     }
 
     /// The band of the box a click on the name of an embedded note is in.
@@ -302,7 +332,7 @@ impl State {
         let SpanKind::Image { target, .. } = &span.kind else { return None };
         let answer = answer_index(self, target)?;
         let height = match &self.embeds.get(answer)?.1 {
-            Embed::View(view) if crate::reading::formats(mode) => view.height,
+            Embed::View(view) if crate::reading::formats(mode) => self.view_height(view),
             _ => self.note_height(answer, target, line.range.start)?,
         };
         let instead = line.prefix.is_empty()
@@ -310,6 +340,14 @@ impl State {
             && span.range == line.range
             && !caret.touches(&line.range);
         Some(Own { height: if instead { height } else { height + GAP }, instead })
+    }
+
+    /// The height of a view of the host. One that fits its content was measured as it is drawn.
+    fn view_height(&self, view: &crate::HostView) -> Pixels {
+        match self.card_scale {
+            Some(scale) if view.fit.is_none() => view.height * scale,
+            _ => view.height,
+        }
     }
 
     fn note_height(&self, answer: usize, target: &str, start: usize) -> Option<Pixels> {
@@ -414,7 +452,7 @@ pub(crate) fn own_span(
         _ => None,
     };
     let size = match &kind {
-        Kind::View(view) => size(available, view.height),
+        Kind::View(view) => size(available, state.view_height(view)),
         Kind::Note => size(available, state.note_height(answer_index(state, target)?, target, line.range.start)?),
         Kind::Picture(_) | Kind::Web(Some(_)) | Kind::Memory(_) => {
             let intrinsic = match &kind {
@@ -428,6 +466,17 @@ pub(crate) fn own_span(
         _ => size(available, if reason.is_some() { BOX + LINE } else { BOX }),
     };
     let name = box_line(space.style, text_system, &label, inner_width, FONT_UI_SMALL, Tone::Muted);
+    let buttons = if web && web_answer.is_none() {
+        let host = format!("Always from {}", host_of(target));
+        [("Load this picture", false), (host.as_str(), true)]
+            .into_iter()
+            .map(|(text, always)| {
+                (box_line(space.style, text_system, text, inner_width, FONT_UI_SMALL, Tone::Accent), always)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     // Only a top-level embed can replace the source line.
     let instead = !contained
         && crate::reading::formats(space.mode)
@@ -436,7 +485,7 @@ pub(crate) fn own_span(
     let height = if instead { size.height } else { size.height + GAP };
     let link = answer.map(|(link, _)| link.clone());
     let inset = super::container_inset(line);
-    let placed = Placed { kind, link, key: target.clone(), name, reason, size, inset };
+    let placed = Placed { kind, link, key: target.clone(), name, reason, buttons, size, inset };
     state.placed.insert(line.range.start, placed);
     Some(Own { height, instead })
 }
@@ -515,6 +564,11 @@ pub fn click(line: &Line, state: &mut State, click: &Click) -> Answer {
         return Answer::Pass;
     }
     let open = |link: Option<Link>| link.map_or(Answer::Pass, |link| Answer::Event(EditorEvent::OpenLink(link)));
+    if let Some((_, always_host)) =
+        placed.button_bounds(bounds).into_iter().find(|(button, _)| button.contains(&click.point))
+    {
+        return Answer::Event(EditorEvent::LoadWebPicture { address: placed.key.clone(), always_host });
+    }
     match &placed.kind {
         Kind::Web(path) if path.is_none() || click.modifiers.secondary() => {
             Answer::Event(EditorEvent::OpenUrl(placed.key.clone()))
@@ -596,7 +650,9 @@ impl Editor {
         items
     }
 
-    fn embed_edited(&mut self, target: &str, start: usize, text: String, cx: &mut Context<Self>) {
+    /// The body of the embed at `start` was edited: the answer kept here takes the text at once, so that no frame
+    /// brings the old text back, and the host saves the note.
+    pub(crate) fn embed_edited(&mut self, target: &str, start: usize, text: String, cx: &mut Context<Self>) {
         let mut state = self.state.borrow_mut();
         let state = &mut state.embed;
         let Some(answer) = answer_index(state, target) else { return };
@@ -660,12 +716,30 @@ impl Editor {
         let mut state = self.state.borrow_mut();
         let web_answers = std::mem::take(&mut state.embed.web_answers);
         let host = std::mem::take(&mut state.host);
+        let widths = std::mem::take(&mut state.table.widths);
         *state = super::State::default();
         state.host = host;
+        state.table.widths = widths;
         state.embed.web_answers = web_answers;
         state.embed.set_nested(self.passages.is_child());
         drop(state);
         self.web_pictures();
+    }
+
+    /// The buttons of the boxes of web pictures without an answer that the last frame drew, in window pixels: each
+    /// with its label and whether it allows the host from now on.
+    pub fn web_picture_buttons(&self) -> Vec<(String, Bounds<Pixels>, bool)> {
+        let column = self.column.get();
+        let slots = self.layout.borrow().embed_slots(self.text_origin(column), column, None);
+        let state = self.state.borrow();
+        let mut buttons = Vec::new();
+        for (start, slot) in slots {
+            let Some(placed) = state.embed.placed.get(&start) else { continue };
+            for ((label, _), (bounds, always)) in placed.buttons.iter().zip(placed.button_bounds(placed.bounds(slot))) {
+                buttons.push((label.text.to_string(), bounds, always));
+            }
+        }
+        buttons
     }
 
     #[cfg(test)]
@@ -842,7 +916,15 @@ pub(crate) fn web_sources(syntax: &Syntax, text: &str, markdown: &[usize], html:
 /// The embeds of `text`, in the order it appears, each one once.
 fn links_of(text: &str) -> Vec<Link> {
     let mut links: Vec<Link> = Vec::new();
-    for link in olivin_markdown::parse(text).links {
+    for mut link in olivin_markdown::parse(text).links {
+        // In a table the bar of `![[picture.png\|100]]` is written `\|`, and the backslash is read as the end of the
+        // target or of the heading.
+        if link.alias.is_some() {
+            let end = link.heading.as_mut().unwrap_or(&mut link.target);
+            if end.ends_with('\\') {
+                end.pop();
+            }
+        }
         if !link.embed || is_web(&link.target) || links.iter().any(|seen| same(seen, &link)) {
             continue;
         }
@@ -864,6 +946,16 @@ fn image<'a>(syntax: &'a Syntax, line: &Line) -> Option<&'a Span> {
 /// The answer of the host for `target`, with the link it answers: the target as
 /// written, or its note without the heading its section is in.
 impl State {
+    /// The answer of the host for an embed a block draws in a place of its own (a cell of a table, a block of HTML).
+    pub(crate) fn answer(&self, target: &str) -> Option<&(Link, Embed)> {
+        answer_of(self, target)
+    }
+
+    /// What the host found for a picture from the web that a block draws in a place of its own.
+    pub(crate) fn web_answer(&self, target: &str) -> Option<&WebPicture> {
+        self.web_answers.get(target)
+    }
+
     pub(crate) fn supports_html(&self, target: &str) -> bool {
         !self.nested
             && (is_web(target) || matches!(answer_of(self, target), Some((_, Embed::Image(_) | Embed::ImageBytes(_)))))
@@ -885,6 +977,7 @@ fn answer_index(state: &State, target: &str) -> Option<usize> {
 }
 
 fn index_in(names: &HashMap<String, usize>, target: &str) -> Option<usize> {
+    let target = target.strip_suffix('\\').unwrap_or(target);
     names.get(target).or_else(|| names.get(target.split_once('#').map_or(target, |(base, _)| base))).copied()
 }
 
@@ -899,7 +992,9 @@ pub(crate) fn is_web(target: &str) -> bool {
 
 /// The last segment of a target: the name a box shows when nothing resolved it.
 fn last_segment(target: &str) -> &str {
-    target.rsplit('/').next().unwrap_or(target)
+    let name = target.rsplit('/').next().unwrap_or(target);
+    // In a table the bar after the target is written with a backslash.
+    name.strip_suffix('\\').unwrap_or(name)
 }
 
 /// The text of the box an embed is drawn as.
@@ -1015,13 +1110,34 @@ fn paint_box(painted: &mut Painted<'_>, placed: &Placed, bounds: Bounds<Pixels>)
         fill(bounds, style.surface).corner_radii(RADIUS_S).border_widths(px(1.)).border_color(style.border),
     );
     let left = bounds.left() + PAD;
-    let clip =
-        Bounds::new(point(left, bounds.top()), size((bounds.size.width - PAD * 2.).max(px(0.)), bounds.size.height));
+    let buttons = placed.button_bounds(bounds);
+    // The name gives way to the buttons at the right of the box.
+    let right = buttons.first().map_or(bounds.right() - PAD, |(button, _)| button.left() - GAP);
+    let clip = Bounds::new(point(left, bounds.top()), size((right - left).max(px(0.)), bounds.size.height));
     let top = bounds.top() + if placed.reason.is_some() { PAD } else { (bounds.size.height - LINE) * 0.5 };
     let _ = placed.name.paint(point(left, top), LINE, TextAlign::Left, Some(clip), painted.window, painted.cx);
     if let Some(reason) = &placed.reason {
         let _ = reason.paint(point(left, top + LINE), LINE, TextAlign::Left, Some(clip), painted.window, painted.cx);
     }
+    for ((label, _), (button, _)) in placed.buttons.iter().zip(buttons) {
+        let button = button.intersect(&bounds);
+        painted.window.paint_quad(
+            fill(button, style.surface).corner_radii(RADIUS_S).border_widths(px(1.)).border_color(style.accent),
+        );
+        let at = point(button.left() + BUTTON_PAD, button.top() + (BUTTON - LINE) * 0.5);
+        let _ = label.paint(at, LINE, TextAlign::Left, Some(button), painted.window, painted.cx);
+    }
+}
+
+/// The host of a web address: what lies between `://` and the next `/`, `?` or `#`, without a user or a port.
+fn host_of(address: &str) -> &str {
+    let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    if host.starts_with('[') {
+        return host.split_once(']').map_or(host, |(inner, _)| inner.trim_start_matches('['));
+    }
+    host.split(':').next().unwrap_or(host)
 }
 
 #[cfg(test)]
@@ -1129,6 +1245,7 @@ mod tests {
         assert_eq!(box_text(&Embed::File { name: "doc.pdf".to_owned() }), "doc.pdf");
         assert_eq!(last_segment("images/photo.png"), "photo.png");
         assert_eq!(last_segment("photo.png"), "photo.png");
+        assert_eq!(last_segment(r"images/photo.png\"), "photo.png", "the bar of a table cell");
     }
 
     #[test]

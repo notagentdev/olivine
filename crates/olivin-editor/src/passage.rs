@@ -11,7 +11,7 @@ use olivin_core::Link;
 use olivin_ui::{FONT_TEXT, FONT_UI_SMALL, FONT_UI_SMALLER, IconName, RADIUS_S, icon, theme};
 
 use crate::layout::{LINE_SPACING, PADDING, Viewport};
-use crate::{Editor, EditorEvent, HoveredLink, Mode};
+use crate::{Editor, EditorEvent, HoveredLink, Mode, TableWidths};
 
 actions!(passage, [EscapePassage]);
 
@@ -45,6 +45,7 @@ pub struct Mention {
 pub(crate) struct Live {
     pub(crate) view: Entity<Editor>,
     pub(crate) focus: FocusHandle,
+    source: PassageSource,
     _events: Subscription,
 }
 
@@ -65,11 +66,17 @@ impl Live {
             editor.passages.parent = Some(host.focus_handle.clone());
             editor.state.borrow_mut().embed.set_nested(true);
             editor.mode = host.mode;
+            editor.state.borrow_mut().table.widths = host.passages.widths_of(&source);
             editor
         });
+        let told = source.clone();
         let focus = view.read(cx).focus_handle.clone();
         let events = cx.subscribe(&view, move |host, view, event: &EditorEvent, cx| match event {
             EditorEvent::Changed => changed(host, view.read(cx).text().to_owned(), cx),
+            EditorEvent::TableWidths(widths) | EditorEvent::TableWidthsFrom { widths, .. } => {
+                host.passages.keep_widths(&source, widths.clone());
+                cx.emit(EditorEvent::TableWidthsFrom { widths: widths.clone(), from: source.clone() });
+            }
             EditorEvent::OpenLink(link) | EditorEvent::OpenLinkFrom { link, .. } => {
                 cx.emit(EditorEvent::OpenLinkFrom { link: link.clone(), from: source.clone() });
             }
@@ -80,7 +87,7 @@ impl Live {
             EditorEvent::SaveRequested | EditorEvent::OpenUrl(_) => cx.emit(event.clone()),
             _ => {}
         });
-        Self { view, focus, _events: events }
+        Self { view, focus, source: told, _events: events }
     }
 
     pub(crate) fn set_text(&self, text: &str, cx: &mut App) {
@@ -91,6 +98,11 @@ impl Live {
                 editor.move_to(caret, cx);
             });
         }
+    }
+
+    fn take_widths(&self, passages: &State, cx: &mut App) {
+        let widths = passages.widths_of(&self.source);
+        self.view.update(cx, |editor, cx| editor.set_table_widths(widths, cx));
     }
 
     pub(crate) fn set_mode(&self, mode: Mode, cx: &mut App) {
@@ -169,6 +181,8 @@ pub(crate) struct State {
     rows: Vec<Row>,
     heights: Heights,
     live: HashMap<String, Live>,
+    /// The widths the host kept for the tables of the notes the passages show.
+    widths: Vec<(PassageSource, Vec<TableWidths>)>,
 }
 
 struct Entry {
@@ -228,6 +242,28 @@ impl Heights {
 }
 
 impl State {
+    /// An embed is known by what it names: its place in the text moves with every edit.
+    fn same(one: &PassageSource, other: &PassageSource) -> bool {
+        match (one, other) {
+            (PassageSource::Embed(one), PassageSource::Embed(other)) => {
+                one.target == other.target && one.heading == other.heading
+            }
+            _ => one == other,
+        }
+    }
+
+    fn widths_of(&self, source: &PassageSource) -> Vec<TableWidths> {
+        let kept = self.widths.iter().find(|(other, _)| Self::same(other, source));
+        kept.map(|(_, widths)| widths.clone()).unwrap_or_default()
+    }
+
+    fn keep_widths(&mut self, source: &PassageSource, widths: Vec<TableWidths>) {
+        match self.widths.iter_mut().find(|(other, _)| Self::same(other, source)) {
+            Some((_, kept)) => *kept = widths,
+            None => self.widths.push((source.clone(), widths)),
+        }
+    }
+
     pub(crate) fn is_child(&self) -> bool {
         self.parent.is_some()
     }
@@ -292,6 +328,18 @@ impl State {
 }
 
 impl Editor {
+    /// The widths the host kept for the tables of the notes this one embeds or is mentioned by.
+    pub fn set_passage_table_widths(&mut self, widths: Vec<(PassageSource, Vec<TableWidths>)>, cx: &mut Context<Self>) {
+        self.passages.widths = widths;
+        let state = self.state.borrow();
+        let embeds = state.embed.live.values().map(|(_, live)| live);
+        let cells = state.table.live.values().map(|(_, _, live)| live);
+        for live in embeds.chain(cells).chain(self.passages.live.values()) {
+            live.take_widths(&self.passages, cx);
+        }
+        cx.notify();
+    }
+
     /// Display the linked mentions in the order provided by the app.
     pub fn set_mentions(&mut self, mentions: Vec<Mention>, cx: &mut Context<Self>) {
         let state = &mut self.passages;

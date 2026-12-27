@@ -9,6 +9,7 @@ mod code_colours;
 #[cfg(test)]
 mod code_colours_tests;
 pub mod display;
+mod drawn;
 mod find;
 #[cfg(test)]
 mod find_tests;
@@ -40,6 +41,7 @@ pub mod inline;
 pub mod layout;
 #[cfg(test)]
 mod lead_tests;
+mod line_notes;
 mod math;
 #[cfg(test)]
 mod math_tests;
@@ -97,14 +99,17 @@ use crate::layout::{Column, Layout, MONOSPACE, PADDING, Style, scaled_text_width
 
 pub use blocks::embed::{Embed, WebPicture};
 pub use blocks::host_block::{HostBlock, HostView};
+pub use blocks::table::TableWidths;
+pub use drawn::Drawn;
 pub use format::{EditorCommand, commands};
 pub use host::Attachment;
 pub use hover::HoveredLink;
 pub use html_paste::HtmlSource;
+pub use line_notes::LineNote;
 pub use options::EditorOptions;
 pub use passage::{Mention, PassageSource};
 pub use suggest::{SuggestKind, SuggestRequest, Suggestion};
-pub use vim::VimMode;
+pub use vim::{VimHost, VimMode};
 
 actions!(
     editor,
@@ -275,6 +280,23 @@ pub enum EditorEvent {
     LinkHovered(Option<HoveredLink>),
     /// The Vim mode changed, also when the Vim keys were turned on or off.
     VimModeChanged,
+    /// A Vim command needs the app: another file, a tab, a window.
+    Vim(VimHost),
+    /// The user set the widths of the columns of a table: the host keeps them for this note.
+    TableWidths(Vec<TableWidths>),
+    /// As `TableWidths`, for the note a passage shows: the host keeps them for that note.
+    TableWidthsFrom {
+        widths: Vec<TableWidths>,
+        from: PassageSource,
+    },
+    /// A click on the [`LineNote`] beside `line` (0-based).
+    LineNoteClicked(usize),
+    /// A press on "Load this picture" (`always_host` false) or "Always from <host>" (true) in the box of the web
+    /// picture `address` that has no answer: the host loads it, and with `always_host` every picture of its host.
+    LoadWebPicture {
+        address: String,
+        always_host: bool,
+    },
     /// The user chose a status for the task on `line` (0-based) from its checkbox menu (`tasks.rs`). The editor does
     /// not change the text: the host applies the status (done date, recurrence) and edits the line.
     TaskStatus {
@@ -348,6 +370,7 @@ pub struct Editor {
     reading: reading::State,
     hover: hover::State,
     vim: vim::State,
+    line_notes: line_notes::State,
     /// Set while a key of the user changes the text: the lists it touched are numbered again.
     renumber: bool,
 }
@@ -407,6 +430,7 @@ impl Editor {
             reading: reading::State::default(),
             hover: hover::State::default(),
             vim: vim::State::default(),
+            line_notes: line_notes::State::default(),
             renumber: false,
         };
         editor.web_pictures();
@@ -700,6 +724,9 @@ impl Editor {
         if reading::on(self.mode) {
             return;
         }
+        if self.table_clear(cx) {
+            return;
+        }
         let changed = self.at_carets(|editor, _, _| {
             if !editor.buffer.has_selection()
                 && let Some(options) = editor.pair_options()
@@ -718,6 +745,9 @@ impl Editor {
 
     fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
         if reading::on(self.mode) {
+            return;
+        }
+        if self.table_clear(cx) {
             return;
         }
         let changed = self.at_carets(|editor, _, _| match editor.keys().delete {
@@ -984,6 +1014,9 @@ impl Editor {
         if self.layout.borrow().password {
             return;
         }
+        if self.table_copy(false, cx) {
+            return;
+        }
         if self.buffer.multiple() {
             self.copy_selections(cx);
             return;
@@ -999,6 +1032,9 @@ impl Editor {
 
     fn cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
         if self.layout.borrow().password || reading::on(self.mode) {
+            return;
+        }
+        if self.table_copy(true, cx) {
             return;
         }
         if self.buffer.multiple() {
@@ -1027,6 +1063,9 @@ impl Editor {
         if reading::on(self.mode) {
             return;
         }
+        if self.table_paste(cx) {
+            return;
+        }
         self.renumber = true;
         self.paste_from_clipboard(false, cx);
         self.renumber = false;
@@ -1034,6 +1073,9 @@ impl Editor {
 
     fn paste_plain(&mut self, _: &PastePlain, _: &mut Window, cx: &mut Context<Self>) {
         if reading::on(self.mode) {
+            return;
+        }
+        if self.table_paste(cx) {
             return;
         }
         self.renumber = true;
@@ -1086,7 +1128,10 @@ impl Editor {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.hover_end(cx);
-        if self.in_gutter(event.position.x) {
+        if self.table_mouse_down(event, window, cx) {
+            return;
+        }
+        if self.line_note_click(event, cx) || self.in_gutter(event.position.x) {
             return;
         }
         let can_add = !reading::on(self.mode) && !self.passages.is_child() && !self.vim_command_mode();
@@ -1180,7 +1225,11 @@ impl Editor {
         }
         self.passage_mouse_down(window, cx);
         window.focus(&self.focus_handle);
-        self.clicked(event, cx);
+        self.point_at_drawn(event.position, window);
+        // A block that takes the click opens its own menu: none of what is around the editor opens over it.
+        if self.clicked(event, cx) {
+            cx.stop_propagation();
+        }
     }
 
     fn in_gutter(&self, x: Pixels) -> bool {
@@ -1224,6 +1273,9 @@ impl Editor {
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.table_mouse_up(event, cx) {
+            return;
+        }
         if std::mem::take(&mut self.selecting) {
             self.paint_brush(cx);
         }
@@ -1234,9 +1286,13 @@ impl Editor {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.table_mouse_move(event, cx) {
+            return;
+        }
         self.hover_move(event, cx);
         self.reading_hover(event.position, cx);
         self.fold_hover(event.position, cx);
+        self.line_note_hover(event.position, cx);
         if let Some(from) = self.rectangle_from {
             self.select_rectangle(from, self.document_point(event.position), cx);
             return;
@@ -1549,6 +1605,7 @@ impl EntityInputHandler for Editor {
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         code_colours::sync(self, cx);
+        self.table_forget();
         let background = theme(cx).background;
         let nested = self.passages.is_child();
         let entity = cx.entity();
@@ -1642,6 +1699,7 @@ impl Render for Editor {
                 }
             }))
             .on_modifiers_changed(cx.listener(Self::hover_modifiers))
+            .children(blocks::diagram::overlay(self, window, cx))
             .children(self.suggest_element(cx))
             .children(self.task_menu(cx))
             .child(
@@ -1666,7 +1724,7 @@ impl Render for Editor {
                             (editor.scale, &code_font),
                             (available - px(1.)).max(px(0.)),
                             window.text_system(),
-                        );
+                        ) + line_notes::width(editor, window);
                         // A note stands in a centred column; a field fills the room it has.
                         let width = if single_line || nested || editor.bare {
                             bounds.size.width
@@ -1714,6 +1772,7 @@ impl Render for Editor {
                             nested && !editor.focus_handle.is_focused(window),
                         );
                         editor.state.borrow_mut().embed.update_focus(window);
+                        editor.state.borrow_mut().embed.card_scale = editor.bare.then_some(editor.scale);
                         editor.state.borrow_mut().diagram.configure(width, editor.scale(), window.scale_factor(), cx);
                         editor.state.borrow_mut().math.scale = window.scale_factor();
                         let mut prepared = layout.prepare(
@@ -1842,6 +1901,7 @@ impl Render for Editor {
                         if layout.gutter_width() > px(0.) {
                             layout.paint_numbers(cursor, origin, viewport, window, cx);
                         }
+                        line_notes::paint(paint_entity.read(cx), &layout, origin, viewport, window, cx);
                         if paint_focus.is_focused(window) && !reading::on(paint_entity.read(cx).mode) {
                             let editor = paint_entity.read(cx);
                             let caret_colour =

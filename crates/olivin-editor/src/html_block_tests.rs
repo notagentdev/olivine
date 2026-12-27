@@ -74,11 +74,15 @@ fn only_the_tags_a_block_may_hold_are_drawn_without_them() {
         "<div><b><i>x</i></b></div>",
         "<div><span style=\"color: red\">x</span></div>",
         "<details><summary>x</summary></details>",
+        // Drawn as a page, as a browser draws them.
+        "<table><tr><td>x</td></tr></table>",
+        "<ul><li>x</li></ul>",
+        "<script>x</script>",
+        "<style>x</style>",
     ] {
         assert!(block(note).is_some_and(|block| block.supported), "{note} may be drawn without its tags");
     }
-    for note in ["<table>x</table>", "<script>x</script>", "<img src=x.png>", "<iframe>x</iframe>", "<style>x</style>"]
-    {
+    for note in ["<img src=x.png>", "<iframe>x</iframe>"] {
         assert!(block(note).is_some_and(|block| !block.supported), "{note} stays the text it is");
     }
 }

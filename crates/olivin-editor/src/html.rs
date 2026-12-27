@@ -1,5 +1,11 @@
 //! A display-only subset of the HTML already identified by the Markdown syntax.
 
+pub(crate) mod css;
+mod dom;
+mod page;
+
+pub(crate) use page::{Page, Shared};
+
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -243,6 +249,9 @@ pub(crate) struct Cache {
     /// Whether the `<details>` of a block is open, by the index of its first line:
     /// kept while the note is open, and not saved.
     opens: HashMap<usize, Rc<Cell<bool>>>,
+    /// What the page of a block keeps, by the index of its first line: its open
+    /// `<details>` and the sizes of its pictures.
+    pages: HashMap<usize, Rc<Shared>>,
     open_comments: Offsets,
     close_comments: Offsets,
     #[cfg(test)]
@@ -371,7 +380,8 @@ impl Cache {
             return Some(block.clone());
         }
         let open = self.opens.get(&start).cloned();
-        let block = Rc::new(html_block::Block::read(syntax, note, start, open)?);
+        let shared = self.pages.entry(start).or_default().clone();
+        let block = Rc::new(html_block::Block::read_with(syntax, note, start, open, shared)?);
         if let Some(details) = &block.details {
             self.opens.insert(start, details.open.clone());
         }
@@ -480,7 +490,8 @@ impl Parsed {
     /// The line as its block draws it: without its tags, with a row for every
     /// `<br>`, and with the space a closed `<details>` takes.
     fn draw_block(&self, drawn: &mut Drawn, block: &html_block::Block, line: &Line) {
-        if block.folded(self.index) {
+        // A page paints the block itself, from its first line.
+        if block.folded(self.index) || block.page.is_some() {
             drawn.pieces.push(Piece { range: line.range.clone(), shown: None });
             return;
         }
@@ -502,6 +513,12 @@ impl Parsed {
     /// Whether the line is drawn as part of a block of HTML, without its tags.
     pub(crate) fn block_drawn(&self, mode: Mode, caret: &Caret<'_>) -> bool {
         self.block.as_ref().is_some_and(|block| block.drawn(mode, caret))
+    }
+
+    /// The page the line paints: the block of HTML drawn as a browser draws it, on its first line.
+    pub(crate) fn page(&self, mode: Mode, caret: &Caret<'_>) -> Option<Rc<Page>> {
+        let block = self.block.as_ref().filter(|block| block.start == self.index && block.drawn(mode, caret))?;
+        block.page.clone()
     }
 
     /// The `<details>` the line draws the triangle of, and its state.
@@ -527,6 +544,13 @@ impl Parsed {
             })
         {
             return Some((Own { height: px(0.), instead: true }, false));
+        }
+        if let Some(block) = self.block.as_ref().filter(|block| block.drawn(space.mode, &space.caret))
+            && let Some(page) = &block.page
+        {
+            // The first line owns the whole page; the others take no room.
+            let height = if block.start == self.index { page.layout(space, state, text_system) } else { px(0.) };
+            return Some((Own { height, instead: true }, false));
         }
         if let Some(block) = self.block.as_ref().filter(|block| block.drawn(space.mode, &space.caret)) {
             // A line of only tags takes no room, and so does every line a closed
@@ -623,14 +647,38 @@ fn raw_start(syntax: &Syntax, index: usize, line: &Line) -> bool {
         && index.checked_sub(1).and_then(|i| syntax.lines.get(i)).is_none_or(|above| above.kind != LineKind::Html)
 }
 
+/// Whether `at` is in a `<script>`, a `<style>` or a comment of its block of HTML: text that is never drawn.
+fn in_dead_text(syntax: &Syntax, text: &str, index: usize, at: usize) -> bool {
+    let mut first = index;
+    while let Some(above) = first.checked_sub(1).and_then(|above| syntax.lines.get(above)) {
+        if above.kind != LineKind::Html {
+            break;
+        }
+        first -= 1;
+    }
+    let Some(start) = syntax.lines.get(first).map(|line| line.range.start) else { return false };
+    let before = text.get(start..at).unwrap_or_default().to_ascii_lowercase();
+    let open = |opening: &str, closing: &str| before.rfind(opening) > before.rfind(closing);
+    open("<script", "</script") || open("<style", "</style") || open("<!--", "-->")
+}
+
 pub(crate) fn image_link(syntax: &Syntax, text: &str, at: usize) -> Option<(Range<usize>, String)> {
     let (index, line) = line_at(syntax, at)?;
-    let range =
-        html_spans(syntax, line).find(|span| span.range.start == at).map(|span| span.range.clone()).or_else(|| {
+    let range = html_spans(syntax, line)
+        .find(|span| span.range.start == at)
+        .map(|span| span.range.clone())
+        .or_else(|| {
             let start = content_start(line);
             let raw = text.get(start..line.range.end)?;
             (raw_start(syntax, index, line) && start + raw.len() - raw.trim_start().len() == at)
                 .then(|| at..at + raw.trim().len())
+        })
+        .or_else(|| {
+            // An `<img>` anywhere in a block of HTML, which the syntax keeps no spans for.
+            let tag = (line.kind == LineKind::Html && !in_dead_text(syntax, text, index, at))
+                .then(|| html_block::token(text.get(at..line.range.end)?))
+                .flatten()?;
+            (tag.name.eq_ignore_ascii_case("img") && !tag.closing).then(|| at..at + tag.len)
         })?;
     let Tag::Image(SpanKind::Image { target, .. }) = tag(text.get(range.clone())?)? else { return None };
     Some((range, target))
@@ -832,7 +880,13 @@ impl Mixed {
             let mut last = (0, px(0.));
             let mut word = last;
             let mut space = false;
+            let mut starts = breaks.iter().copied().peekable();
             for (at, after) in glyphs.iter().zip(glyphs.iter().skip(1)) {
+                // A row a `<br>` starts is measured from there.
+                while starts.next_if(|start| *start <= at.0).is_some() {
+                    last = *at;
+                    word = *at;
+                }
                 let whitespace = text.get(at.0..).and_then(|tail| tail.chars().next()).is_some_and(char::is_whitespace);
                 if space && !whitespace {
                     word = *at;
@@ -844,16 +898,19 @@ impl Mixed {
                 space = whitespace;
             }
         }
-        // shortcut: two `<br>`s in a row make one break, not a blank row between them.
-        cuts.extend(breaks.iter().copied().filter(|at| *at > 0 && *at < text.len()));
+        // Two `<br>`s in a row leave a blank row between them; one at the very end starts no row, as in a browser.
+        cuts.extend_from_slice(breaks.strip_suffix(&[text.len()]).unwrap_or(breaks));
         cuts.sort_unstable();
-        cuts.dedup();
         cuts.push(text.len());
         let mut groups = groups.into_iter().peekable();
         let mut rows = Vec::new();
         for range in cuts.windows(2) {
             let &[start, end] = range else { continue };
             let mut row = Row { start, ..Row::default() };
+            if start == end {
+                rows.push(row);
+                continue;
+            }
             while let Some((base, line, runs)) = groups.peek() {
                 if *base >= end {
                     break;
@@ -901,6 +958,11 @@ impl Mixed {
 
     pub(crate) fn boundaries(&self, len: usize) -> Vec<usize> {
         self.rows.iter().map(|row| row.start).chain([len]).collect()
+    }
+
+    /// Where each row starts in the text, and how wide it is drawn.
+    pub(crate) fn rows(&self) -> impl Iterator<Item = (usize, Pixels)> + '_ {
+        self.rows.iter().map(|row| (row.start, row.width))
     }
 }
 

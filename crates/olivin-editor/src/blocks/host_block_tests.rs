@@ -125,6 +125,19 @@ fn embed_view_takes_the_column_but_leaves_the_link_when_editing_or_inline(cx: &m
 }
 
 #[gpui::test]
+fn a_view_with_a_height_of_its_own_grows_with_a_card_and_not_with_the_text_size_of_a_note(cx: &mut TestAppContext) {
+    let (editor, cx) = open(EMBED, cx);
+    let (answer, probe) = test_box(cx);
+    embed(&editor, Embed::View(answer), cx);
+    editor.update(cx, |editor, cx| editor.set_scale(2., cx));
+    assert_eq!(draw(&editor, &probe, cx).unwrap().size.height, px(HEIGHT));
+    editor.update(cx, |editor, cx| editor.set_bare(true, cx));
+    draw(&editor, &probe, cx);
+    editor.update(cx, |editor, cx| editor.set_scale(3., cx));
+    assert_eq!(draw(&editor, &probe, cx).unwrap().size.height, px(HEIGHT * 3.));
+}
+
+#[gpui::test]
 fn both_kinds_of_host_view_own_the_pointer_and_the_focused_keys(cx: &mut TestAppContext) {
     for (source, fence) in [(EMBED, false), (BLOCK, true)] {
         let (editor, cx) = open(source, cx);

@@ -400,3 +400,59 @@ fn the_arrows_pass_a_line_with_a_picture_below_it(cx: &mut TestAppContext) {
         assert_eq!(line(&view, cx), want, "{key}");
     }
 }
+
+#[test]
+fn the_host_of_an_address_has_no_user_port_or_path() {
+    for (address, host) in [
+        ("https://pictures.example.org:8080/a/b.png?x=1", "pictures.example.org"),
+        ("http://user:secret@e.org/p.png", "e.org"),
+        ("https://[::1]:80/p.png", "::1"),
+        ("https://e.org?p.png", "e.org"),
+    ] {
+        assert_eq!(host_of(address), host, "{address}");
+    }
+}
+
+#[gpui::test]
+fn the_box_of_a_web_picture_without_an_answer_loads_it_or_every_picture_of_its_host(cx: &mut TestAppContext) {
+    let url = "https://pictures.example.org:8080/a/b.png?x=1";
+    for mode in [Mode::LivePreview, Mode::Reading] {
+        let (view, cx) = open(&format!("![[{url}]]\nnext"), cx);
+        view.update(cx, |view, cx| {
+            view.set_mode(mode, cx);
+            view.move_to_end(cx);
+        });
+        paint(&view, cx);
+        // `paint` draws the editor a second time into the frame of the window: a frame of its own registers each
+        // mouse listener once.
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let log = events(&view, cx);
+        let buttons = view.read_with(cx, |view, _| view.web_picture_buttons());
+        let labels: Vec<_> = buttons.iter().map(|(label, _, always)| (label.as_str(), *always)).collect();
+        assert_eq!(labels, [("Load this picture", false), ("Always from pictures.example.org", true)], "{mode:?}");
+        let column = view.read_with(cx, |view, _| view.column.get());
+        let origin = point(column.left(), column.top() + px(PADDING));
+        for (_, button, _) in &buttons {
+            assert!(button.top() > origin.y && button.bottom() < origin.y + BOX, "inside the box: {button:?}");
+            cx.simulate_click(button.center(), Modifiers::none());
+        }
+        let loads: Vec<_> =
+            log.borrow().iter().filter(|event| matches!(event, EditorEvent::LoadWebPicture { .. })).cloned().collect();
+        assert_eq!(
+            loads,
+            [
+                EditorEvent::LoadWebPicture { address: url.into(), always_host: false },
+                EditorEvent::LoadWebPicture { address: url.into(), always_host: true },
+            ],
+            "{mode:?}"
+        );
+        // Beside the buttons the box opens the address as before.
+        cx.simulate_click(origin + point(PAD + px(2.), BOX / 2.), Modifiers::none());
+        assert!(log.borrow().iter().any(|event| matches!(event, EditorEvent::OpenUrl(open) if open == url)));
+        // An answer takes the buttons away.
+        view.update(cx, |view, cx| view.set_web_pictures(vec![(url.into(), WebPicture::Failed("No".into()))], cx));
+        paint(&view, cx);
+        assert!(view.read_with(cx, |view, _| view.web_picture_buttons()).is_empty(), "{mode:?}");
+    }
+}

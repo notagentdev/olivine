@@ -176,6 +176,15 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 ```
 
+## mhchemParser (chemistry in formulas)
+
+`crates/olivin-editor/src/math/chem.rs`, which reads `\ce{…}` and `\pu{…}`, is a port to Rust of
+[mhchemParser](https://github.com/mhchem/mhchemParser) 4.2.1. Changed: the language, and the TeX that comes out uses
+the commands of `latex-rust`.
+
+Copyright (c) 2015-2023 Martin Hensel. Licensed under the Apache License, Version 2.0. The text of the licence is
+below, in "agent-browser and NotMux".
+
 ## Syntax definitions (the colours of code blocks)
 
 The crate [`syntect`](https://crates.io/crates/syntect) 5.3.0 (MIT) gives code blocks their colours. Olivine

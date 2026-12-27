@@ -15,7 +15,7 @@ use gpui::TextAlign;
 use olivin_markdown::syntax::{LineKind, Syntax};
 
 use crate::Mode;
-use crate::blocks::{Caret, Patch};
+use crate::blocks::{Caret, Patch, content_start};
 use crate::html::{Name, attributes, rgb, style_colour};
 use crate::inline::{Face, Tone};
 use crate::reading;
@@ -36,6 +36,9 @@ pub(crate) struct Block {
     /// What each line draws, in source order.
     pub(crate) lines: Vec<Plan>,
     pub(crate) details: Option<Rc<Details>>,
+    /// The block drawn as a browser draws it, when it holds more than lines can show:
+    /// tables, lists, pictures, CSS of more than a colour, `<details>` in `<details>`.
+    pub(crate) page: Option<Rc<crate::html::Page>>,
 }
 
 /// What one line of a block draws of its own.
@@ -78,7 +81,19 @@ impl Block {
     /// The block the line at `start` begins, or `None` when it is no such line.
     /// `open` is the state the `<details>` of a block at `start` had before: it
     /// is kept while the note is open, through the edits that read the block again.
+    #[cfg(test)]
     pub(crate) fn read(syntax: &Syntax, note: &str, start: usize, open: Option<Rc<Cell<bool>>>) -> Option<Self> {
+        Self::read_with(syntax, note, start, open, Rc::default())
+    }
+
+    /// [`Block::read`], with the state the page of the block at `start` had before.
+    pub(crate) fn read_with(
+        syntax: &Syntax,
+        note: &str,
+        start: usize,
+        open: Option<Rc<Cell<bool>>>,
+        shared: Rc<crate::html::Shared>,
+    ) -> Option<Self> {
         let first = syntax.lines.get(start)?;
         if first.kind != LineKind::Html {
             return None;
@@ -89,13 +104,20 @@ impl Block {
         let mut range = first.range.start..first.range.start;
         while let Some(line) = syntax.lines.get(end).filter(|line| line.kind == LineKind::Html) {
             let text = note.get(line.range.clone())?;
-            lines.push(reader.line(end, text, line.range.start));
+            lines.push(reader.line(end, text, line.range.start, content_start(line) - line.range.start));
             range.end = line.range.end;
             end += 1;
         }
-        let mut block =
-            Self { start, end, range, supported: !reader.unsupported && !lines.is_empty(), lines, details: None };
-        block.details = block.details(&reader, open);
+        let others = reader.others || lines.iter().any(|plan| plan.has_text);
+        let paged = reader.paged || reader.images && others;
+        let supported = !reader.unsupported && !lines.is_empty() && (!reader.images || paged);
+        let page = (supported && paged)
+            .then(|| note.get(range.clone()).map(|source| Rc::new(crate::html::Page::new(source, shared))))
+            .flatten();
+        let mut block = Self { start, end, range, supported, lines, details: None, page };
+        if block.page.is_none() {
+            block.details = block.details(&reader, open);
+        }
         Some(block)
     }
 
@@ -188,6 +210,11 @@ struct Reader {
     open: bool,
     /// The line its `</details>` is on.
     closed: Option<usize>,
+    /// A tag or a style was seen that only a page can draw.
+    paged: bool,
+    /// An `<img>` was seen, and a tag that is not one.
+    images: bool,
+    others: bool,
     /// The `<summary>` of the block: the line it opens on and the bytes of its text.
     summary: Option<(usize, Range<usize>)>,
 }
@@ -215,7 +242,8 @@ impl Reader {
     }
 
     /// What the line at `index`, whose bytes start at `base`, draws.
-    fn line(&mut self, index: usize, text: &str, base: usize) -> Plan {
+    /// `lead` bytes of the text are the marks of a quote or an item, which are no text of the block.
+    fn line(&mut self, index: usize, text: &str, base: usize, lead: usize) -> Plan {
         let mut plan = Plan::new(text, base);
         let mut align: Option<TextAlign> = None;
         let mut grade: Option<u8> = None;
@@ -225,7 +253,7 @@ impl Reader {
             let end = tag_at.unwrap_or(text.len());
             // The text between two tags is what the line draws, in the align and
             // the size of the elements around it.
-            if text.get(at..end).is_some_and(|text| !text.trim().is_empty()) {
+            if text.get(at.max(lead).min(end)..end).is_some_and(|text| !text.trim().is_empty()) {
                 plan.has_text = true;
                 align.get_or_insert_with(|| self.align());
                 grade = grade.or_else(|| self.grade());
@@ -247,6 +275,13 @@ impl Reader {
     fn tag(&mut self, plan: &mut Plan, tag: &Tagged<'_>, range: Range<usize>, index: usize) {
         let name = tag.name.to_ascii_lowercase();
         let name = name.as_str();
+        if name == "img" {
+            // A picture alone is an embed; with more around it the block is a page.
+            self.images = true;
+            plan.hidden.push(range);
+            return;
+        }
+        self.others = true;
         if !tag.closing {
             match name {
                 "br" => {
@@ -266,6 +301,9 @@ impl Reader {
             // A tag of a kind a block may not hold: the block is drawn as its source.
             self.unsupported = true;
             return;
+        }
+        if !tag.closing && needs_page(name, tag) || name == "details" && !tag.closing && self.details.is_some() {
+            self.paged = true;
         }
         if tag.closing {
             if let Some(position) = self.stack.iter().rposition(|open| open.name == name) {
@@ -350,9 +388,21 @@ pub(crate) struct Tagged<'a> {
     /// The bytes the tag covers.
     pub(crate) len: usize,
     attrs: Vec<(&'a str, &'a str)>,
+    /// Written `<x/>`: an element that holds nothing.
+    closed: bool,
 }
 
-impl Tagged<'_> {
+impl<'a> Tagged<'a> {
+    /// Every attribute of the tag, as written.
+    pub(crate) fn attributes(&self) -> &[(&'a str, &'a str)] {
+        &self.attrs
+    }
+
+    /// Whether the tag closes itself, `<x/>`.
+    pub(crate) fn self_closing(&self) -> bool {
+        self.closed
+    }
+
     /// The value of the attribute `key`, in any casing.
     fn get(&self, key: &str) -> Option<&str> {
         self.attrs.iter().find(|(name, _)| name.eq_ignore_ascii_case(key)).map(|(_, value)| *value)
@@ -395,12 +445,13 @@ pub(crate) fn token(text: &str) -> Option<Tagged<'_>> {
         if !body.trim().is_empty() {
             return None;
         }
-        return Some(Tagged { name, closing, len, attrs: Vec::new() });
+        return Some(Tagged { name, closing, len, attrs: Vec::new(), closed: false });
     }
     let body = body.trim_end();
+    let closed = body.ends_with('/');
     let body = body.strip_suffix('/').unwrap_or(body).trim_end();
     let (attrs, _) = attributes(body)?;
-    Some(Tagged { name, closing, len, attrs })
+    Some(Tagged { name, closing, len, attrs, closed })
 }
 
 /// The bytes from the `<` of `text` through the `>` that ends the tag, when it is
@@ -431,6 +482,68 @@ fn supported(name: &str) -> bool {
     matches!(name, "div" | "p" | "center" | "details" | "summary" | "a" | "br" | "hr")
         || heading(name).is_some()
         || Name::read(name).is_some()
+        || page_tag(name)
+}
+
+/// The tags only a page draws: the lines of a block cannot show them.
+fn page_tag(name: &str) -> bool {
+    matches!(
+        name,
+        "table"
+            | "caption"
+            | "thead"
+            | "tbody"
+            | "tfoot"
+            | "tr"
+            | "th"
+            | "td"
+            | "colgroup"
+            | "col"
+            | "ul"
+            | "ol"
+            | "li"
+            | "dl"
+            | "dt"
+            | "dd"
+            | "blockquote"
+            | "pre"
+            | "figure"
+            | "figcaption"
+            | "section"
+            | "article"
+            | "header"
+            | "footer"
+            | "main"
+            | "nav"
+            | "aside"
+            | "address"
+            | "script"
+            | "style"
+            | "big"
+            | "cite"
+            | "ins"
+            | "var"
+            | "dfn"
+            | "samp"
+            | "tt"
+            | "wbr"
+            | "abbr"
+            | "q"
+    )
+}
+
+/// Whether a tag asks for a page: a tag of its own, or a style or an old
+/// attribute that sets more than a colour.
+fn needs_page(name: &str, tag: &Tagged<'_>) -> bool {
+    page_tag(name)
+        || tag.attrs.iter().any(|(key, value)| {
+            let key = key.to_ascii_lowercase();
+            match key.as_str() {
+                "style" => crate::html::css::declarations(value).iter().any(|(property, _)| property != "color"),
+                "bgcolor" | "width" | "height" | "border" | "size" | "face" | "valign" | "type" => true,
+                _ => false,
+            }
+        })
 }
 
 /// The face and the patch of an inline tag, in the colour it writes.

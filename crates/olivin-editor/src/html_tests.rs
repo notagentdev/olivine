@@ -458,8 +458,8 @@ fn the_caret_in_a_block_of_html_and_source_mode_keep_its_source() {
 
 #[test]
 fn a_block_of_html_with_a_tag_a_block_may_not_hold_stays_its_source() {
-    let note = "<table>\n<tr><td>x</td></tr>\n</table>\n\nend";
-    let lines = ["<table>", "<tr><td>x</td></tr>", "</table>"];
+    let note = "<iframe>\n<p>x</p>\n</iframe>\n\nend";
+    let lines = ["<iframe>", "<p>x</p>", "</iframe>"];
     let syntax = olivin_markdown::syntax::syntax(note);
     let mut cache = crate::html::Cache::default();
     let caret = crate::blocks::Caret { cursor: note.len(), selection: None, extra: &[] };

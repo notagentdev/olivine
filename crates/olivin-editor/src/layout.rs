@@ -228,6 +228,8 @@ struct Paragraph {
     line: Option<Line>,
     /// What the block draws of its own, below the text or instead of it.
     own: Option<blocks::Own>,
+    /// The free room inside the height, above and below the lines of a table: the arrow keys pass it.
+    room: (Pixels, Pixels),
     host_view: bool,
     math_row: Option<Box<blocks::math::Row>>,
     formulas: Vec<SpanPicture>,
@@ -238,6 +240,8 @@ struct Paragraph {
     /// Whether the paragraph draws the triangle of a `<details>`, and whether it
     /// is open: a click on the line turns it.
     details: Option<Rc<crate::html_block::Details>>,
+    /// A block of HTML drawn as a page, on its first line.
+    page: Option<Rc<crate::html::Page>>,
 }
 
 impl Paragraph {
@@ -561,8 +565,11 @@ impl Layout {
                 continue;
             }
             let is_code = paragraph.owner == blocks::Owner::Code;
-            let math_kind =
-                is_code && live && paragraph.line.as_ref().is_some_and(|line| blocks::math::is_math(line.kind));
+            let math_kind = live
+                && paragraph.line.as_ref().is_some_and(|line| {
+                    (is_code && blocks::math::is_math(line.kind))
+                        || (paragraph.last_index == index && blocks::math::lone(syntax, line, text).is_some())
+                });
             let fenced_code = is_code && !math_kind;
             let code_own = if fenced_code {
                 let host = state.borrow().host.own(paragraph.start, drawn_mode, &caret);
@@ -668,6 +675,7 @@ impl Layout {
             paragraph.strip = drawn.strip;
             paragraph.align = drawn.align;
             paragraph.details = html.and_then(|html| html.details(drawn_mode, &caret));
+            paragraph.page = html.and_then(|html| html.page(drawn_mode, &caret));
             if live {
                 paragraph.inset = drawn.inset;
                 paragraph.right = drawn.right;
@@ -699,6 +707,11 @@ impl Layout {
                     })
                 })
             };
+            paragraph.room = paragraph
+                .line
+                .as_ref()
+                .filter(|_| paragraph.owner == blocks::Owner::Table && paragraph.own.is_some())
+                .map_or((px(0.), px(0.)), |line| blocks::table::room(line, &state.borrow().table));
             if paragraph.last_index > index {
                 let mut after = paragraph.start + line.len();
                 for next in index + 1..=paragraph.last_index {
@@ -1000,31 +1013,23 @@ impl Layout {
             }
             return blocks::Answer::Repaint;
         }
-        if button == MouseButton::Left && !modifiers.shift && self.drawn_mode() != Mode::Reading {
-            if let Some(row) = &paragraph.math_row
-                && let Some(own) = paragraph.own
-                && row
-                    .bounds(Bounds::new(
-                        point(px(0.), paragraph.top + paragraph.height - own.height),
-                        size(self.width, own.height),
-                    ))
-                    .is_some_and(|bounds| bounds.contains(&position))
-            {
-                return blocks::Answer::Edit(blocks::Edit::Select(row.first_line..row.first_line));
-            }
-            if let Some(shaped) = &paragraph.shaped
-                && let Some(span) = math::hit_span(
-                    &paragraph.formulas,
-                    &shaped.line,
-                    &shaped.display,
-                    paragraph.line_height,
-                    point(paragraph.inset, paragraph.top),
-                    position,
-                )
-            {
-                let offset = paragraph.start + span.range.start;
-                return blocks::Answer::Edit(blocks::Edit::Select(offset..offset));
-            }
+        if let Some(page) = &paragraph.page
+            && let Some(own) = paragraph.own
+            && let Some(answer) = page.click(
+                Bounds::new(point(px(0.), paragraph.top + paragraph.height - own.height), size(self.width, own.height)),
+                position,
+                button,
+                self.frame,
+            )
+        {
+            return answer;
+        }
+        if button == MouseButton::Left
+            && !modifiers.shift
+            && self.drawn_mode() != Mode::Reading
+            && let Some(offset) = self.formula_at(position)
+        {
+            return blocks::Answer::Edit(blocks::Edit::Select(offset..offset));
         }
         let Some(line) = &paragraph.line else {
             return blocks::Answer::Pass;
@@ -1047,6 +1052,32 @@ impl Layout {
             return blocks::Answer::Repaint;
         }
         blocks::click(paragraph.owner, line, &mut state.borrow_mut(), &click)
+    }
+
+    /// The offset of the formula whose picture is under `position`: of a block, the start of its first line.
+    pub(crate) fn formula_at(&self, position: Point<Pixels>) -> Option<usize> {
+        let paragraph = self.paragraphs.iter().find(|paragraph| position.y < paragraph.top + paragraph.height)?;
+        if let Some(row) = &paragraph.math_row
+            && let Some(own) = paragraph.own
+            && row
+                .bounds(Bounds::new(
+                    point(px(0.), paragraph.top + paragraph.height - own.height),
+                    size(self.width, own.height),
+                ))
+                .is_some_and(|bounds| bounds.contains(&position))
+        {
+            return Some(row.first_line);
+        }
+        let shaped = paragraph.shaped.as_ref()?;
+        let span = math::hit_span(
+            &paragraph.formulas,
+            &shaped.line,
+            &shaped.display,
+            paragraph.line_height,
+            point(paragraph.inset, paragraph.top),
+            position,
+        )?;
+        Some(paragraph.start + span.range.start)
     }
 
     /// The mode a block paints a line in: a one-line field draws its source.
@@ -1511,8 +1542,9 @@ impl Layout {
                 );
                 list::paint_dots(&paragraph.dots, paragraph.line_height, painted);
             }
-            // A fence strip has no shaped text of its own.
+            // A fence strip has no shaped text of its own. Its label would lie over what is drawn instead of the block.
             if paragraph.strip
+                && !paragraph.own.is_some_and(|own| own.instead)
                 && let Some(label) = &paragraph.label
             {
                 timed!("label", self.paint_label(label, point(origin.x, top), window, cx));
@@ -1591,6 +1623,9 @@ impl Layout {
                 row.paint(own, style, window, cx);
             }
             self.paint_fold(paragraph, origin, window, cx);
+            if let (Some(page), Some(own)) = (&paragraph.page, own) {
+                page.paint(own, style, window, cx);
+            }
             self.paint_details(paragraph, origin, window, cx);
         }
         #[cfg(test)]
@@ -1695,7 +1730,7 @@ impl Layout {
         // half of it decides whether there is another line in the paragraph.
         let half = paragraph.line_height * 0.5;
         if direction < 0. {
-            if caret > paragraph.top + half {
+            if caret > paragraph.top + paragraph.room.0 + half {
                 return Some(LineTarget::Y(caret - paragraph.line_height));
             }
             // The line above is the last line of the paragraph before.
@@ -1707,9 +1742,10 @@ impl Layout {
             if previous.owner == blocks::Owner::Code && previous.own.is_some_and(|own| own.instead) {
                 return Some(LineTarget::Offset(previous.start));
             }
-            return Some(LineTarget::Y((previous.top + previous.text_height() - previous.line_height).max(px(0.))));
+            let bottom = previous.top + previous.text_height() - previous.room.1;
+            return Some(LineTarget::Y((bottom - previous.line_height).max(px(0.))));
         }
-        if caret + paragraph.line_height < paragraph.top + paragraph.text_height() - half {
+        if caret + paragraph.line_height < paragraph.top + paragraph.text_height() - paragraph.room.1 - half {
             return Some(LineTarget::Y(caret + paragraph.line_height));
         }
         let next =
@@ -1717,7 +1753,7 @@ impl Layout {
         if !next.hidden_math() && next.owner == blocks::Owner::Code && next.own.is_some_and(|own| own.instead) {
             return Some(LineTarget::Offset(next.start));
         }
-        Some(LineTarget::Y(next.top))
+        Some(LineTarget::Y(next.top + next.room.0))
     }
 
     pub(crate) fn vertical_index(&self, position: Point<Pixels>, direction: f32) -> usize {
@@ -1821,6 +1857,11 @@ impl Layout {
     #[cfg(test)]
     pub(crate) fn html_font_sizes(&self, index: usize) -> Option<Vec<Pixels>> {
         Some(self.paragraphs.get(index)?.shaped.as_ref()?.line.font_sizes())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn html_page(&self, index: usize) -> Option<Rc<crate::html::Page>> {
+        self.paragraphs.get(index)?.page.clone()
     }
 
     #[cfg(test)]
@@ -2006,12 +2047,14 @@ fn paragraph(
         owner: syntax.map_or(blocks::Owner::Nothing, |line| blocks::owner_of(pass.syntax, line)),
         line: syntax.cloned(),
         own: None,
+        room: (px(0.), px(0.)),
         host_view: false,
         math_row: None,
         formulas: Vec::new(),
         shaped: known,
         align: TextAlign::Left,
         details: None,
+        page: None,
     }
 }
 
@@ -2232,6 +2275,23 @@ mod tests {
         paint(&view, cx);
         assert!(crate::timing::count("label") > 0);
         move_caret(&view, cx, 16);
+        crate::timing::take();
+        paint(&view, cx);
+        assert_eq!(crate::timing::count("label"), 0);
+    }
+
+    #[gpui::test]
+    fn the_language_is_not_painted_over_a_diagram(cx: &mut gpui::TestAppContext) {
+        use crate::ui_tests::{open, paint};
+        let (view, cx) = open("before\n```mermaid\nflowchart LR\n  A --> B\n```\nafter", cx);
+        paint(&view, cx);
+        cx.run_until_parked();
+        paint(&view, cx);
+        let drawn = view.read_with(cx, |view, _| {
+            let layout = view.layout.borrow();
+            layout.paragraphs.iter().any(|paragraph| paragraph.strip && paragraph.own.is_some_and(|own| own.instead))
+        });
+        assert!(drawn, "the diagram stands in place of its fence");
         crate::timing::take();
         paint(&view, cx);
         assert_eq!(crate::timing::count("label"), 0);

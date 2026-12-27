@@ -5429,6 +5429,7 @@ dependencies = [
 name = "olivin-editor"
 version = "0.1.0"
 dependencies = [
+ "fancy-regex",
  "gpui",
  "htmd",
  "image",
@@ -5439,6 +5440,7 @@ dependencies = [
  "olivin-ui",
  "regex",
  "resvg",
+ "stacker",
  "syntect",
  "unicode-segmentation",
 ]

@@ -420,6 +420,7 @@ pub struct State {
     pub quote: quote::State,
     pub rule: rule::State,
     pub table: table::State,
+    pub(crate) pointed: Option<crate::drawn::Pointed>,
     #[cfg(test)]
     pub probe: probe::State,
 }
@@ -651,7 +652,7 @@ pub fn own(
         Owner::List => list::own(syntax, text, line, &mut state.list, space, text_system),
         Owner::Quote => quote::own(line, &mut state.quote, space, text_system),
         Owner::Rule => rule::own(line, &mut state.rule, space, text_system),
-        Owner::Table => table::own(syntax, text, caret, line, &mut state.table, space, text_system),
+        Owner::Table => table::own(syntax, text, caret, line, state, space, text_system),
         #[cfg(test)]
         Owner::Probe => probe::own(line, &mut state.probe, space, text_system),
         Owner::Nothing => None,

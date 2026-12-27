@@ -138,6 +138,9 @@ impl Editor {
     }
 
     pub(crate) fn suggest_escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
+        if self.table_escape(cx) {
+            return;
+        }
         if self.tasks.menu.take().is_some() {
             cx.notify();
         } else if self.buffer.collapse() {

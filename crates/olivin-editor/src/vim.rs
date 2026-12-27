@@ -16,6 +16,10 @@ pub enum VimMode {
     VisualLine,
 }
 
+/// What a Vim command asks of the app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VimHost {}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Operator {
     Delete,
