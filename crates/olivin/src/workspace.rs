@@ -2643,7 +2643,9 @@ impl Workspace {
         let right_width =
             right_panel.max(right_content + if links_shown { self.dock_header_width(Side::Right) } else { 0. });
         let left_panel = ribbon + self.left_width();
-        let left_width = left_panel.max(FLOAT_GAP + title.left_inset + self.dock_header_width(Side::Left));
+        let menu = self.title_bar.app_button(&theme);
+        let menu_width = if menu.is_some() { CHROME_BUTTON_SIZE + 4. } else { 0. };
+        let left_width = left_panel.max(FLOAT_GAP + title.left_inset + menu_width + self.dock_header_width(Side::Left));
         let drag = |space| self.title_bar.drag_area(space);
 
         let content = self
@@ -2659,6 +2661,7 @@ impl Workspace {
                     .h_full()
                     .w(px(left_width))
                     .pl(px(FLOAT_GAP + title.left_inset))
+                    .children(menu)
                     .child(left)
                     .child(named(drag(div().flex_1().h_full()), "header-drag")),
                 "header-left",
@@ -4669,6 +4672,8 @@ impl Workspace {
         .children(tab_menu)
         .children(self.task_overlay(window, cx))
         .children(self.toolbar_menu(cx))
+        .children(self.title_bar.popup_element(olivin_ui::theme(cx), window))
+        .children(self.title_bar.resize_edges(window))
         .children(self.conflict_element(window, cx))
         .children(self.settings_view.clone())
         .children(self.recovery.view.clone())

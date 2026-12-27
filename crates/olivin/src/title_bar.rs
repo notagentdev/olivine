@@ -1,5 +1,7 @@
 //! Platform policy and controls for the window's title bar.
 
+mod menus;
+
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -64,6 +66,8 @@ pub(crate) enum Request {
     Minimize,
     Zoom,
     TitleBarDoubleClick,
+    Menu(gpui::Point<gpui::Pixels>),
+    Resize(gpui::ResizeEdge),
 }
 
 #[derive(Clone)]
@@ -71,6 +75,7 @@ pub(crate) struct TitleBar {
     platform: Platform,
     frame: WindowFrame,
     pressed: Rc<Cell<bool>>,
+    popup: Rc<Cell<Option<menus::Popup>>>,
     #[cfg(test)]
     pub(crate) client_decorations: bool,
     #[cfg(test)]
@@ -85,6 +90,7 @@ impl TitleBar {
             platform,
             frame,
             pressed: Rc::default(),
+            popup: Rc::default(),
             #[cfg(test)]
             client_decorations: false,
             #[cfg(test)]
@@ -110,6 +116,8 @@ impl TitleBar {
         #[cfg(not(test))]
         match request {
             Request::Move => window.start_window_move(),
+            Request::Menu(at) => window.show_window_menu(at),
+            Request::Resize(edge) => window.start_window_resize(edge),
             Request::Minimize => window.minimize_window(),
             Request::Zoom => window.zoom_window(),
             Request::TitleBarDoubleClick => window.titlebar_double_click(),
@@ -122,6 +130,7 @@ impl TitleBar {
     }
 
     pub(crate) fn drag_area(&self, area: Div) -> Div {
+        let area = self.window_menu(area);
         match self.platform {
             Platform::Windows => area.window_control_area(WindowControlArea::Drag),
             Platform::Mac => {

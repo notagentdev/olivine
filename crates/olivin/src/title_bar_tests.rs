@@ -294,3 +294,47 @@ fn the_linux_close_button_closes_the_window(cx: &mut TestAppContext) {
     click(window, "window-close");
     assert!(cx.read(|app| app.windows().is_empty()));
 }
+
+#[gpui::test]
+fn desktop_menu_opens_the_palette_and_windows_offers_window_actions(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
+    let bar = TitleBar::new(Platform::Windows, WindowFrame::Custom);
+    let requests = bar.requests.clone();
+    let (root, cx) = start(cx, &fixture, open(&fixture), bar);
+    let ws = workspace(cx, &root);
+    right_click(cx, "header-drag");
+    repaint(cx);
+    click(cx, "app-menu-item-0");
+    assert_eq!(&*requests.borrow(), &[Request::Minimize]);
+    right_click(cx, "header-drag");
+    repaint(cx);
+    click(cx, "app-menu-item-1");
+    assert_eq!(&*requests.borrow(), &[Request::Minimize, Request::Zoom]);
+    click(cx, "app-menu-button");
+    click(cx, "app-menu-item-1");
+    click(cx, "app-menu-back");
+    click(cx, "app-menu-item-2");
+    click(cx, "app-menu-item-0");
+    repaint(cx);
+    assert!(ws.read_with(cx, |ws, _| ws.palette_for_test().is_some()));
+}
+
+#[gpui::test]
+fn desktop_menu_and_eight_linux_resize_handles_use_window_requests(cx: &mut TestAppContext) {
+    use gpui::ResizeEdge::*;
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
+    let mut bar = TitleBar::new(Platform::Linux, WindowFrame::Custom);
+    bar.client_decorations = true;
+    let requests = bar.requests.clone();
+    let (_, cx) = start(cx, &fixture, open(&fixture), bar);
+    right_click(cx, "header-drag");
+    assert!(matches!(requests.borrow().last(), Some(Request::Menu(_))));
+    for edge in [Top, TopRight, Right, BottomRight, Bottom, BottomLeft, Left, TopLeft] {
+        click(cx, &format!("resize-{edge:?}"));
+        assert_eq!(requests.borrow().last(), Some(&Request::Resize(edge)));
+    }
+    click(cx, "app-menu-button");
+    assert!(cx.debug_bounds("app-menu-popup").is_some());
+    click(cx, "links-toggle");
+    assert_eq!(requests.borrow().len(), 9);
+}

@@ -551,6 +551,7 @@ impl Render for Root {
             .title_bar
             .content(window)
             .pl(px(layout.left_inset))
+            .children(self.title_bar.app_button(theme))
             .child(self.title_bar.drag_area(div().flex_1().h_full()))
             .when(layout.captions, |header| header.child(self.title_bar.captions(window, theme)));
         div()
@@ -560,6 +561,8 @@ impl Render for Root {
             .when_some(self.interface_font.clone(), |root, family| root.font_family(family))
             .child(self.title_bar.strip(theme).child(header))
             .child(div().flex_1().min_h(px(0.)).child(content))
+            .children(self.title_bar.popup_element(theme, window))
+            .children(self.title_bar.resize_edges(window))
             .into_any_element()
     }
 }
