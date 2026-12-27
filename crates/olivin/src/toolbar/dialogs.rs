@@ -3,6 +3,9 @@ use super::*;
 use olivin_core::Edit;
 use olivin_ui::icon;
 
+#[path = "page_title.rs"]
+mod page_title;
+
 const KINDS: [&str; 14] = [
     "note",
     "abstract",
@@ -30,6 +33,8 @@ pub(in crate::workspace) struct Dialog {
     image: bool,
     fit: bool,
     newline: bool,
+    fetching: bool,
+    title_status: Option<&'static str>,
 }
 impl Dialog {
     fn value(&self, key: &str, cx: &App) -> String {
@@ -168,8 +173,20 @@ impl Workspace {
         if let Some((_, first)) = fields.first() {
             window.focus(&first.focus_handle(cx));
         }
-        self.toolbar.dialog =
-            Some(Dialog { id, title, editor, range, fields, kind: 0, fold: 0, image, fit, newline: false });
+        self.toolbar.dialog = Some(Dialog {
+            id,
+            title,
+            editor,
+            range,
+            fields,
+            kind: 0,
+            fold: 0,
+            image,
+            fit,
+            newline: false,
+            fetching: false,
+            title_status: None,
+        });
         cx.notify();
     }
     pub(super) fn submit_toolbar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -238,6 +255,16 @@ impl Workspace {
                 },
             ));
         } else if dialog.id == "link" {
+            if !dialog.image {
+                let label = if dialog.fetching { "Fetching page title…" } else { "Fetch page title" };
+                panel = panel.child(row("toolbar-fetch-title", label, false, cx, |this, _, cx| {
+                    this.fetch_page_title(cx);
+                }));
+                if let Some(status) = dialog.title_status {
+                    panel =
+                        panel.child(named(div().text_color(colors.text_muted).child(status), "toolbar-title-result"));
+                }
+            }
             for (key, on) in [("Image", dialog.image), ("Fit width", dialog.fit), ("New lines", dialog.newline)] {
                 if key == "Fit width" && !dialog.image {
                     continue;

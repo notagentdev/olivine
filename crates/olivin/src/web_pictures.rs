@@ -111,6 +111,15 @@ impl Limits {
         Ok(())
     }
 
+    /// Only an explicit request in the link dialog fetches HTML. It never goes in the picture cache.
+    pub(super) fn page_head(&self, address: &str) -> Option<Vec<u8>> {
+        let url = self.address(address).ok()?;
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+        runtime.block_on(async {
+            tokio::time::timeout(self.timeout, self.download(url, Some(512 * 1024))).await.ok()?.ok()
+        })
+    }
+
     pub(crate) fn load(&self, address: &str) -> WebPicture {
         match self.load_file(address) {
             Ok(path) => WebPicture::File(path),
@@ -133,7 +142,7 @@ impl Limits {
             .enable_all()
             .build()
             .map_err(|_| "Cannot start the picture download")?;
-        let bytes = drawable(runtime.block_on(self.download(url))?)?;
+        let bytes = drawable(runtime.block_on(self.download(url, None))?)?;
         self.keep(folder, &path, &bytes)?;
         Self::name(folder, &path, address);
         Ok(path)
@@ -143,7 +152,7 @@ impl Limits {
         tokio::time::timeout(self.timeout, answer).await.map_err(|_| "Picture download timed out")
     }
 
-    async fn download(&self, mut url: Url) -> LoadResult<Vec<u8>> {
+    async fn download(&self, mut url: Url, prefix: Option<usize>) -> LoadResult<Vec<u8>> {
         let client = Client::builder()
             .no_proxy()
             .referer(false)
@@ -184,6 +193,14 @@ impl Limits {
             while let Some(chunk) =
                 self.in_time(response.chunk()).await?.map_err(|_| "The picture download was interrupted")?
             {
+                if let Some(limit) = prefix {
+                    let room = limit.saturating_sub(bytes.len());
+                    bytes.extend_from_slice(chunk.get(..room).unwrap_or(&chunk));
+                    if bytes.len() == limit {
+                        break;
+                    }
+                    continue;
+                }
                 // A server that never stops sending must not fill the memory.
                 if (bytes.len() + chunk.len()) as u64 > large_picture::MOST_MEMORY {
                     return Err(NO_ROOM);
@@ -467,6 +484,10 @@ pub(crate) struct Store {
 impl Global for Store {}
 
 impl Store {
+    pub(super) fn limits(cx: &mut App) -> Limits {
+        cx.default_global::<Self>().limits.clone()
+    }
+
     #[cfg(test)]
     pub(crate) fn for_test(limits: Limits) -> Self {
         Self { limits, ..Self::default() }

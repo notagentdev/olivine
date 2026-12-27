@@ -16,7 +16,7 @@ use crate::workspace::web_pictures::{Limits, Store};
 
 const PNG: &[u8] = include_bytes!("../../../assets/app-icon/png/olivin-16.png");
 
-struct Server {
+pub(crate) struct Server {
     base: String,
     requests: Arc<Mutex<Vec<String>>>,
     stopped: Arc<AtomicBool>,
@@ -24,6 +24,10 @@ struct Server {
 }
 
 impl Server {
+    pub(crate) fn page(html: &'static str) -> Self {
+        Self::serve(move |_, socket| response(socket, "200 OK", "Content-Type: text/html\r\n", html.as_bytes()))
+    }
+
     fn serve(handler: impl Fn(&str, TcpStream) + Send + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -61,11 +65,11 @@ impl Server {
         Self { base, requests, stopped, worker: Some(worker) }
     }
 
-    fn url(&self, path: &str) -> String {
+    pub(crate) fn url(&self, path: &str) -> String {
         format!("{}{path}", self.base)
     }
 
-    fn count(&self) -> usize {
+    pub(crate) fn count(&self) -> usize {
         self.requests.lock().unwrap().len()
     }
 }

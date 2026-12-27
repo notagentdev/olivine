@@ -144,3 +144,31 @@ fn a_link_with_spaces_and_a_quoted_title_is_inserted_as_one_undo_step(cx: &mut T
     press(cx, "secondary-z");
     assert_eq!(text(cx, &setup.workspace).unwrap(), "東京");
 }
+
+#[gpui::test]
+fn fetching_a_link_title_only_contacts_the_page_on_click_and_can_be_undone(cx: &mut TestAppContext) {
+    use crate::web_pictures_tests::Server;
+    use crate::workspace::web_pictures::{Limits, Store};
+    let server = Server::page("<head><title>東京 &amp; Paris</title></head>");
+    let url = server.url("/title");
+    let config = Config { layout: vec![Button::new("toolbar:link", IconName::Link)], ..Default::default() };
+    let (setup, cx) = setup_from(cx, &[("a.md", "Label")], &["a.md"], Some(json!({"editing_toolbar":config})));
+    let cache = tempfile::tempdir().unwrap();
+    cx.update(|_, app| app.set_global(Store::for_test(Limits::in_folder_for_test(cache.path().into()))));
+    press(cx, "secondary-a");
+    click_on(cx, "toolbar-top-0");
+    click_on(cx, "toolbar-field-URL");
+    press(cx, "secondary-a");
+    cx.simulate_input(&url);
+    repaint(cx);
+    assert_eq!(server.count(), 0);
+    click_on(cx, "toolbar-fetch-title");
+    repaint(cx);
+    assert_eq!(server.count(), 1);
+    assert_eq!(text(cx, &setup.workspace).as_deref(), Some("Label"));
+    click_on(cx, "toolbar-apply");
+    assert_eq!(text(cx, &setup.workspace).unwrap(), format!("[Label]({url} \"東京 & Paris\")"));
+    assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 0);
+    press(cx, "secondary-z");
+    assert_eq!(text(cx, &setup.workspace).as_deref(), Some("Label"));
+}
