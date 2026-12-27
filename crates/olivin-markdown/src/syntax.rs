@@ -2262,27 +2262,23 @@ fn entity(text: &str, pos: usize, end: usize) -> Option<(usize, String)> {
             };
             char::from_u32(value)?.to_string()
         }
-        None => match body {
-            "amp" => "&".to_string(),
-            "lt" => "<".to_string(),
-            "gt" => ">".to_string(),
-            "quot" => "\"".to_string(),
-            "apos" => "'".to_string(),
-            "nbsp" => "\u{a0}".to_string(),
-            "mdash" => "\u{2014}".to_string(),
-            "ndash" => "\u{2013}".to_string(),
-            "hellip" => "\u{2026}".to_string(),
-            "copy" => "\u{a9}".to_string(),
-            "reg" => "\u{ae}".to_string(),
-            "trade" => "\u{2122}".to_string(),
-            "times" => "\u{d7}".to_string(),
-            "divide" => "\u{f7}".to_string(),
-            "deg" => "\u{b0}".to_string(),
-            "middot" => "\u{b7}".to_string(),
-            "laquo" => "\u{ab}".to_string(),
-            "raquo" => "\u{bb}".to_string(),
-            _ => return None,
-        },
+        // Every name of the HTML standard, from the list of the Markdown parser.
+        None => {
+            if !body.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+                return None;
+            }
+            let written = text.get(pos..pos + semicolon + 2)?;
+            let read: String = pulldown_cmark::Parser::new(written)
+                .filter_map(|event| match event {
+                    pulldown_cmark::Event::Text(text) => Some(text.into_string()),
+                    _ => None,
+                })
+                .collect();
+            if read == written {
+                return None;
+            }
+            read
+        }
     };
     Some((pos + 1 + semicolon + 1, shown))
 }
@@ -2321,6 +2317,19 @@ fn is_definition(rest: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn d1fix_every_named_entity_is_shown_as_its_sign() {
+        let shown: Vec<String> = super::syntax("a &alpha; &le; &frac12; &amp; &#65; &nosuchname; b")
+            .spans
+            .into_iter()
+            .filter_map(|span| match span.kind {
+                super::SpanKind::Shown(shown) => Some(shown),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shown, ["α", "≤", "½", "&", "A"]);
+    }
+
     use std::time::{Duration, Instant};
 
     use super::*;
