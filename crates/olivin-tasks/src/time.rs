@@ -199,6 +199,11 @@ pub struct Session {
     pub completed: bool,
 }
 impl Pomodoro {
+    /// What is left of a paused session.
+    pub fn paused(&self) -> Option<TimeDelta> {
+        self.paused
+    }
+    /// What a session of the present phase lasts.
     fn length(&self) -> TimeDelta {
         TimeDelta::minutes(i64::from(
             match self.phase {
@@ -313,12 +318,16 @@ pub struct Stats {
     pub attempted: usize,
     pub completed: usize,
 }
-#[derive(Debug, Clone)]
+/// A time block of a daily note (H07); `tasks` are the links of its `attachments`. An empty `id` is a block not written yet.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TimeBlock {
+    pub id: String,
     pub title: String,
     pub start: DateTime<Utc>,
     pub end: DateTime<Utc>,
     pub tasks: Vec<String>,
+    pub color: Option<String>,
+    pub description: Option<String>,
 }
 impl TimeBlock {
     pub fn move_to(&mut self, start: DateTime<Utc>, end: DateTime<Utc>) -> bool {

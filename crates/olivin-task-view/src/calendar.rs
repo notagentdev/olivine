@@ -12,11 +12,12 @@ use chrono::{
 };
 use chrono_tz::Tz;
 use gpui::{
-    App, Axis, Context, Div, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollHandle,
-    StatefulInteractiveElement, Styled, Window, canvas, div, prelude::FluentBuilder, px, relative,
+    App, AppContext as _, Axis, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
+    ScrollHandle, StatefulInteractiveElement, Styled, Window, canvas, div, prelude::FluentBuilder, px, relative,
 };
 use olivin_core::VaultPath;
+use olivin_editor::Editor;
 use olivin_tasks::{TaskNote, dates, ics, notes, rrule, time};
 use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, IconName, RADIUS_S, icon_button, scrollbar, theme};
 
@@ -30,17 +31,63 @@ pub enum CalendarEvent {
         day: Day,
         create: bool,
     },
-    /// Replace the exact previous block in its daily note, or insert a new one.
+    /// Replace the exact previous block in its daily note, insert a new one (`previous` is `None`), or delete it
+    /// (`block` is `None`). A new block has an empty id.
     Block {
         previous: Option<time::TimeBlock>,
-        block: time::TimeBlock,
+        block: Option<time::TimeBlock>,
+    },
+    /// Undo (or redo) the last change of time blocks: one step, also when it touched two daily notes.
+    Undo {
+        redo: bool,
     },
     Refresh,
+    /// A change of an event of a connected calendar.
+    Remote(RemoteChange),
     /// The host resolves the configured folder, filename, and templates using Event::variables.
     Meeting {
         event: ics::Event,
         series: bool,
     },
+}
+
+/// A calendar events can be made in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteCalendar {
+    pub key: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteChange {
+    Create {
+        calendar: String,
+        title: String,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+        all_day: bool,
+    },
+    /// Moved, sized, or renamed (`title`). `uid` is the one of the event in the feeds.
+    Update {
+        uid: String,
+        title: Option<String>,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    },
+    /// `series`: every event of the series, else this one.
+    Delete {
+        uid: String,
+        series: bool,
+    },
+}
+
+/// What the text field is for.
+#[derive(Debug, Clone, PartialEq)]
+enum Field {
+    Title(usize),
+    Attach(usize),
+    EventTitle(usize),
+    NewEvent(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -194,6 +241,14 @@ pub struct TaskCalendar {
     expanded: HashSet<Day>,
     layers: bool,
     search: Option<String>,
+    /// The text field of the panel and what it is for.
+    entry: Option<(Field, Entity<Editor>)>,
+    focus_entry: bool,
+    remote_calendars: Vec<RemoteCalendar>,
+    /// The events of the feeds that can be changed, and whether each is one of a series.
+    remote_events: BTreeMap<String, bool>,
+    /// The delete of an event waits for the answer.
+    confirm: bool,
     width: Rc<Cell<Pixels>>,
 }
 
@@ -254,6 +309,11 @@ impl TaskCalendar {
             expanded: HashSet::new(),
             layers: false,
             search: None,
+            entry: None,
+            focus_entry: false,
+            remote_calendars: vec![],
+            remote_events: BTreeMap::new(),
+            confirm: false,
             width: Rc::default(),
         }
     }
@@ -272,12 +332,32 @@ impl TaskCalendar {
         cx.notify();
     }
 
+    /// Which events of the feeds can be changed, and where new ones can be made.
+    pub fn set_remote(
+        &mut self,
+        calendars: Vec<RemoteCalendar>,
+        events: BTreeMap<String, bool>,
+        cx: &mut Context<Self>,
+    ) {
+        self.remote_calendars = calendars;
+        self.remote_events = events;
+        cx.notify();
+    }
+
+    fn editable(&self, item: Item) -> bool {
+        item.editable(self.mode())
+            || item.kind == Kind::Feed
+                && self.feeds.get(item.index).is_some_and(|f| self.remote_events.contains_key(&f.uid))
+    }
+
     pub fn tick(&mut self, now: DateTime<Utc>, cx: &mut Context<Self>) {
         self.now = self.local(now);
         cx.notify();
     }
 
     fn clear(&mut self) {
+        self.entry = None;
+        self.confirm = false;
         self.selection.clear();
         self.drag = None;
         self.range = None;
@@ -517,8 +597,7 @@ impl TaskCalendar {
             self.selection.push(item);
         }
         let open = self.open_on_click && !multiple && !resize && !matches!(item.kind, Kind::Block | Kind::Feed);
-        self.drag =
-            (open || item.editable(self.mode())).then_some(Drag::Event { item, from: e.position, resize, open });
+        self.drag = (open || self.editable(item)).then_some(Drag::Event { item, from: e.position, resize, open });
     }
 
     fn drop_at(&mut self, day: Day, time: Option<NaiveTime>, pos: Point<Pixels>, cx: &mut Context<Self>) {
@@ -533,7 +612,7 @@ impl TaskCalendar {
                     cx.emit(TaskEvent::Open { path: path.clone(), line: None, new_tab: false });
                 }
             }
-            Some(Drag::Event { item, resize, .. }) if item.editable(self.mode()) => {
+            Some(Drag::Event { item, resize, .. }) if self.editable(item) => {
                 let grid = matches!(self.mode(), Mode::Week | Mode::Custom | Mode::Day);
                 let timed = if grid { time.is_some() } else { item.timed };
                 let target = day.and_time(time.unwrap_or(if timed { item.start.time() } else { NaiveTime::MIN }));
@@ -552,8 +631,7 @@ impl TaskCalendar {
     fn change(&self, by: Delta, timed: Option<bool>, resize: Option<Stamp>, cx: &mut Context<Self>) -> Option<()> {
         let first = *self.selection.first()?;
         let batch = self.selection.len() > 1;
-        if !first.editable(self.mode())
-            || (batch && (resize.is_some() || !matches!(first.kind, Kind::Scheduled | Kind::Due)))
+        if !self.editable(first) || (batch && (resize.is_some() || !matches!(first.kind, Kind::Scheduled | Kind::Due)))
         {
             return None;
         }
@@ -568,13 +646,29 @@ impl TaskCalendar {
             if timed && self.zone.from_local_datetime(&start).single().is_none() {
                 return None;
             }
+            if item.kind == Kind::Feed {
+                let event = self.feeds.get(item.index)?;
+                let (from, to) = match (resize, timed) {
+                    (Some(to), _) => (item.start, to),
+                    (None, true) => (start, end),
+                    (None, false) => (start.date().and_time(NaiveTime::MIN), end),
+                };
+                // A move between the hours and the day line is not one an event can make here.
+                if timed != item.timed || to <= from {
+                    return None;
+                }
+                let (start, end) = (self.utc(from)?, self.utc(to)?);
+                let uid = event.uid.clone();
+                cx.emit(CalendarEvent::Remote(RemoteChange::Update { uid, title: None, start, end }));
+                return Some(());
+            }
             if item.kind == Kind::Block {
                 let previous = self.blocks.get(item.index)?.clone();
                 let mut block = previous.clone();
                 if !timed || !block.move_to(self.utc(start)?, self.utc(end)?) {
                     return None;
                 }
-                cx.emit(CalendarEvent::Block { previous: Some(previous), block });
+                cx.emit(CalendarEvent::Block { previous: Some(previous), block: Some(block) });
                 return Some(());
             }
             let (path, original) = self.notes.get(item.index)?;
@@ -640,9 +734,95 @@ impl TaskCalendar {
             }
             None => ("Time block".into(), vec![]),
         };
-        let block = time::TimeBlock { title, tasks, start: self.utc(a)?, end: self.utc(b)? };
-        cx.emit(CalendarEvent::Block { previous: None, block });
+        let block = time::TimeBlock { title, tasks, start: self.utc(a)?, end: self.utc(b)?, ..Default::default() };
+        cx.emit(CalendarEvent::Block { previous: None, block: Some(block) });
         Some(())
+    }
+    /// Emits the selected block changed by `edit`, or deleted when `edit` is `None`.
+    fn edit_block(&self, index: usize, edit: Option<&dyn Fn(&mut time::TimeBlock)>, cx: &mut Context<Self>) {
+        let Some(previous) = self.blocks.get(index).cloned() else { return };
+        let block = edit.map(|edit| {
+            let mut block = previous.clone();
+            edit(&mut block);
+            block
+        });
+        cx.emit(CalendarEvent::Block { previous: Some(previous), block });
+    }
+    fn begin_entry(&mut self, field: Field, cx: &mut Context<Self>) {
+        let (text, hint) = match &field {
+            Field::Attach(_) => (String::new(), "Note"),
+            Field::Title(i) => (self.blocks.get(*i).map(|b| b.title.clone()).unwrap_or_default(), "Title"),
+            Field::EventTitle(i) => (self.feeds.get(*i).map(|f| f.title.clone()).unwrap_or_default(), "Title"),
+            Field::NewEvent(_) => (String::new(), "Title"),
+        };
+        let editor = cx.new(|cx| Editor::single_line(text, hint, cx));
+        self.entry = Some((field, editor));
+        self.focus_entry = true;
+    }
+    fn finish_entry(&mut self, cx: &mut Context<Self>) {
+        let Some((field, editor)) = self.entry.take() else { return };
+        let text = editor.read(cx).text().trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        match field {
+            Field::Title(index) => self.edit_block(index, Some(&|b: &mut time::TimeBlock| b.title = text.clone()), cx),
+            Field::Attach(index) => self.edit_block(
+                index,
+                Some(&|b: &mut time::TimeBlock| {
+                    let name = text.trim_start_matches("[[").trim_end_matches("]]");
+                    if !b.tasks.iter().any(|t| t.trim_start_matches("[[").trim_end_matches("]]") == name) {
+                        b.tasks.push(format!("[[{name}]]"));
+                    }
+                }),
+                cx,
+            ),
+            Field::EventTitle(index) => {
+                let Some(f) = self.feeds.get(index) else { return };
+                let (uid, start, end) = (f.uid.clone(), f.start, f.end);
+                cx.emit(CalendarEvent::Remote(RemoteChange::Update { uid, title: Some(text), start, end }));
+            }
+            Field::NewEvent(calendar) => {
+                let Some((start, end)) = self.range.and_then(|(a, b)| Some((self.utc(a)?, self.utc(b)?))) else {
+                    return;
+                };
+                // A range drawn over whole days makes an all-day event.
+                let all_day = self.range.is_some_and(|(a, b)| a.time() == NaiveTime::MIN && b.time() == NaiveTime::MIN);
+                cx.emit(CalendarEvent::Remote(RemoteChange::Create { calendar, title: text, start, end, all_day }));
+                self.range = None;
+            }
+        }
+    }
+    /// The text field of the panel, when it is open.
+    fn entry_field(&self, cx: &Context<Self>) -> Option<Div> {
+        let (field, editor) = self.entry.as_ref()?;
+        let what = if matches!(field, Field::Attach(_)) { "Note" } else { "Title" };
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .w(px(260.))
+                .h(px(26.))
+                .child(format!("{what}:"))
+                .child(div().flex_1().debug_selector(|| "cal-block-field".into()).child(editor.clone()))
+                .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                    match e.keystroke.key.as_str() {
+                        "escape" => this.entry = None,
+                        "enter" => this.finish_entry(cx),
+                        _ => return,
+                    }
+                    window.focus(&this.focus);
+                    cx.stop_propagation();
+                    cx.notify();
+                })),
+        )
+    }
+    fn delete_event(&mut self, index: usize, series: bool, cx: &mut Context<Self>) {
+        if let Some(f) = self.feeds.get(index) {
+            cx.emit(CalendarEvent::Remote(RemoteChange::Delete { uid: f.uid.clone(), series }));
+        }
+        self.clear();
     }
     fn snap(&self) -> Delta {
         Delta::minutes(i64::from(self.options.snap_minutes.clamp(1, 1440)))
@@ -650,7 +830,15 @@ impl TaskCalendar {
     fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = e.keystroke.key.as_str();
         let mods = e.keystroke.modifiers;
+        // The field of a block takes its own keys.
+        if self.entry.is_some() {
+            return;
+        }
         if mods.secondary() {
+            if key == "z" {
+                cx.emit(CalendarEvent::Undo { redo: mods.shift });
+                cx.stop_propagation();
+            }
             return;
         }
         if let Some(query) = self.search.as_mut() {
@@ -850,7 +1038,13 @@ impl TaskCalendar {
     fn panel(&self, cx: &Context<Self>) -> Div {
         let mut panel = div().flex().flex_wrap().items_center().bg(theme(cx).surface);
         if let Some((a, b)) = self.range {
-            panel = panel.child(format!("{a} – {b}"));
+            panel = panel.child(format!("{a} – {b}")).children(self.entry_field(cx));
+            for calendar in &self.remote_calendars {
+                let key = calendar.key.clone();
+                panel = panel.child(button(format!("Event in {}", calendar.name), false, cx, move |s, cx| {
+                    s.begin_entry(Field::NewEvent(key.clone()), cx)
+                }));
+            }
             if self.visible(Layer::Blocks) {
                 panel = panel.child(button("Block", false, cx, |s, cx| {
                     s.block(None, cx);
@@ -873,7 +1067,7 @@ impl TaskCalendar {
             if self.options.preview {
                 panel = panel.child(format!("{} · {}", self.title(item), value(item.start, item.timed)));
             }
-            if item.editable(self.mode()) {
+            if self.editable(item) {
                 for (label, by) in [("−1 day", -1), ("+1 day", 1)] {
                     panel = panel.child(button(label, false, cx, move |s, cx| {
                         s.change(Delta::days(by), None, None, cx);
@@ -884,8 +1078,27 @@ impl TaskCalendar {
                 if item.kind == Kind::Feed
                     && let Some(f) = self.feeds.get(index)
                 {
+                    panel = panel.child(format!("{}  {}  {}", f.description, f.location, f.url));
+                    if let Some(series) = self.remote_events.get(&f.uid).copied() {
+                        panel = panel.children(self.entry_field(cx)).child(button(
+                            "Rename event",
+                            false,
+                            cx,
+                            move |s, cx| s.begin_entry(Field::EventTitle(index), cx),
+                        ));
+                        if !self.confirm {
+                            panel = panel.child(button("Delete event", false, cx, |s, _| s.confirm = true));
+                        } else if series {
+                            panel = panel
+                                .child(button("This event", false, cx, move |s, cx| s.delete_event(index, false, cx)))
+                                .child(button("All events", false, cx, move |s, cx| s.delete_event(index, true, cx)));
+                        } else {
+                            panel = panel.child(button("Delete for good", false, cx, move |s, cx| {
+                                s.delete_event(index, false, cx)
+                            }));
+                        }
+                    }
                     panel = panel
-                        .child(format!("{}  {}  {}", f.description, f.location, f.url))
                         .child(button("Refresh", false, cx, |_, cx| cx.emit(CalendarEvent::Refresh)))
                         .child(button("Series", self.options.series, cx, |s, _| s.options.series = !s.options.series))
                         .child(button("Meeting note", false, cx, move |s, cx| {
@@ -922,6 +1135,31 @@ impl TaskCalendar {
                             },
                         ));
                     }
+                } else if item.kind == Kind::Block
+                    && let Some(block) = self.blocks.get(index)
+                {
+                    panel = panel.children(self.entry_field(cx));
+                    panel = panel
+                        .child(button("Rename block", false, cx, move |s, cx| s.begin_entry(Field::Title(index), cx)))
+                        .child(button("Attach note", false, cx, move |s, cx| s.begin_entry(Field::Attach(index), cx)))
+                        .child(button("Delete block", false, cx, move |s, cx| {
+                            s.edit_block(index, None, cx);
+                            s.clear();
+                        }));
+                    for link in block.tasks.clone() {
+                        panel = panel.child(button(format!("Unlink {link}"), false, cx, move |s, cx| {
+                            s.edit_block(index, Some(&|b: &mut time::TimeBlock| b.tasks.retain(|t| *t != link)), cx);
+                        }));
+                    }
+                    for (path, _) in &self.notes {
+                        let link = notes::link(path, false);
+                        if block.tasks.contains(&link) {
+                            continue;
+                        }
+                        panel = panel.child(button(format!("Link {path}"), false, cx, move |s, cx| {
+                            s.edit_block(index, Some(&|b: &mut time::TimeBlock| b.tasks.push(link.clone())), cx);
+                        }));
+                    }
                 } else if item.kind != Kind::Block {
                     panel = panel.child(button("Open", false, cx, move |s, cx| {
                         if let Some((path, _)) = s.notes.get(index) {
@@ -954,6 +1192,7 @@ impl TaskCalendar {
             Kind::Due => "⚑ ",
             Kind::Entry(_) => "Log · ",
             Kind::Block => "Block · ",
+            Kind::Feed if self.feeds.get(item.index).is_some_and(|f| f.uid.starts_with("remote:")) => "",
             Kind::Feed => "ICS · ",
             _ => "",
         };
@@ -992,9 +1231,7 @@ impl TaskCalendar {
                 }),
             )
             .when(
-                item.timed
-                    && item.editable(self.mode())
-                    && matches!(self.mode(), Mode::Week | Mode::Day | Mode::Custom),
+                item.timed && self.editable(item) && matches!(self.mode(), Mode::Week | Mode::Day | Mode::Custom),
                 |d| {
                     d.child(
                         div()
@@ -1267,7 +1504,12 @@ impl TaskCalendar {
 }
 
 impl Render for TaskCalendar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.focus_entry)
+            && let Some((_, field)) = &self.entry
+        {
+            window.focus(&field.focus_handle(cx));
+        }
         let c = theme(cx);
         let schedule = self.project();
         let (first, last) = self.bounds();

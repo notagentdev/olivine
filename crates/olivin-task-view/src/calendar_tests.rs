@@ -10,6 +10,7 @@ fn note(name: &str, at: &str) -> (VaultPath, TaskNote) {
 }
 fn open(cx: &mut TestAppContext) -> (Entity<TaskCalendar>, &mut VisualTestContext) {
     cx.update(olivin_ui::init);
+    cx.update(olivin_editor::init);
     let (view, cx) = cx.add_window_view(|w, cx| {
         let mut cal = TaskCalendar::new(midnight(day()).and_utc(), chrono_tz::UTC, cx);
         cal.focus.focus(w);
@@ -189,7 +190,9 @@ fn range_log_block_and_delete(cx: &mut TestAppContext) {
     drag(&v, cx, start, end);
     click(&v, cx, "cal-Log A.md");
     click(&v, cx, "cal-Block B.md");
-    let Some(CalendarEvent::Block { block, .. }) = requests.borrow().last().cloned() else { panic!("no block") };
+    let Some(CalendarEvent::Block { block: Some(block), .. }) = requests.borrow().last().cloned() else {
+        panic!("no block")
+    };
     assert_eq!(block.tasks, ["[[B]]"]);
     assert_eq!(block.end - block.start, Delta::hours(1));
     let Some(TaskEvent::EditNote(_, n)) = log.borrow().last().cloned() else { panic!("no log") };
@@ -219,15 +222,60 @@ fn range_log_block_and_delete(cx: &mut TestAppContext) {
     let to = slot(cx, SAT, 11);
     drag(&v, cx, from, to);
     assert!(
-        matches!(requests.borrow().last(),Some(CalendarEvent::Block{previous:Some(_),block}) if block.start.date_naive()==days(day(),1))
+        matches!(requests.borrow().last(),Some(CalendarEvent::Block{previous:Some(_),block:Some(block)}) if block.start.date_naive()==days(day(),1))
     );
     cx.simulate_mouse_down(start, MouseButton::Right, Modifiers::none());
     cx.simulate_mouse_up(start, MouseButton::Right, Modifiers::none());
     paint(&v, cx);
     click(&v, cx, "cal-Block");
     assert!(
-        matches!(requests.borrow().last(),Some(CalendarEvent::Block{previous:None,block}) if block.tasks.is_empty())
+        matches!(requests.borrow().last(),Some(CalendarEvent::Block{previous:None,block:Some(block)}) if block.tasks.is_empty())
     );
+}
+
+#[gpui::test]
+fn a_selected_block_is_renamed_linked_unlinked_deleted_and_undone(cx: &mut TestAppContext) {
+    let (v, cx) = open(cx);
+    let requests = events::<CalendarEvent>(&v, cx);
+    let block = time::TimeBlock {
+        id: "tb-1".into(),
+        title: "Focus".into(),
+        start: "2026-03-06T12:00:00Z".parse().unwrap(),
+        end: "2026-03-06T13:00:00Z".parse().unwrap(),
+        tasks: vec!["[[A]]".into()],
+        ..Default::default()
+    };
+    v.update(cx, |s, cx| {
+        s.blocks = vec![block.clone()];
+        cx.notify();
+    });
+    paint(&v, cx);
+    let last = || requests.borrow().last().cloned();
+    click(&v, cx, "cal-Block-0-2026-03-06");
+    click(&v, cx, "cal-Rename block");
+    // The field is the editor of the other dialogs: it has a caret and takes text of an input method or the clipboard.
+    paint(&v, cx);
+    key(&v, cx, "secondary-a");
+    cx.simulate_input("Wrte");
+    key(&v, cx, "left left i enter");
+    assert!(
+        matches!(last(), Some(CalendarEvent::Block { previous: Some(p), block: Some(b) }) if p == block && b.title == "Write" && b.id == "tb-1")
+    );
+    click(&v, cx, "cal-Attach note");
+    paint(&v, cx);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("Plan x".into()));
+    key(&v, cx, "secondary-v enter");
+    assert!(matches!(last(), Some(CalendarEvent::Block { block: Some(b), .. }) if b.tasks == ["[[A]]", "[[Plan x]]"]));
+    click(&v, cx, "cal-Link B.md");
+    assert!(matches!(last(), Some(CalendarEvent::Block { block: Some(b), .. }) if b.tasks == ["[[A]]", "[[B]]"]));
+    click(&v, cx, "cal-Unlink [[A]]");
+    assert!(matches!(last(), Some(CalendarEvent::Block { block: Some(b), .. }) if b.tasks.is_empty()));
+    click(&v, cx, "cal-Delete block");
+    assert!(matches!(last(), Some(CalendarEvent::Block { previous: Some(p), block: None }) if p.id == "tb-1"));
+    key(&v, cx, "secondary-z");
+    assert!(matches!(last(), Some(CalendarEvent::Undo { redo: false })));
+    key(&v, cx, "secondary-shift-z");
+    assert!(matches!(last(), Some(CalendarEvent::Undo { redo: true })));
 }
 
 #[gpui::test]
@@ -432,4 +480,59 @@ fn a_calendar_shows_any_number_of_days_and_any_height_of_an_hour(cx: &mut TestAp
     paint(&v, cx);
     click(&v, cx, "cal-More days");
     assert_eq!(v.read_with(cx, |v, _| v.options.custom_days), 11);
+}
+
+#[gpui::test]
+fn events_of_connected_calendars_are_made_moved_renamed_and_deleted_after_asking(cx: &mut TestAppContext) {
+    let (v, cx) = open(cx);
+    let requests = events::<CalendarEvent>(&v, cx);
+    let event = ics::Event {
+        uid: "remote:x".into(),
+        instance: None,
+        title: "Review".into(),
+        description: String::new(),
+        location: String::new(),
+        url: String::new(),
+        start: "2026-03-06T13:00:00Z".parse().unwrap(),
+        end: "2026-03-06T14:00:00Z".parse().unwrap(),
+        all_day: false,
+    };
+    v.update(cx, |s, cx| {
+        s.feeds = vec![event.clone()];
+        s.set_remote(
+            vec![RemoteCalendar { key: "google:main".into(), name: "Main".into() }],
+            BTreeMap::from([("remote:x".to_owned(), true)]),
+            cx,
+        );
+    });
+    paint(&v, cx);
+    let last = || match requests.borrow().last() {
+        Some(CalendarEvent::Remote(change)) => Some(change.clone()),
+        _ => None,
+    };
+    let from = center(cx, "cal-Feed-0-2026-03-06");
+    let to = slot(cx, "day-2026-03-06", 15);
+    drag(&v, cx, from, to);
+    assert!(matches!(last(), Some(RemoteChange::Update { uid, title: None, start, end }) if uid == "remote:x"
+        && start.to_rfc3339().starts_with("2026-03-06T15:00") && (end - start) == Delta::hours(1)));
+    click(&v, cx, "cal-Feed-0-2026-03-06");
+    click(&v, cx, "cal-Rename event");
+    paint(&v, cx);
+    key(&v, cx, "secondary-a");
+    cx.simulate_input("Retro");
+    key(&v, cx, "enter");
+    assert!(matches!(last(), Some(RemoteChange::Update { title: Some(t), .. }) if t == "Retro"));
+    let before = requests.borrow().len();
+    click(&v, cx, "cal-Delete event");
+    assert_eq!(requests.borrow().len(), before, "a delete asks first");
+    click(&v, cx, "cal-All events");
+    assert_eq!(last(), Some(RemoteChange::Delete { uid: "remote:x".into(), series: true }));
+    let (a, b) = (slot(cx, "day-2026-03-06", 16), slot(cx, "day-2026-03-06", 17));
+    drag(&v, cx, a, b);
+    click(&v, cx, "cal-Event in Main");
+    paint(&v, cx);
+    cx.simulate_input("Call");
+    key(&v, cx, "enter");
+    assert!(matches!(last(), Some(RemoteChange::Create { calendar, title, all_day: false, .. })
+        if calendar == "google:main" && title == "Call"));
 }

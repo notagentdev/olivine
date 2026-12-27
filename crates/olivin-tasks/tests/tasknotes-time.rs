@@ -207,8 +207,13 @@ fn h05_h06_sleep_pause_manual_tracker_and_fallback_history() {
 }
 #[test]
 fn h07_block_move_preserves_links() {
-    let mut b =
-        TimeBlock { title: "work".into(), start: now(), end: now() + TimeDelta::hours(1), tasks: vec!["[[A]]".into()] };
+    let mut b = TimeBlock {
+        title: "work".into(),
+        start: now(),
+        end: now() + TimeDelta::hours(1),
+        tasks: vec!["[[A]]".into()],
+        ..Default::default()
+    };
     assert!(!b.move_to(now(), now()));
     assert!(b.move_to(now(), now() + TimeDelta::hours(2)));
     assert_eq!(b.tasks, ["[[A]]"]);

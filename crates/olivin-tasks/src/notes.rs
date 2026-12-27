@@ -244,7 +244,8 @@ fn compact(mut v: Value) -> Value {
     }
     v
 }
-fn encode(t: &TaskNote, map: &FieldMap) -> Properties {
+/// The properties a task note is written with, under the names of `map`.
+pub fn encode(t: &TaskNote, map: &FieldMap) -> Properties {
     let mut p = Properties::new();
     let mut put = |k: &str, v: Value| {
         if !(v.is_null() || v.as_array().is_some_and(Vec::is_empty) || v.as_str() == Some("")) {
@@ -324,6 +325,34 @@ pub fn write(t: &TaskNote, map: &FieldMap, original: &str) -> String {
         }
     }
     splice(original, changes, &p).or_else(|| emit(p)).unwrap_or_else(|| original.into())
+}
+
+/// Every property of the front matter `yaml`.
+pub fn all(yaml: &str) -> Option<Properties> {
+    properties(yaml)
+}
+
+/// One property of the front matter `yaml`.
+pub fn property(yaml: &str, key: &str) -> Option<Value> {
+    properties(yaml)?.shift_remove(key)
+}
+
+/// The front matter `yaml` with one property set (`Some`) or removed (`None`); every other line stays as it is.
+/// `None` when the front matter cannot be read.
+pub fn set_property(yaml: &str, key: &str, value: Option<Value>) -> Option<String> {
+    let mut wanted = properties(yaml)?;
+    if wanted.get(key) == value.as_ref() {
+        return Some(yaml.into());
+    }
+    match &value {
+        Some(v) => {
+            wanted.insert(key.into(), v.clone());
+        }
+        None => {
+            wanted.shift_remove(key);
+        }
+    }
+    splice(yaml, vec![(key.into(), value)], &wanted)
 }
 
 /// `original` with only the lines of the changed keys written anew: the other lines keep their form (`01234`, `1.10`)
