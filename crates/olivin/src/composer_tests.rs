@@ -208,3 +208,16 @@ fn missing_selection_and_heading_are_reported(cx: &mut TestAppContext) {
     command(cx, "extract this heading");
     assert_eq!(status(cx, &workspace).as_deref(), Some("No heading here"));
 }
+
+#[gpui::test]
+fn merge_points_whiteboards_at_the_target(cx: &mut TestAppContext) {
+    let board = r#"{"nodes":[{"id":"1","type":"file","file":"A.md","x":0,"y":0,"width":100,"height":100}],"edges":[]}"#;
+    let fixture = Fixture::new(&[("A.md", "A body"), ("B.md", "B body"), ("board.canvas", board)]);
+    let (_, cx) = start_with(cx, &fixture, &["A.md"]);
+    command(cx, "merge current file");
+    type_text(cx, "B");
+    press(cx, "enter enter");
+    assert_eq!(disk(&fixture, ".trash/A.md"), "A body");
+    let saved = olivin_canvas::CanvasDoc::from_json(&disk(&fixture, "board.canvas")).unwrap();
+    assert_eq!(saved.nodes[0].file.as_deref(), Some("B.md"));
+}

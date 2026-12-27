@@ -254,6 +254,7 @@ impl Workspace {
         let git = Git::new(self.vault_root());
         let probe = self.git.probe.take();
         let cancelled = self.git.cancelled.clone();
+        let window = self.window;
         cx.notify();
         cx.spawn(async move |this, cx| {
             // `git status` may refresh the index. Don't start a mutation while a probe is still running.
@@ -281,6 +282,9 @@ impl Workspace {
                 cx.notify();
             })
             .ok();
+            window
+                .update(cx, |_, window, cx| this.update(cx, |this, cx| this.reload_vault_config(window, cx)).ok())
+                .ok();
         })
         .detach();
     }

@@ -185,6 +185,8 @@ pub struct SearchPanel {
     preferences: SearchPreferences,
     /// The terms of the query in plain words, when they are explained.
     explanation: Vec<String>,
+    /// The search whose answer the list shows: the same one again, after a note was saved, keeps the place in the list.
+    shown: Option<(String, bool, SearchSort)>,
     /// The request the panel is waiting for: an older answer is dropped.
     asked: u64,
     /// Whether an answer is still on its way.
@@ -236,6 +238,7 @@ impl SearchPanel {
             marked: None,
             preferences,
             explanation: Vec::new(),
+            shown: None,
             asked: 0,
             waiting: false,
             slow: false,
@@ -323,10 +326,12 @@ impl SearchPanel {
         let Some(index) = self.index.clone().filter(|_| !text.is_empty()) else {
             self.waiting = false;
             self.slow = false;
+            self.shown = None;
             self.show(Vec::new(), false);
             cx.notify();
             return;
         };
+        let search = (text.clone(), self.preferences.match_case, self.preferences.sort);
         self.waiting = true;
         self.slow = false;
         let options = self.preferences.options();
@@ -358,7 +363,12 @@ impl SearchPanel {
                 }
                 panel.waiting = false;
                 panel.slow = false;
-                panel.show(outcome.results, outcome.cut_short);
+                if panel.shown.as_ref() == Some(&search) {
+                    panel.refresh(outcome.results, outcome.cut_short);
+                } else {
+                    panel.shown = Some(search);
+                    panel.show(outcome.results, outcome.cut_short);
+                }
                 cx.notify();
             })
             .ok();
@@ -369,15 +379,37 @@ impl SearchPanel {
     /// The rows for these results, the mark on the first of them and the list
     /// back at its top.
     fn show(&mut self, results: Vec<SearchResult>, cut_short: bool) {
+        self.folded.clear();
+        self.set_rows(results, cut_short);
+        self.marked = (!self.visible.is_empty()).then_some(0);
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+    }
+
+    /// The rows for a new answer to the search that is shown: the folded notes, the mark and the place in the list
+    /// stay.
+    fn refresh(&mut self, results: Vec<SearchResult>, cut_short: bool) {
+        let marked = self.marked.and_then(|at| self.rows.get(*self.visible.get(at)?));
+        let marked = marked.map(|row| (row.path.clone(), matches!(row.kind, RowKind::Note { .. }), row.offset));
+        self.set_rows(results, cut_short);
+        self.folded.retain(|path| self.rows.iter().any(|row| row.path == *path));
+        let last = self.visible.len().checked_sub(1);
+        let place =
+            |same: &dyn Fn(&Row) -> bool| self.visible.iter().position(|row| self.rows.get(*row).is_some_and(same));
+        let found = marked.and_then(|(path, note, offset)| {
+            let same_kind = |row: &Row| row.path == path && matches!(row.kind, RowKind::Note { .. }) == note;
+            // An edit moves the lines behind it: the note is the next best place.
+            place(&|row| same_kind(row) && (note || row.offset == offset)).or_else(|| place(&|row| row.path == path))
+        });
+        self.marked = found.or_else(|| Some(self.marked.unwrap_or_default().min(last?)));
+    }
+
+    fn set_rows(&mut self, results: Vec<SearchResult>, cut_short: bool) {
         let (rows, notes) = build_rows(&results, self.preferences.more_context, self.index.as_deref());
         self.results = results;
         self.rows = Rc::new(rows);
         self.notes = notes;
         self.cut_short = cut_short;
-        self.folded.clear();
         self.rebuild_visible();
-        self.marked = (!self.visible.is_empty()).then_some(0);
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
     }
 
     /// Opens the row `index` of the list, and folds a note row's lines away (or

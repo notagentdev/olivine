@@ -83,6 +83,12 @@ impl Workspace {
             }
         }
         let target = Target::File(path.clone());
+        // Only notes share their text between tabs: two tabs of another file would save over each other.
+        if path.kind() != FileKind::Note
+            && let Some(open) = self.tab_of(&target)
+        {
+            return self.activate(open, window, cx);
+        }
         let Some((kind, save)) = self.build_view(&target, false, window, cx) else { return };
         if new_tab {
             self.push_tab(target, kind, save, group, window, cx);

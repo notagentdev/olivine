@@ -499,3 +499,26 @@ fn a_mutation_requested_during_a_git_run_is_dropped(cx: &mut TestAppContext) {
     click_on(cx, "git-push");
     assert!(remote_note(&fixture).contains("commit me "));
 }
+
+#[gpui::test]
+fn a_pull_brings_the_settings_and_a_later_change_keeps_them(cx: &mut TestAppContext) {
+    let fixture = repo(true, enabled_config());
+    clone_remote(&fixture);
+    let (workspace, cx) = launch(cx, &fixture, true);
+    let clone = fixture.dir.path().join("clone");
+    let mut pulled = enabled_config();
+    pulled.git.on = false;
+    pulled.daily.format = "DD.MM.YYYY".into();
+    pulled.save(&Vault::open(&clone).unwrap()).unwrap();
+    push_from_clone(&fixture, "with settings\n");
+
+    command(cx, "Git: Pull");
+    assert_eq!(disk(&fixture, "a.md"), "with settings\n");
+    command(cx, "Git: Commit all");
+    assert_eq!(status(cx, &workspace).as_deref(), Some("Git is off."), "the pulled setting holds at once");
+
+    command(cx, "Toggle Git");
+    assert_saved_git(&fixture, true);
+    let saved = VaultConfig::load(&Vault::open(&fixture.root).unwrap());
+    assert_eq!(saved.daily.format, "DD.MM.YYYY", "the pulled format is not written over");
+}

@@ -46,7 +46,7 @@ fn a_results_view_can_open_a_task_even_after_query_diagnostics(cx: &mut TestAppC
     results.update(cx, |_, cx| cx.emit(TaskEvent::Open { path: path("a.md"), line: Some(1), new_tab: true }));
     repaint(cx);
     assert_eq!(text(cx, &ws).as_deref(), Some(source));
-    cx.read(|app| assert_eq!(ws.read(app).note_for_test().unwrap().read(app).selection().start, "東京\n".len()));
+    cx.read(|app| assert_eq!(ws.read(app).note_for_test().unwrap().read(app).selection().start, "東京\n- [ ] ".len()));
 }
 
 #[gpui::test]

@@ -725,6 +725,24 @@ impl SettingsView {
         self.editor(id).map(|editor| editor.read(cx).text().to_string()).unwrap_or_default()
     }
 
+    /// Takes the settings of the vault as they are now. A field the user is typing in keeps its text.
+    pub(crate) fn sync_config(&mut self, config: &VaultConfig, cx: &mut Context<Self>) {
+        let old = std::mem::replace(&mut self.config, config.clone());
+        for (id, editor) in &self.fields {
+            let (before, now) = (text_of(*id, &old), text_of(*id, config));
+            if before != now && editor.read(cx).text() == before {
+                editor.update(cx, |editor, cx| editor.set_text(now, cx));
+            }
+        }
+        if new_place(&old) != new_place(config) {
+            self.new_place = new_place(config);
+        }
+        if attachment_place(&old) != attachment_place(config) {
+            self.attachment_place = attachment_place(config);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn sync_git_enabled(&mut self, on: bool, cx: &mut Context<Self>) {
         self.config.git.on = on;
         cx.notify();

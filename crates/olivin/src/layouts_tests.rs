@@ -507,3 +507,24 @@ fn broken_files_stay_until_their_layout_changes(cx: &mut TestAppContext) {
     keys(view, "secondary-enter");
     assert_eq!(disk(&fixture, BACKUP), "[]");
 }
+
+#[gpui::test]
+fn a_task_view_in_front_does_not_lose_the_layout(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
+    let (ws, view) = open(cx, &fixture, &["a.md", "b.md"]);
+    command(view, "Tasks: Open agenda");
+    assert_eq!(titles(view, &ws), ["a", "b", "Agenda"]);
+    let saved = current(view, &ws);
+    assert_eq!(saved["groups"][0]["tabs"].as_array().map(Vec::len), Some(2));
+    assert!(saved["groups"][0]["active"].as_u64().is_none_or(|active| active < 2), "{saved}");
+}
+
+#[gpui::test]
+fn a_layout_with_an_active_tab_that_was_not_saved_still_loads(cx: &mut TestAppContext) {
+    let mut saved = layout(&["a.md", "b.md"]);
+    saved["groups"][0]["active"] = json!(2);
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two"), (LAST, &saved.to_string())]);
+    let (ws, view) = open(cx, &fixture, &[]);
+    assert_eq!(titles(view, &ws), ["a", "b"]);
+    assert_eq!(active_path(view, &ws).as_deref(), Some("b.md"));
+}

@@ -66,7 +66,8 @@ impl GroupLayout {
             .collect::<Option<_>>()?;
         let active = match value.get("active")? {
             Value::Null if tabs.is_empty() => None,
-            value => Some(index(value).filter(|at| *at < tabs.len())?),
+            // A tab that was not saved may have been counted: that is no reason to lose the others.
+            value => Some(index(value)?.min(tabs.len().checked_sub(1)?)),
         };
         let pinned = value.get("pinned").and_then(index).unwrap_or_default().min(tabs.len());
         ((0. ..=1.).contains(&share) && (0. ..=1.).contains(&height)).then_some(Self {
