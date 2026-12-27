@@ -190,6 +190,7 @@ icons![
     ("unfold" => Unfold),
     ("unpin" => Unpin),
     ("versions" => Versions),
+    ("wand" => Wand),
     ("warning" => Warning),
     ("whole-word" => WholeWord),
     ("window" => Window),

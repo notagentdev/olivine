@@ -45,11 +45,25 @@ pub struct GraphOptions {
     pub attachments: bool,
     /// Notes and canvases that have no edge at all.
     pub orphans: bool,
+    /// For [`LinkIndex::local_graph`]: links that lead to the centre or on to it.
+    pub incoming: bool,
+    /// For `local_graph`: links that lead away from the centre.
+    pub outgoing: bool,
+    /// For `local_graph`: links between the notes around the centre that lie on no way from it.
+    pub neighbours: bool,
 }
 
 impl Default for GraphOptions {
     fn default() -> Self {
-        Self { unresolved: true, tags: false, attachments: false, orphans: true }
+        Self {
+            unresolved: true,
+            tags: false,
+            attachments: false,
+            orphans: true,
+            incoming: true,
+            outgoing: true,
+            neighbours: true,
+        }
     }
 }
 

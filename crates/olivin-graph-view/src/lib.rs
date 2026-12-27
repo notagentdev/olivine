@@ -5,7 +5,10 @@
 //! click. It redraws every frame while the layout moves or a drag is in
 //! progress, and not at all once the graph has come to rest.
 
+mod lapse;
 mod plain;
+
+pub use lapse::{TIME_LAPSE_SPEEDS, TimeLapse};
 
 use std::{
     cell::{Cell, RefCell},
@@ -326,6 +329,8 @@ pub struct GraphView {
     camera_moving: bool,
     /// Counts camera inputs, so an older quiet timer cannot end a newer motion.
     camera_epoch: u64,
+    /// The time-lapse while one is shown: the graph as it was at a time.
+    lapse: Option<lapse::Lapse>,
     meter: Rc<RefCell<Meter>>,
 }
 
@@ -362,6 +367,7 @@ impl GraphView {
             following_done: false,
             camera_moving: false,
             camera_epoch: 0,
+            lapse: None,
             meter: Rc::new(RefCell::new(Meter::new())),
         }
     }
@@ -404,6 +410,10 @@ impl GraphView {
             self.fitting = true;
         }
         self.scene = Rc::new(scene);
+        if let Some(lapse) = &mut self.lapse {
+            lapse.arrange(&self.scene);
+            lapse.rebuild(&self.scene);
+        }
         self.group_colors = Rc::new(group_colors(&self.scene, &self.groups));
         self.labels.borrow_mut().clear();
         self.hovered = None;
@@ -415,6 +425,60 @@ impl GraphView {
 
     pub fn display(&self) -> GraphDisplay {
         self.display
+    }
+
+    /// Shows how the graph grew: with `Some(times)`, the time of each node by its id (the app
+    /// gives the creation time of its file), only the nodes made up to the time of the
+    /// time-lapse and the links with both ends among them are drawn. The time-lapse starts
+    /// at its first time, paused. A node without a time comes with the first node it is
+    /// linked to that has one. `None` ends the time-lapse: the whole graph is back.
+    /// The time of a node and the graph may change while it runs.
+    pub fn set_time_lapse(&mut self, times: Option<HashMap<String, std::time::SystemTime>>, cx: &mut Context<Self>) {
+        self.lapse = times.map(|times| lapse::Lapse::new(times, &self.scene));
+        cx.notify();
+    }
+
+    /// Where the time-lapse stands; `None` while the whole graph is shown.
+    pub fn time_lapse(&self) -> Option<TimeLapse> {
+        self.lapse.as_ref().map(|lapse| lapse.state(&self.scene))
+    }
+
+    /// Plays the time-lapse or pauses it. Playing from its end starts again from its first
+    /// time; at its end it pauses by itself.
+    pub fn set_time_lapse_playing(&mut self, playing: bool, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        if let Some(lapse) = &mut self.lapse {
+            lapse.set_playing(playing, now, &self.scene);
+            cx.notify();
+        }
+    }
+
+    /// Shows the time `fraction` of the way from the first time to the last: 0.0 to 1.0, a
+    /// value outside is the nearer end.
+    pub fn set_time_lapse_position(&mut self, fraction: f32, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        if let Some(lapse) = &mut self.lapse {
+            lapse.seek(fraction, now, &self.scene);
+            cx.notify();
+        }
+    }
+
+    /// How fast the time-lapse plays: 1.0 plays all of it in 30 seconds. A number that is
+    /// not above zero is taken as 1.0.
+    pub fn set_time_lapse_speed(&mut self, speed: f32, cx: &mut Context<Self>) {
+        if let Some(lapse) = &mut self.lapse {
+            lapse.set_speed(speed);
+            cx.notify();
+        }
+    }
+
+    /// Plays `passed` of the time-lapse's own clock at once; a frame does this with the time
+    /// that went by since the last one.
+    pub fn advance_time_lapse(&mut self, passed: std::time::Duration, cx: &mut Context<Self>) {
+        if let Some(lapse) = &mut self.lapse {
+            lapse.advance(passed, &self.scene);
+            cx.notify();
+        }
     }
 
     /// Applies display settings; values outside their ranges are clamped.
@@ -557,6 +621,7 @@ impl GraphView {
     /// moving, the camera follows it, or a drag is in progress.
     fn animating(&self, snapshot: Option<&Snapshot>) -> bool {
         self.drag.is_some()
+            || self.lapse.as_ref().is_some_and(|lapse| lapse.playing)
             || self.fitting
             || self.camera_moving
             || self.pending_forces.is_some()
@@ -565,14 +630,15 @@ impl GraphView {
 
     fn hit(&self, view: Vec2, viewport: Vec2) -> Option<u32> {
         let snapshot = self.layout.as_ref()?.snapshot();
-        plain::hit_test(
+        let frame = self.lapse.as_ref().map(|lapse| lapse.frame.clone());
+        plain::hit_test_among(
             &snapshot.positions,
             &self.scene.radii,
             self.camera,
             viewport,
             view,
-            plain::HIT_TOLERANCE,
-            self.display.node_size,
+            (plain::HIT_TOLERANCE, self.display.node_size),
+            |node| frame.as_ref().is_none_or(|frame| frame.is_there(node)),
         )
     }
 
@@ -643,6 +709,11 @@ impl GraphView {
         // GPUI can remove shift from a keystroke that produced a symbol like `+`.
         let shift = modifiers.shift || window.modifiers().shift;
         let key = if shift && key.key == "_" { "-" } else { &key.key };
+        if key == "escape" && self.lapse.is_some() {
+            self.set_time_lapse(None, cx);
+            cx.stop_propagation();
+            return;
+        }
         if let Some(camera) = plain::key_camera(self.camera, self.viewport(), key, shift) {
             self.set_camera(camera, cx);
             cx.stop_propagation();
@@ -746,6 +817,8 @@ struct Paint {
     colors: PaintColors,
     bounds: Rc<Cell<Option<Rect>>>,
     meter: Rc<RefCell<Meter>>,
+    /// What the time-lapse shows, while one runs.
+    lapse: Option<Rc<lapse::LapseFrame>>,
     /// Every edge of the graph is drawn, not just the ones that fit the
     /// budget: the frame at rest.
     full_detail: bool,
@@ -783,7 +856,8 @@ impl Paint {
 
     #[inline]
     fn radius(&self, node: usize) -> f32 {
-        plain::scaled_radius(&self.scene.radii, node, self.display.node_size)
+        let grown = self.lapse.as_ref().map_or(1.0, |lapse| lapse.scale(node));
+        plain::scaled_radius(&self.scene.radii, node, self.display.node_size) * grown
     }
 
     fn draw_graph(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
@@ -808,15 +882,16 @@ impl Paint {
             plain::moving_budgets(viewport, self.display.arrows)
         };
         let ranked = !self.full_detail && heads_left > 0;
+        let (rank, slots) = match &self.lapse {
+            Some(lapse) => (&lapse.rank, &lapse.slots),
+            None => (&self.scene.edge_rank, &self.scene.slots),
+        };
         let mut chosen = match &self.snapshot {
-            Some(snapshot) if !self.full_detail => plain::select_edges(
-                &self.scene.edge_rank,
-                &self.scene.edges,
-                &snapshot.positions,
-                world,
-                link_budget,
-                |node| self.keeps_edges_of(node),
-            ),
+            Some(snapshot) if !self.full_detail => {
+                plain::select_edges(rank, &self.scene.edges, &snapshot.positions, world, link_budget, |node| {
+                    self.keeps_edges_of(node)
+                })
+            }
             _ => None,
         };
         // Only heads need rank order; preserve document order otherwise.
@@ -824,7 +899,7 @@ impl Paint {
             chosen.sort_unstable();
         }
         let budgeted = chosen.is_some();
-        let all_slots = if ranked { &self.scene.edge_rank } else { &self.scene.slots };
+        let all_slots = if ranked { rank } else { slots };
 
         // All edges of one colour go into one path as plain triangles: one
         // draw call, no tessellator, no 65k-vertex limit (see `docs/gpui.md`).
@@ -905,6 +980,9 @@ impl Paint {
         let mut nodes_drawn = 0;
         for node in 0..self.scene.len() {
             let index = node as u32;
+            if self.lapse.as_ref().is_some_and(|lapse| !lapse.is_there(node)) {
+                continue;
+            }
             let Some(position) = self.position(index) else {
                 continue;
             };
@@ -970,7 +1048,8 @@ impl Paint {
         let camera = self.camera;
         let viewport = Vec2::new(bounds.size.width.into(), bounds.size.height.into());
         let visible = camera.visible_world(viewport);
-        let labels = plain::select_labels(&self.scene.label_order, &snapshot.positions, visible, self.hovered);
+        let order = self.lapse.as_ref().map_or(&self.scene.label_order, |lapse| &lapse.labels);
+        let labels = plain::select_labels(order, &snapshot.positions, visible, self.hovered);
         for node in labels {
             // Already drawn at full opacity in the graph layer.
             if Some(node) == self.hovered {
@@ -1253,6 +1332,10 @@ impl Render for GraphView {
             }
         }
 
+        if let Some(lapse) = &mut self.lapse {
+            lapse.tick(cx.background_executor().now(), &self.scene);
+        }
+
         // Only ask for the next frame while something actually changes.
         let moving = self.animating(snapshot.as_deref());
         if moving {
@@ -1279,6 +1362,7 @@ impl Render for GraphView {
             colors,
             bounds: self.bounds.clone(),
             meter: self.meter.clone(),
+            lapse: self.lapse.as_ref().map(|lapse| lapse.frame.clone()),
             full_detail: !moving,
         });
 
@@ -2677,4 +2761,6 @@ mod ui_tests {
             "olivin stress: at rest: draw_graph edges {rest_edges:.2} ms, nodes {rest_nodes:.2} ms, whole paint {rest_whole:.2} ms"
         );
     }
+
+    mod time_lapse_tests;
 }

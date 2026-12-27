@@ -167,6 +167,7 @@ pub fn edge_visible(a: Vec2, b: Vec2, world: Rect) -> bool {
 
 /// The node under `view` (view pixels), nearest first, within its drawn radius
 /// plus `tolerance` view pixels.
+#[cfg(test)]
 pub fn hit_test(
     positions: &[Vec2],
     radii: &[f32],
@@ -176,8 +177,25 @@ pub fn hit_test(
     tolerance: f32,
     node_size: f32,
 ) -> Option<u32> {
+    hit_test_among(positions, radii, camera, viewport, view, (tolerance, node_size), |_| true)
+}
+
+/// As [`hit_test`], for the nodes `there` accepts: a node the time-lapse has not shown yet
+/// cannot be hit.
+pub fn hit_test_among(
+    positions: &[Vec2],
+    radii: &[f32],
+    camera: Camera,
+    viewport: Vec2,
+    view: Vec2,
+    (tolerance, node_size): (f32, f32),
+    there: impl Fn(usize) -> bool,
+) -> Option<u32> {
     let mut hit: Option<(u32, f32)> = None;
     for (index, &position) in positions.iter().enumerate() {
+        if !there(index) {
+            continue;
+        }
         let radius = scaled_radius(radii, index, node_size);
         let reach = screen_radius(radius, camera.zoom) + tolerance;
         let distance = (camera.world_to_view(position, viewport) - view).length_squared();

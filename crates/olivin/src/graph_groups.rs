@@ -110,6 +110,9 @@ impl GraphFile {
                 unresolved: flag(filters, "unresolved", options.unresolved),
                 orphans: flag(filters, "orphans", options.orphans),
                 attachments: flag(filters, "attachments", options.attachments),
+                incoming: flag(filters, "incoming", options.incoming),
+                outgoing: flag(filters, "outgoing", options.outgoing),
+                neighbours: flag(filters, "neighbours", options.neighbours),
             },
             term: text(filters, "search"),
             groups: self.groups(),
@@ -217,6 +220,9 @@ fn filters_value(settings: &GraphSettings) -> Value {
         "unresolved": settings.options.unresolved,
         "orphans": settings.options.orphans,
         "attachments": settings.options.attachments,
+        "incoming": settings.options.incoming,
+        "outgoing": settings.options.outgoing,
+        "neighbours": settings.options.neighbours,
         "search": settings.term,
     })
 }
@@ -329,7 +335,13 @@ mod tests {
 
     fn settings() -> GraphSettings {
         GraphSettings {
-            options: GraphOptions { tags: true, unresolved: false, orphans: false, attachments: true },
+            options: GraphOptions {
+                tags: true,
+                unresolved: false,
+                orphans: false,
+                attachments: true,
+                ..GraphOptions::default()
+            },
             term: "alpha".to_owned(),
             groups: vec![
                 GraphGroup { query: "path:Projects".to_owned(), hue: Hue::Blue },

@@ -500,7 +500,8 @@ fn graph_is_the_same_every_time() {
             ("c.md", note(&[])),
         ],
     );
-    let options = GraphOptions { unresolved: true, tags: true, attachments: true, orphans: true };
+    let options =
+        GraphOptions { unresolved: true, tags: true, attachments: true, orphans: true, ..GraphOptions::default() };
     assert_eq!(index.graph(&options), index.graph(&options));
 }
 
@@ -528,7 +529,8 @@ fn incremental_updates_agree_with_a_fresh_index() {
     let fresh =
         index_of(&["c.md", "img.png"], &[("a.md", note_with(&[], &["rust"], &["b", "c"])), ("b.md", note(&["a"]))]);
 
-    let options = GraphOptions { unresolved: true, tags: true, attachments: true, orphans: true };
+    let options =
+        GraphOptions { unresolved: true, tags: true, attachments: true, orphans: true, ..GraphOptions::default() };
     assert_eq!(index.graph(&options), fresh.graph(&options));
     assert_eq!(index.graph(&GraphOptions::default()), fresh.graph(&GraphOptions::default()));
     for target in ["a", "b", "c", "img.png", "img", "missing", "", "One", "A.md"] {
@@ -1041,8 +1043,8 @@ fn local_graph_agrees_with_the_whole_graph() {
     );
     for options in [
         GraphOptions::default(),
-        GraphOptions { unresolved: true, tags: true, attachments: true, orphans: true },
-        GraphOptions { unresolved: false, tags: false, attachments: false, orphans: false },
+        GraphOptions { unresolved: true, tags: true, attachments: true, orphans: true, ..GraphOptions::default() },
+        GraphOptions { unresolved: false, tags: false, attachments: false, orphans: false, ..GraphOptions::default() },
     ] {
         for center in ["a.md", "b.md", "c.md", "e.md"] {
             for depth in 0..4 {
@@ -1057,6 +1059,80 @@ fn local_graph_is_the_same_every_time() {
     let index = star_index();
     let options = GraphOptions::default();
     assert_eq!(index.local_graph(&path("one.md"), 2, &options), index.local_graph(&path("one.md"), 2, &options));
+}
+
+/// `c` in the middle: `a` and `x` lead to it (`x` through `a`), it leads to `b` and on to `y`,
+/// and `a` links to `b`, a link that is on no way from `c` and none to it.
+fn directions_index() -> LinkIndex {
+    index_of(
+        &[],
+        &[
+            ("a.md", note(&["c", "b"])),
+            ("b.md", note(&["y"])),
+            ("c.md", note(&["b"])),
+            ("x.md", note(&["a"])),
+            ("y.md", note(&[])),
+        ],
+    )
+}
+
+fn directions(incoming: bool, outgoing: bool, neighbours: bool) -> GraphData {
+    let options = GraphOptions { incoming, outgoing, neighbours, ..GraphOptions::default() };
+    directions_index().local_graph(&path("c.md"), 2, &options)
+}
+
+#[test]
+fn local_graph_with_every_switch_on_is_the_graph_of_before() {
+    let graph = directions(true, true, true);
+    assert_eq!(ids(&graph), ["a.md", "b.md", "c.md", "x.md", "y.md"]);
+    assert_eq!(
+        edge_pairs(&graph),
+        [("a.md", "b.md"), ("a.md", "c.md"), ("a.md", "x.md"), ("b.md", "c.md"), ("b.md", "y.md")]
+    );
+    assert_degrees(&graph);
+}
+
+#[test]
+fn local_graph_incoming_links_alone() {
+    let graph = directions(true, false, false);
+    assert_eq!(ids(&graph), ["a.md", "c.md", "x.md"]);
+    assert_eq!(edge_pairs(&graph), [("a.md", "c.md"), ("a.md", "x.md")]);
+    assert_degrees(&graph);
+}
+
+#[test]
+fn local_graph_outgoing_links_alone() {
+    let graph = directions(false, true, false);
+    assert_eq!(ids(&graph), ["b.md", "c.md", "y.md"]);
+    assert_eq!(edge_pairs(&graph), [("b.md", "c.md"), ("b.md", "y.md")]);
+    assert_degrees(&graph);
+}
+
+#[test]
+fn local_graph_neighbour_links_need_a_way_from_the_centre() {
+    // Alone they reach nothing from the centre.
+    assert_eq!(ids(&directions(false, false, true)), ["c.md"]);
+    assert_eq!(ids(&directions(false, false, false)), ["c.md"]);
+
+    let with_incoming = directions(true, false, true);
+    assert_eq!(ids(&with_incoming), ["a.md", "b.md", "c.md", "x.md"]);
+    assert_eq!(edge_pairs(&with_incoming), [("a.md", "b.md"), ("a.md", "c.md"), ("a.md", "x.md")]);
+
+    let with_outgoing = directions(false, true, true);
+    assert_eq!(ids(&with_outgoing), ["a.md", "b.md", "c.md", "y.md"]);
+    assert_eq!(edge_pairs(&with_outgoing), [("a.md", "b.md"), ("b.md", "c.md"), ("b.md", "y.md")]);
+
+    let without = directions(true, true, false);
+    assert_eq!(edge_pairs(&without), [("a.md", "c.md"), ("a.md", "x.md"), ("b.md", "c.md"), ("b.md", "y.md")]);
+    assert_degrees(&without);
+}
+
+#[test]
+fn local_graph_without_links_keeps_the_centre_only_while_orphans_are_wanted() {
+    let options = GraphOptions { incoming: false, outgoing: false, neighbours: false, ..GraphOptions::default() };
+    assert_eq!(ids(&directions_index().local_graph(&path("c.md"), 2, &options)), ["c.md"]);
+    let none = GraphOptions { orphans: false, ..options };
+    assert!(directions_index().local_graph(&path("c.md"), 2, &none).nodes.is_empty());
 }
 
 // ------------------------------------------------- benchmarks
