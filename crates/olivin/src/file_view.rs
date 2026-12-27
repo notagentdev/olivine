@@ -10,7 +10,7 @@ use gpui::{
     App, Context, Image, ImageFormat, ImageSource, IntoElement, ObjectFit, Render, RenderImage, Subscription, Window,
     canvas, div, img, prelude::*, px,
 };
-use olivin_core::{FileKind, VaultPath};
+use olivin_core::{Camera, FileKind, VaultPath, Vec2};
 use olivin_pdf::layout::Position;
 use olivin_pdf::links::Fragment;
 use olivin_pdf_view::{Highlight, Options, PdfEvent, PdfView};
@@ -291,6 +291,7 @@ pub(crate) struct FileView {
     content: Content,
     /// Whether the picture is shown in its own size (a click changes it).
     own_size: bool,
+    wheel_zoom: Option<f32>,
     /// The size of the tab, as it was drawn last.
     tab: (f32, f32),
     /// Bumped by every read, so an answer nobody waits for is dropped.
@@ -316,6 +317,7 @@ impl FileView {
             size: 0,
             content: Content::Loading,
             own_size: false,
+            wheel_zoom: None,
             tab: (0., 0.),
             job: 0,
             _release: release,
@@ -421,16 +423,58 @@ impl FileView {
         cx.open_with_system(&path);
     }
 
+    fn picture_dimensions(&self, picture: &Picture) -> (f32, f32) {
+        match self.wheel_zoom {
+            Some(zoom) => (picture.width * zoom, picture.height * zoom),
+            None => picture_size((picture.width, picture.height), self.tab, self.own_size),
+        }
+    }
+
+    fn zoom_picture(&mut self, event: &gpui::ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // Leave precise two-finger scrolling to the scroller unless the shortcut key is held.
+        if matches!(event.delta, gpui::ScrollDelta::Pixels(_)) && !event.modifiers.secondary() {
+            return;
+        }
+        let Content::Picture(picture) = &self.content else { return };
+        let delta = f32::from(event.delta.pixel_delta(px(20.)).y);
+        let (width, height) = self.picture_dimensions(picture);
+        if delta == 0. || !delta.is_finite() || width <= 0. || height <= 0. {
+            return;
+        }
+        let viewport = Vec2::new(self.tab.0, self.tab.1);
+        let margin = |tab: f32, picture: f32| ((tab - picture) * 0.5).max(MARGIN);
+        let origin =
+            Vec2::new(margin(self.tab.0, width), margin(self.tab.1, height)) + olivin_ui::to_vec2(self.scroll.offset());
+        let zoom = width / picture.width;
+        let mut camera = Camera { zoom, center: (viewport * 0.5 - origin) / zoom };
+        let cursor = olivin_ui::to_vec2(event.position - self.scroll.bounds().origin);
+        camera.zoom_about(cursor, viewport, (delta * 0.0025).exp());
+        let top = camera.world_to_view(Vec2::ZERO, viewport);
+        let offset = |tab: f32, side: f32, start: f32| {
+            let overflow = (side * camera.zoom + 2. * MARGIN - tab).max(0.);
+            (start - MARGIN).clamp(-overflow, 0.)
+        };
+        self.scroll.set_offset(olivin_ui::to_point(Vec2::new(
+            offset(self.tab.0, picture.width, top.x),
+            offset(self.tab.1, picture.height, top.y),
+        )));
+        self.wheel_zoom = Some(camera.zoom);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     fn picture(&self, picture: &Picture, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let (width, height) = picture_size((picture.width, picture.height), self.tab, self.own_size);
+        let (width, height) = self.picture_dimensions(picture);
         let shown = named(div(), "file-picture")
             .flex_none()
             .w(px(width))
             .h(px(height))
             .cursor_pointer()
+            .on_scroll_wheel(cx.listener(Self::zoom_picture))
             .child(img(ImageSource::Render(picture.image.clone())).size_full().object_fit(ObjectFit::Fill))
             .on_click(cx.listener(|this, _, _, cx| {
-                this.own_size = !this.own_size;
+                this.own_size = this.wheel_zoom.take().is_none() && !this.own_size;
+                this.scroll.set_offset(Default::default());
                 cx.notify();
             }));
         // Centred only where it fits: a picture larger than the tab starts at the edge, so all of it can be scrolled to.

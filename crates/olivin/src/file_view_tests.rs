@@ -303,3 +303,40 @@ fn an_svg_is_a_picture_of_its_own_size(cx: &mut TestAppContext) {
     show(cx, &ws, "v.svg");
     assert_eq!(picture(cx, &ws), Some((30., 10.)));
 }
+
+#[gpui::test]
+fn picture_wheel_zoom_anchors_the_pointer_and_click_returns_to_fit(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollWheelEvent, TouchPhase};
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    put(&fixture, "photo.png", &png(2000, 1500));
+    let (ws, cx) = open(cx, &fixture, &["a.md"]);
+    show(cx, &ws, "photo.png");
+    repaint(cx);
+    let fitted = bounds(cx, "file-picture");
+    let position = bounds(cx, "file-scroll").center() + point(px(40.), px(20.));
+    let wheel = |cx: &mut VisualTestContext, delta| {
+        cx.simulate_event(ScrollWheelEvent {
+            position,
+            delta,
+            modifiers: Modifiers::none(),
+            touch_phase: TouchPhase::Moved,
+        });
+        repaint(cx);
+    };
+    wheel(cx, ScrollDelta::Lines(point(0., 20.)));
+    let enlarged = bounds(cx, "file-picture");
+    assert!(enlarged.size.width > fitted.size.width);
+    let factor = f32::from(enlarged.size.width) / f32::from(fitted.size.width);
+    let anchored = enlarged.origin + (position - fitted.origin) * factor;
+    assert!((anchored.x - position.x).abs() < px(2.));
+    assert!((anchored.y - position.y).abs() < px(2.));
+    wheel(cx, ScrollDelta::Pixels(point(px(0.), px(-40.))));
+    let scrolled = bounds(cx, "file-picture");
+    assert_eq!(scrolled.size, enlarged.size);
+    assert!(scrolled.origin.y < enlarged.origin.y);
+    wheel(cx, ScrollDelta::Lines(point(0., -5.)));
+    assert!(bounds(cx, "file-picture").size.width < enlarged.size.width);
+    cx.simulate_click(position, Modifiers::none());
+    repaint(cx);
+    assert_eq!(bounds(cx, "file-picture"), fitted);
+}
