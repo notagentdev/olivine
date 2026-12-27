@@ -180,7 +180,7 @@ are like file rows.
 button (`SettingsGear`). Open it is 240 wide: a title row "Filters" with a close icon; one row of 28 per switch with
 its label and, at the right, a toggle of 34 × 18, fully round, `control` when off and `accent` when on, with a round
 knob of 14 in `on_accent` (on) or `text_muted` (off) (m); then the choice between the whole vault and the open note
-as two segments, and for the note the depth 1 to 3 as three segments: the chosen segment `accent` with `on_accent`,
+as two segments, and for the note the depth: 1, 2, 3, the chosen one when it is deeper, and "+" for one more: the chosen segment `accent` with `on_accent`,
 the others `control` (c).
 
 Below the filters, a title row "Groups" and one row of 28 per group: a round colour dot of 14, the search term of
@@ -265,7 +265,7 @@ chosen (c) unless marked; Obsidian has these elements (o) and its own values are
 | Front matter | `---` … `---` at the start | Like a code block, text `text_muted`. |
 | Table | rows of cells between `\|` | See "Tables". |
 | Image | `![alt](path or url)`, `![[image.png]]`, with `\|300` or `\|300x200` for a size (o: "Embed files") | The picture below its line, at its size, at most the width of the column, `RADIUS_S`. With a width only, the height follows the picture's proportions. A picture that cannot be loaded: a box with the name in `text_muted`. A picture from the web is not fetched (c: the app makes no network requests): a box with the URL, and a click on it opens the URL with the system. |
-| Embedded note | `![[Note]]`, `![[Note#Heading]]` | Below its line, a box with a bar of 2 in `accent` at the left: the name of the note in `text_muted`, `FONT_UI_SMALL`, then the text of the note (or of that section), formatted, at most 400 high, cut off below; it cannot be edited there. A click on the name opens the note. |
+| Embedded note | `![[Note]]`, `![[Note#Heading]]` | Below its line, a box with a bar of 2 in `accent` at the left: the name of the note in `text_muted`, `FONT_UI_SMALL`, then the text of the note (or of that section), formatted, as high as the text; it cannot be edited there. A click on the name opens the note. |
 | Other embeds | audio, PDF, a whiteboard, a search | A box with the file's name; a click opens the file. |
 | An embed alone on its line | `![[image.png]]` with nothing else on the line | The line's own text is hidden while the caret and the selection are not on the line (rule 2): only the picture or the box is drawn. An embed inside a line of text is drawn as a link, and its picture or box below the line. A picture or box is not drawn for an embed in a list item, a quote, a callout or a table, nor inside an embedded note: there the embed is a link (c: not built). |
 | Diagram | a code block with the language `mermaid` | A code block. |

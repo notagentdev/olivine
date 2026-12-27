@@ -5,7 +5,6 @@ use gpui::{Context, Div, div, prelude::*};
 
 use super::{Item, SettingsEvent, SettingsView};
 use crate::commands::actions::About;
-use crate::settings::MAX_BACKGROUND_WIDGETS;
 
 impl SettingsView {
     pub(super) fn general_items(&self, cx: &mut Context<Self>) -> Vec<Item> {
@@ -74,6 +73,6 @@ impl SettingsView {
             .gap_2()
             .child(step("settings-background-widgets-less", "−", now.saturating_sub(1), cx))
             .child(named(div(), "settings-background-widgets-value").child(now.to_string()))
-            .child(step("settings-background-widgets-more", "+", (now + 1).min(MAX_BACKGROUND_WIDGETS), cx))
+            .child(step("settings-background-widgets-more", "+", now.saturating_add(1), cx))
     }
 }

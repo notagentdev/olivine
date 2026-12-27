@@ -236,8 +236,6 @@ const GRAPH_SEARCH_DELAY: Duration = Duration::from_millis(200);
 const MODAL_TOP: f32 = 96.;
 /// How many commands are promoted after being run from the palette.
 const RECENT_COMMANDS: usize = 5;
-/// How many files the quick switcher is offered at most.
-const SWITCHER_LIMIT: usize = 50;
 
 /// What the workspace tells the rest of the app.
 pub enum WorkspaceEvent {
@@ -1661,7 +1659,7 @@ impl Workspace {
                 }
             }
             GraphBarEvent::Mode(mode) => self.graph_mode = *mode,
-            GraphBarEvent::Depth(depth) => self.graph_depth = (*depth).clamp(1, graph_bar::DEPTH_MAX),
+            GraphBarEvent::Depth(depth) => self.graph_depth = (*depth).max(1),
             GraphBarEvent::Search(term) => return self.graph_searched(term.clone(), cx),
             GraphBarEvent::Arrows(on) => self.graph_settings.display.arrows = *on,
             GraphBarEvent::Value(knob, value) => {
@@ -2201,7 +2199,7 @@ impl Workspace {
             && switcher.read(cx).is_quick()
         {
             let query = switcher.read(cx).query(cx);
-            let matches = self.session.switcher_matches(&query, SWITCHER_LIMIT);
+            let matches = self.session.switcher_matches(&query, usize::MAX);
             switcher.update(cx, |switcher, cx| switcher.set_matches(matches, cx));
         }
         if let Some(view) = &self.settings_view {
@@ -2214,7 +2212,7 @@ impl Workspace {
     }
 
     fn apply_font_size(&mut self, size: u32, cx: &mut Context<Self>) {
-        self.font_size = size.clamp(settings::MIN_FONT_SIZE, settings::MAX_FONT_SIZE);
+        self.font_size = size.max(settings::MIN_FONT_SIZE);
         let scale = self.note_scale();
         for tab in &self.tabs {
             if let TabKind::Note(view) = &tab.kind {
@@ -2251,7 +2249,7 @@ impl Workspace {
     /// Gives every open note the strict line breaks and the width of a tab.
     fn apply_line_settings(&mut self, strict: bool, width: u8, cx: &mut Context<Self>) {
         self.strict_line_breaks = strict;
-        self.indent_visual_width = width.clamp(settings::MIN_INDENT_WIDTH, settings::MAX_INDENT_WIDTH);
+        self.indent_visual_width = width.max(settings::MIN_INDENT_WIDTH);
         let width = self.indent_visual_width;
         for tab in &self.tabs {
             if let TabKind::Note(view) = &tab.kind {
@@ -2870,7 +2868,7 @@ impl Workspace {
     fn switcher_event(&mut self, event: &SwitcherEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             SwitcherEvent::Query(text) => {
-                let matches = self.session.switcher_matches(text, SWITCHER_LIMIT);
+                let matches = self.session.switcher_matches(text, usize::MAX);
                 if let Some(switcher) = self.switcher.clone() {
                     switcher.update(cx, |switcher, cx| switcher.set_matches(matches, cx));
                 }

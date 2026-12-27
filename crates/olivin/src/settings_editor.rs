@@ -5,7 +5,7 @@ use olivin_editor::Mode;
 
 use super::{Item, SettingsEvent, SettingsView, button_group};
 use crate::named;
-use crate::settings::{MAX_INDENT_WIDTH, MIN_INDENT_WIDTH};
+use crate::settings::MIN_INDENT_WIDTH;
 
 impl SettingsView {
     #[cfg(test)]
@@ -237,7 +237,7 @@ impl SettingsView {
 
     fn indent_stepper(&self, cx: &mut Context<Self>) -> Div {
         let less = self.indent_visual_width.saturating_sub(1).max(MIN_INDENT_WIDTH);
-        let more = (self.indent_visual_width + 1).min(MAX_INDENT_WIDTH);
+        let more = self.indent_visual_width.saturating_add(1);
         div()
             .flex()
             .items_center()

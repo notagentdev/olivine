@@ -623,7 +623,7 @@ pub enum DiskChange { Ignore, Reload, Conflict }
 - `Sidebar` owns which folders are expanded. `set_entries` keeps that state and the scroll position. `set_active` marks one row, expands its parent folders and scrolls it into view.
 - Sidebar menu: a click with the right mouse button on a row opens a small menu at the pointer. On a file: Rename, Delete, and "Add to whiteboard" while `set_board_open(true)`. On a folder: New note here, New folder here, Rename, Delete. On the empty space below the rows: New note, New folder. A choice emits the event (`NewNoteIn(None)` / `NewFolderIn(None)` for the vault root) and closes the menu; so does a click elsewhere or `escape`, without an event.
 - Sidebar rename: Rename, or `begin_rename`, turns the row into an input field holding the name without its extension, all of it selected. `enter` emits `Rename { from, name }` with the trimmed text, if it is not empty and not the old name; `escape` or a click elsewhere ends it without an event. The sidebar does not check the name and does not touch the vault: the workspace does, and reports a refusal in the status bar.
-- `Switcher`: an input field and below it the matches it was last given, at most 50 rows: file name without `.md` with the matched characters marked, the folder muted. Every change of the field emits `Query(text)`, and so does the moment the switcher is shown; the workspace answers with `set_matches`. `down` / `up` move the marked row and wrap around; `enter` emits `Open` for the marked row, or `Create(text)` when there is no match and the text is not blank; `shift-enter` always emits `Create(text)` for a text that is not blank; a click on a row emits `Open`; `escape` emits `Dismiss`.
+- `Switcher`: an input field and below it the matches it was last given, each one a row: file name without `.md` with the matched characters marked, the folder muted. Every change of the field emits `Query(text)`, and so does the moment the switcher is shown; the workspace answers with `set_matches`. `down` / `up` move the marked row and wrap around; `enter` emits `Open` for the marked row, or `Create(text)` when there is no match and the text is not blank; `shift-enter` always emits `Create(text)` for a text that is not blank; a click on a row emits `Open`; `escape` emits `Dismiss`.
 - `SearchPanel`: an input field, a line with the number of notes found, and the results as rows of one height: for each note a row with its name, folder and the count of matches, then one row for each of its line hits with the matches marked. Every change of the field emits `Query(text)`; the workspace answers with `set_results`. A click on a note row emits `Open { path, offset: 0 }` and folds or unfolds the line rows of that note (all are unfolded after a new query), on a line row `Open { path, offset: the line's offset }`. `down` / `up` move the marked row, `enter` opens it, `escape` emits `Dismiss`.
 - `TabBar` events carry the index into the list last given to `set_tabs`. `NewNote` comes from the button after the last tab. `Move`: the user dragged the tab `from` to another place; `to` is the index it has afterwards.
 - The look of every view is `docs/design.md`, "Window". The names tests click by (`debug_selector`) are part of the contract: `header-left`, `files-toggle`, `search-toggle`, `links-toggle`, `splitter-left`, `splitter-right`, `tab-N-label`, `tab-N-close`, `ribbon-switcher`, `ribbon-graph`, `ribbon-whiteboard`, `ribbon-theme`, `nav-back`, `nav-forward`, `breadcrumb`, `editor-mode`, `document`, `status`; in the sidebar `New note`, `New folder`, `New whiteboard`, `Graph`, `Collapse all`, `Close vault`, `row-N`; in the picker `app-icon`, `app-title`, `open folder`, `vault <path>`; in the links panel `backlinks-heading`, `links-heading`, `backlinks-count`, `links-count`, `no-note`; in the graph controls `graph-controls`, `graph-controls-close`, `graph-tags`, `graph-unresolved`, `graph-orphans`, `graph-attachments`, `graph-vault`, `graph-note`, `graph-depth-N`, `graph-centre`, `graph-controls-box` for the open box, and for the groups `graph-new-group`, `graph-group-N-color`, `graph-group-N-term`, `graph-group-N-remove`, `graph-group-N-hue-<name>` (N from 0, the names of `Hue::as_str`).
@@ -631,9 +631,9 @@ pub enum DiskChange { Ignore, Reload, Conflict }
 - Theme mode: `Root::new` reads it and calls `olivin_ui::set_theme_mode`; `Root::with` neither reads nor writes it. The window passes a change of the system's appearance to `olivin_ui::system_appearance_changed`. The action `ToggleTheme` goes System → Dark → Light → System, applies the mode and saves it.
 - The app icon: `crates/olivin/assets/app-icon-256.png` is built into the program and shown in the picker. The program file gets its icon on Windows from `build.rs` (resource 1, `assets/app-icon/olivin.ico`); macOS and Linux get theirs from `packaging/` (an app bundle, a desktop entry). The window's application id is `olivin`.
 - Graph groups: a group is a search term (`olivin_index::Query`) and a `Hue`. The groups of a vault are in `<vault>/.olivin/graph.json` as `{"groups": [{"query": "path:Projects", "color": "blue"}]}`; a missing or broken file means no groups, an unknown colour name the first hue. `Session::matching(&Query)` gives the files that match: notes by name, path, text and tags, other files by their path. After every change of the groups, of the vault's files or of the theme, the workspace gives the graph view the node ids of each group with the colour `theme.hue(…)`; tag nodes and nodes of missing notes are in no group.
-- History: every time another tab becomes active its target goes onto a history of at most 100 entries; going back and then opening something else drops the forward part. `GoBack` and `GoForward` activate the tab of the target, or open the file again if its tab was closed, and skip a target whose file is gone.
+- History: every time another tab becomes active its target goes onto a history, every one of them; going back and then opening something else drops the forward part. `GoBack` and `GoForward` activate the tab of the target, or open the file again if its tab was closed, and skip a target whose file is gone.
 - Status box: for a note the number of backlinks, words (runs of non-whitespace) and characters; for a whiteboard its cards; for the graph its nodes and links. A message (a warning, a file moved to the trash) stands before them.
-- Graph controls (`graph_bar.rs`): closed at first, one button; open, a box with a switch for tags, unresolved links, orphans and attachments, the choice between the whole vault and the open note, and the depth 1 to 3 for the note. The workspace draws them over the top right corner of the graph.
+- Graph controls (`graph_bar.rs`): closed at first, one button; open, a box with a switch for tags, unresolved links, orphans and attachments, the choice between the whole vault and the open note, and the depth for the note: 1, 2, 3, and "+" for one more, as deep as the user wants. The workspace draws them over the top right corner of the graph.
 - `LinksPanel` shows two sections for `note`, "Linked mentions" (the notes that link to it) and "Outgoing links" (the files it links to), each with its count as a badge; a click on a row emits `Open`, a click on a heading folds or unfolds its rows. With no note it says so.
 - Keys of the workspace, wherever the focus is inside it: `secondary-n` new note, `secondary-shift-n` new whiteboard, `secondary-w` close the active tab, `secondary-g` the graph, `secondary-1` … `secondary-8` the tab of that number and `secondary-9` the last one, `secondary-alt-right` / `secondary-alt-left` the next / previous tab (wrapping), `secondary-shift-l` show or hide the links panel, `secondary-shift-g` the whole vault or the open note's surroundings in the graph, `secondary-o` the quick switcher, `secondary-shift-f` the search, `secondary-shift-t` the theme mode, `secondary-e` Live Preview or Source mode for all notes (kept in the settings), `secondary-[` / `secondary-]` back / forward in the history, `f2` rename the open file. `secondary-q` saves everything and quits the app; it stops at the first window with text that cannot be saved, which asks as for a close, and goes on after "Close without saving".
 - `watch`: dropping the `LiveVault` stops watching. Events that arrive close together are delivered as one batch, already passed through `coalesce`.
@@ -1156,7 +1156,7 @@ mode").
 
 ### olivin (the app): answers to suggestions
 
-For `EditorEvent::Suggest(Some(request))` the app calls `set_suggestions` with at most 50 rows:
+For `EditorEvent::Suggest(Some(request))` the app calls `set_suggestions` with every match:
 
 - `Link`, `Embed`: files by name (`match_names`), notes also by alias and by title; `label` the name, `detail` the
   folder, `insert` what `LinkIndex::link_text` gives (for an alias `target|alias`). An empty query: the files
@@ -1503,7 +1503,6 @@ pub struct HoveredLink {
   the note.
 - What the editor needs to know the languages is loaded once, off the main thread; until it is there a block has
   no colours, and it gets them without a key or a click of the user.
-- A block of more than 5,000 lines has no colours.
 - Nothing changes in the text of the note, in the caret, the selection, find, or what is copied.
 
 ### olivin-editor: a numbered list keeps its order
@@ -1693,7 +1692,7 @@ Typeset math, Mermaid diagrams, HTML in the text, a split downward, a property r
 - Cost. A diagram is rendered when its code is seen first, and made again when the code, the width of the column,
   the scale or the theme changed. It is kept with its block. The work runs on the background executor and ends
   with one repaint; until then the block is drawn as code (the first time) or as the diagram it had. A frame with
-  no change renders nothing. A key outside the block renders nothing. A block of more than 1,000 lines stays code.
+  no change renders nothing. A key outside the block renders nothing.
 - Not built: links and clicks inside a diagram, pan and zoom of a diagram, export of a diagram.
 
 ### olivin-editor: HTML in the text
@@ -4296,7 +4295,7 @@ impl Session {
 their rows and their events as the seven switches did: `SettingsEvent::LinkFormat(olivin_index::LinkFormat)`,
 `SettingsEvent::UpdateLinks(bool)`, `SettingsEvent::FontSize(u32)`. In `settings.json` and in `settings.set`,
 `link_format` is `"shortest"`, `"relative"` or `"absolute"` (anything else reads as the default), and `font_size`
-is a whole number that is held inside 10 to 30.
+is a whole number from 1 on.
 
 - Every place of the app that calls `link_text` calls `link_text_as` with the format of the settings.
   A link that goes to the clipboard (a copied link to a block or a heading) has no note it stands in: with
@@ -4759,7 +4758,7 @@ chosen.
 | Key | Value, default | Page, row key | Title | Control |
 |---|---|---|---|---|
 | `strict_line_breaks` | bool, `false` (c: the look of today) | Editor, `strict-line-breaks` | "Strict line breaks" | switch `settings-strict-line-breaks` |
-| `indent_visual_width` | number `1..=16`, `4` (c: the default of `Editor::tab_width`) | Editor, `indent-visual-width` | "Indent visual width" | `settings-indent-width-less`, the number, `settings-indent-width-more` |
+| `indent_visual_width` | number `1..=255`, `4` (c: the default of `Editor::tab_width`) | Editor, `indent-visual-width` | "Indent visual width" | `settings-indent-width-less`, the number, `settings-indent-width-more` |
 
 - `strict-line-breaks` stands after `readable-line-length`, `indent-visual-width` after `indent-with-tabs` (o: the
   order of the help page).
@@ -6774,7 +6773,7 @@ errors, the frames with the name of their state.
 
 ### olivin (the app): in a note
 
-`widget_embed.rs`. `![[Trip.widget]]` shows the widget in the note, as high as its content, at least 60 and at most 900, then it scrolls inside; 240 until the
+`widget_embed.rs`. `![[Trip.widget]]` shows the widget in the note, as high as its content; 240 until the
 height is known. Over it a bar with its name, and the name of its state when it has one; a click on the name opens the tab.
 The frame of a link stays while the note is edited around it. The editor answers equal links once: the same
 widget with the same state twice in one note has one frame, seen at the last of the two places; a state name of its own
@@ -6863,7 +6862,7 @@ is closed, nothing runs.
 - **At the start** of the workspace the widgets with `more`, then those with `on` up to the limit, are started without a tab
   (`WidgetFrame::start`), one per frame of the window, so that the window opens as fast as before. Each one that the limit
   leaves out stands in the bell: "Does not run in the background: 6 other widgets do" (key `olivine-background`).
-- **The limit** is the setting `max_background_widgets` (6, from 0 to 50; page "General"). It counts every widget that runs in the background, also
+- **The limit** is the setting `max_background_widgets` (6, any number from 0 on; page "General"). It counts every widget that runs in the background, also
   while it is seen. A widget that asks while the limit is reached does not run in the background yet, and a warning
   asks the user, in the row under the bar as the question for the internet: "6 widgets already run in the background. Let Bitcoin run too?", "Don't
   allow", "Allow". The answer is kept (`more`, `off`), so it is asked once for each widget. A smaller limit stops nothing that

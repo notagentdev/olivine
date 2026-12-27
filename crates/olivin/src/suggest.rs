@@ -72,7 +72,6 @@ impl Cache {
                     }
                     return paths
                         .into_iter()
-                        .take(50)
                         .map(|path| Suggestion {
                             label: name(path),
                             detail: Some(folder(path)),
@@ -136,7 +135,6 @@ impl Cache {
                             whole: whole(&name.path, None, name.alias.then_some(name.label.as_str()), embed),
                         })
                     })
-                    .take(50)
                     .collect()
             }
             SuggestKind::Heading { target } => {
@@ -144,7 +142,7 @@ impl Cache {
                 let Some(path) = path else { return Vec::new() };
                 let headings = index.headings(path);
                 let labels: Vec<_> = headings.iter().map(|h| h.text.as_str()).collect();
-                match_names(&request.query, &labels, 50)
+                match_names(&request.query, &labels, usize::MAX)
                     .into_iter()
                     .filter_map(|m| headings.get(m.index))
                     .map(|h| Suggestion {
@@ -214,7 +212,7 @@ impl Cache {
                 }
                 let Some((_, rows)) = &self.blocks else { return Vec::new() };
                 let labels: Vec<_> = rows.iter().map(|r| r.text.as_str()).collect();
-                match_names(&request.query, &labels, 50)
+                match_names(&request.query, &labels, usize::MAX)
                     .into_iter()
                     .filter_map(|m| rows.get(m.index))
                     .map(|r| Suggestion {
@@ -229,7 +227,7 @@ impl Cache {
                     tags.sort_by_key(|tag| std::cmp::Reverse(tag.notes));
                 }
                 let labels: Vec<_> = tags.iter().map(|tag| tag.tag.as_str()).collect();
-                match_names(&request.query, &labels, 50)
+                match_names(&request.query, &labels, usize::MAX)
                     .into_iter()
                     .filter_map(|m| tags.get(m.index))
                     .map(|tag| Suggestion {

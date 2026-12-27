@@ -472,10 +472,9 @@ impl Editor {
 
     /// Scales the note's text and maximum column width, and headings in one-line fields.
     pub fn set_scale(&mut self, scale: f32, cx: &mut Context<Self>) {
-        if (self.is_input() && !self.heading_input) || scale.is_nan() {
+        if (self.is_input() && !self.heading_input) || !scale.is_finite() || scale <= 0. {
             return;
         }
-        let scale = scale.clamp(0.5, 4.);
         if self.scale != scale {
             self.scale = scale;
             cx.notify();
@@ -503,7 +502,7 @@ impl Editor {
 
     /// Sets the visual tab stop interval in spaces, without changing the source.
     pub fn set_tab_width(&mut self, columns: u8, cx: &mut Context<Self>) {
-        let columns = columns.clamp(1, 16);
+        let columns = columns.max(1);
         if self.tab_width != columns {
             self.tab_width = columns;
             self.set_passage_tab_width(cx);

@@ -27,13 +27,10 @@ pub(crate) const LINKS_WIDTH: f32 = 240.;
 pub(crate) const MIN_PANEL_WIDTH: f32 = 180.;
 pub(crate) const DEFAULT_FONT_SIZE: u32 = 16;
 pub(crate) const DEFAULT_TERMINAL_FONT_SIZE: u8 = 13;
-pub(crate) const MIN_FONT_SIZE: u32 = 10;
+pub(crate) const MIN_FONT_SIZE: u32 = 1;
 pub(crate) const DEFAULT_BACKGROUND_WIDGETS: u32 = 6;
-pub(crate) const MAX_BACKGROUND_WIDGETS: u32 = 50;
-pub(crate) const MAX_FONT_SIZE: u32 = 30;
 pub(crate) const DEFAULT_INDENT_WIDTH: u8 = 4;
 pub(crate) const MIN_INDENT_WIDTH: u8 = 1;
-pub(crate) const MAX_INDENT_WIDTH: u8 = 16;
 
 /// The key of the agent window's setting, which the agent API must not see.
 pub(crate) const AGENT_WINDOW: &str = "agent_window";
@@ -546,8 +543,7 @@ pub(crate) fn from_json(json: &serde_json::Value, themes: &ThemeCatalog) -> Sett
         smart_lists: flag("smart_lists", options.smart_lists),
         indent_with_tabs: flag("indent_with_tabs", options.indent_with_tabs),
         indent_visual_width: json.get("indent_visual_width").map_or(DEFAULT_INDENT_WIDTH, |value| {
-            clamped(value, u64::from(DEFAULT_INDENT_WIDTH), u64::from(MIN_INDENT_WIDTH), u64::from(MAX_INDENT_WIDTH))
-                as u8
+            clamped(value, u64::from(DEFAULT_INDENT_WIDTH), u64::from(MIN_INDENT_WIDTH), u64::from(u8::MAX)) as u8
         }),
         strict_line_breaks: flag("strict_line_breaks", false),
         convert_pasted_html: flag("convert_pasted_html", true),
@@ -558,7 +554,7 @@ pub(crate) fn from_json(json: &serde_json::Value, themes: &ThemeCatalog) -> Sett
         translucent_window: flag("translucent_window", false),
         startup_notice: flag("startup_notice", false),
         max_background_widgets: json.get("max_background_widgets").map_or(DEFAULT_BACKGROUND_WIDGETS, |value| {
-            clamped(value, u64::from(DEFAULT_BACKGROUND_WIDGETS), 0, u64::from(MAX_BACKGROUND_WIDGETS)) as u32
+            clamped(value, u64::from(DEFAULT_BACKGROUND_WIDGETS), 0, u64::from(u32::MAX)) as u32
         }),
         ribbon_hidden: json
             .get("ribbon_hidden")
@@ -611,7 +607,7 @@ pub(crate) fn from_json(json: &serde_json::Value, themes: &ThemeCatalog) -> Sett
             .unwrap_or(DEFAULT_TERMINAL_FONT_SIZE),
         all_file_types: flag("all_file_types", true),
         font_size: json.get("font_size").map_or(DEFAULT_FONT_SIZE, |value| {
-            clamped(value, u64::from(DEFAULT_FONT_SIZE), u64::from(MIN_FONT_SIZE), u64::from(MAX_FONT_SIZE)) as u32
+            clamped(value, u64::from(DEFAULT_FONT_SIZE), u64::from(MIN_FONT_SIZE), u64::from(u32::MAX)) as u32
         }),
         properties_hidden: json.get("properties_in_document").and_then(serde_json::Value::as_str) == Some("hidden"),
         accent: json.get("accent").and_then(serde_json::Value::as_str).and_then(Hue::from_name),
@@ -1048,9 +1044,17 @@ mod tests {
     }
 
     #[test]
-    fn the_number_of_background_widgets_is_6_and_stays_within_0_and_50() {
+    fn the_number_of_background_widgets_is_6_or_any_other() {
         let (_dir, file) = temporary();
-        for (given, expected) in [("null", 6), ("\"x\"", 6), ("0", 0), ("9", 9), ("99", 50)] {
+        for (given, expected) in [
+            ("null", 6),
+            ("\"x\"", 6),
+            ("0", 0),
+            ("9", 9),
+            ("99", 99),
+            ("4294967295", u32::MAX),
+            ("4294967296", u32::MAX),
+        ] {
             written(&file, &format!("{{\"max_background_widgets\": {given}}}"));
             assert_eq!(load_from(&file).max_background_widgets, expected, "{given}");
         }
@@ -1192,27 +1196,31 @@ mod tests {
     }
 
     #[test]
-    fn unrecognized_names_and_bad_font_sizes_read_safely() {
+    fn unrecognized_names_read_safely_and_any_font_size_is_taken() {
         let (_dir, file) = temporary();
         written(&file, r#"{"link_format":"other","accent":"beige","font_size":16.5}"#);
         assert_eq!(load_from(&file), Settings::default());
-        for (given, expected) in [("-1", 10), ("9", 10), ("31", 30), ("18446744073709551615", 30)] {
+        for (given, expected) in
+            [("-1", 1), ("0", 1), ("9", 9), ("31", 31), ("200", 200), ("18446744073709551615", u32::MAX)]
+        {
             written(&file, &format!("{{\"font_size\":{given}}}"));
             assert_eq!(load_from(&file).font_size, expected);
         }
     }
 
     #[test]
-    fn the_indent_width_round_trips_and_stays_within_its_limits() {
+    fn any_indent_width_from_one_round_trips() {
         let (_dir, file) = temporary();
         written(&file, "{}");
         assert_eq!(load_from(&file).indent_visual_width, DEFAULT_INDENT_WIDTH);
-        for width in MIN_INDENT_WIDTH..=MAX_INDENT_WIDTH {
+        for width in 1..=u8::MAX {
             save_to(&file, &Settings { indent_visual_width: width, ..Settings::default() }).unwrap();
             assert_eq!(read_json(&file)["indent_visual_width"], width);
             assert_eq!(load_from(&file).indent_visual_width, width);
         }
-        for (given, expected) in [("0", 1), ("1", 1), ("8", 8), ("16", 16), ("17", 16), ("-4", 1)] {
+        for (given, expected) in
+            [("0", 1), ("1", 1), ("8", 8), ("16", 16), ("17", 17), ("255", 255), ("256", 255), ("-4", 1)]
+        {
             written(&file, &format!("{{\"indent_visual_width\":{given}}}"));
             assert_eq!(load_from(&file).indent_visual_width, expected, "{given}");
         }

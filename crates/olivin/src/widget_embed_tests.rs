@@ -106,12 +106,12 @@ fn two_links_are_two_frames_and_a_link_taken_out_or_changed_drops_its_frame(cx: 
 }
 
 #[gpui::test]
-fn the_height_follows_the_widget_between_60_and_900(cx: &mut TestAppContext) {
+fn the_height_follows_the_widget(cx: &mut TestAppContext) {
     let fixture = fixture("Host\n\n![[Trip.widget]]\n\nBelow\n");
     let (ws, cx) = open(cx, &fixture, &["Host.md"]);
     let frame = hosted(cx, &ws)[0].2.clone();
     let chrome = BAR + BORDER;
-    for (height, shown) in [(20., MIN), (400., 400.), (2000., MAX), (400., 400.), (400.6, 400.)] {
+    for (height, shown) in [(20., 20.), (400., 400.), (2000., 2000.), (400., 400.), (400.6, 400.)] {
         set_height(cx, &frame, height);
         assert_eq!(bounds(cx, "widget-embed").size.height, px(shown + chrome), "height {height}");
     }

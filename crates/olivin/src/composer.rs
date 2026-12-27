@@ -10,7 +10,7 @@ use olivin_index::{LinkEdit, match_names};
 use olivin_markdown::{BlockKind, LineKind, PropertyValue, blocks, parse, properties, set_property, syntax};
 use olivin_vault::VaultEvent;
 
-use super::{SWITCHER_LIMIT, Target, Workspace};
+use super::{Target, Workspace};
 use crate::FileMatch;
 use crate::session::{name_is_free, rewritten};
 use crate::switcher::{ChosenNote, Place, Switcher, SwitcherEvent};
@@ -98,7 +98,7 @@ impl Workspace {
                         })
                         .collect();
                     let names: Vec<_> = notes.iter().map(|path| path.as_str()).collect();
-                    let matches = match_names(query, &names, SWITCHER_LIMIT)
+                    let matches = match_names(query, &names, usize::MAX)
                         .into_iter()
                         .filter_map(|found| {
                             Some(FileMatch { path: (*notes.get(found.index)?).clone(), positions: found.positions })

@@ -888,11 +888,11 @@ fn font_size_buttons_and_keys_change_the_note_scale_and_the_file(cx: &mut TestAp
         assert!(cx.debug_bounds("settings-font-size-value").is_some());
         assert_eq!(scales(cx), [size as f32 / 16.; 2]);
     };
-    for size in (21..=30).chain([30]) {
+    for size in 21..=32 {
         click_on(cx, "settings-font-size-more");
         assert_size(cx, size);
     }
-    for size in (10..30).rev().chain([10]) {
+    for size in (10..32).rev() {
         click_on(cx, "settings-font-size-less");
         assert_size(cx, size);
     }
@@ -1158,7 +1158,7 @@ fn strict_line_breaks_switch_reaches_open_and_new_notes_and_the_file(cx: &mut Te
 }
 
 #[gpui::test]
-fn indent_width_buttons_stop_at_the_ends_and_reach_every_note(cx: &mut TestAppContext) {
+fn indent_width_buttons_reach_every_note(cx: &mut TestAppContext) {
     let files = [("a.md", "one"), ("b.md", "two")];
     let (setup, cx) = setup_from(cx, &files, &["a.md", "b.md"], Some(json!({"indent_visual_width": 15})));
     let widths = |cx: &VisualTestContext| cx.read(|app| setup.workspace.read(app).note_tab_widths_for_test(app));
@@ -1178,8 +1178,8 @@ fn indent_width_buttons_stop_at_the_ends_and_reach_every_note(cx: &mut TestAppCo
     click_on(cx, "settings-indent-width-more");
     check(cx, 16);
     click_on(cx, "settings-indent-width-more");
-    check(cx, 16);
-    for width in (1..16).rev() {
+    check(cx, 17);
+    for width in (1..17).rev() {
         click_on(cx, "settings-indent-width-less");
         check(cx, width);
     }

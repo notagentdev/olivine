@@ -61,7 +61,7 @@ fn answers_cover_link_alias_heading_block_tag_and_command() {
 }
 
 #[test]
-fn link_answers_are_capped() {
+fn every_matching_file_is_offered_for_a_link() {
     let dir = tempfile::tempdir().unwrap();
     for i in 0..200 {
         write(dir.path(), &format!("match{i}.md"), "");
@@ -76,7 +76,7 @@ fn link_answers_are_capped() {
         NewLink::default(),
         |_| None,
     );
-    assert_eq!(rows.len(), 50);
+    assert_eq!(rows.len(), 200);
 }
 
 #[gpui::test]

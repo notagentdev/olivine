@@ -1161,6 +1161,11 @@ fn the_note_graph_shows_the_centre_and_the_depth(cx: &mut TestAppContext) {
     assert_eq!(graph_ids(cx, &workspace), ["a.md", "b.md", "c.md", "d.md"]);
     click(cx, "graph-depth-3");
     assert_eq!(graph_ids(cx, &workspace), ["a.md", "b.md", "c.md", "d.md"]);
+    for _ in 0..4 {
+        click(cx, "graph-depth-more");
+    }
+    bounds(cx, "graph-depth-7");
+    assert_eq!(cx.read(|app| workspace.read(app).graph_bar_for_test().read(app).depth_for_test()), 7);
 
     // Another note in front moves the centre; the graph follows once shown.
     click(cx, "graph-depth-1");
@@ -2675,4 +2680,22 @@ fn an_opened_note_gets_what_its_embeds_show(cx: &mut TestAppContext) {
     cx.simulate_input("![[doc.pdf#page=3&height=375]] ");
     repaint(cx);
     assert!(matches!(embeds(cx, &workspace).first(), Some(Embed::View(view)) if view.height == gpui::px(375.)));
+}
+
+#[gpui::test]
+fn the_quick_switcher_and_the_palette_offer_every_match(cx: &mut TestAppContext) {
+    let names: Vec<String> = (0..120).map(|i| format!("match{i:03}.md")).collect();
+    let files: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), "")).collect();
+    let fixture = Fixture::new(&files);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let workspace = workspace(cx, &root);
+    cx.simulate_keystrokes("secondary-o");
+    repaint(cx);
+    cx.simulate_input("match");
+    repaint(cx);
+    assert_eq!(cx.read(|app| workspace.read(app).switcher_for_test().unwrap().read(app).count_for_test()), 120);
+    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("secondary-p");
+    repaint(cx);
+    assert!(cx.read(|app| workspace.read(app).palette_for_test().unwrap().read(app).rows_for_test().len()) > 50);
 }

@@ -13,7 +13,6 @@ use olivin_ui::{FONT_UI_MEDIUM, FONT_UI_SMALL, FONT_UI_SMALLER, RADIUS_L, RADIUS
 use crate::{named, switcher};
 
 pub(crate) const WIDTH: f32 = 640.;
-pub(crate) const MAX_ROWS: usize = 50;
 const MARGIN: f32 = 16.;
 const VISIBLE_ROWS: usize = 10;
 const ROW_HEIGHT: f32 = 32.;
@@ -78,8 +77,7 @@ impl<T: 'static> Modal<T> {
         self.input.update(cx, |input, cx| input.select_all(cx));
     }
 
-    pub(crate) fn set_rows<V: 'static>(&mut self, mut rows: Vec<T>, cx: &mut Context<V>) {
-        rows.truncate(MAX_ROWS);
+    pub(crate) fn set_rows<V: 'static>(&mut self, rows: Vec<T>, cx: &mut Context<V>) {
         self.rows = Rc::new(rows);
         self.marked = 0;
         if !self.rows.is_empty() {

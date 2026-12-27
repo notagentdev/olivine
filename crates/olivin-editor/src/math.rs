@@ -18,7 +18,6 @@ use crate::display::{Display, Piece};
 use crate::inline::{Face, Tone};
 
 // shortcut: cap source and bitmap size per formula, use cancellable quotas if larger formulas are needed.
-const MAX_SOURCE_BYTES: usize = 16_384;
 const MAX_BITMAP_SIDE: f32 = 4096.;
 const OBJECT: &str = "\u{fffc}";
 
@@ -109,9 +108,6 @@ impl Cache {
     }
 
     pub fn picture(&mut self, source: &str, display: bool, key: RenderKey) -> Option<Kept<Picture>> {
-        if source.len() > MAX_SOURCE_BYTES {
-            return Some(Err(Arc::from("Formula is too long to typeset")));
-        }
         let entries = self.entries.get_mut(usize::from(display))?;
         let source = if let Some((source, entry)) = entries.get_key_value(source) {
             if let Some(Err(error)) = &entry.formula {

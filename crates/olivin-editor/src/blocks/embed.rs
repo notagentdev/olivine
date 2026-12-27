@@ -41,8 +41,6 @@ const PAD: Pixels = px(12.);
 const LINE: Pixels = px(20.);
 /// The height of a box that holds a name only.
 const BOX: Pixels = px(44.);
-/// The tallest an embedded note gets: the rest of it is cut off.
-const NOTE_MAX: Pixels = px(400.);
 /// The width of the accent bar at the left of an embedded note.
 const BAR: Pixels = px(2.);
 const NOTE_CHROME: Pixels = px(44.);
@@ -309,8 +307,7 @@ impl State {
             .filter(|placed| placed.key == target)
             .and_then(|_| self.heights.get(&start))
             .unwrap_or(estimate);
-        let height = NOTE_CHROME + *body;
-        Some(if self.focused == Some(start) { height } else { height.min(NOTE_MAX) })
+        Some(NOTE_CHROME + *body)
     }
 }
 

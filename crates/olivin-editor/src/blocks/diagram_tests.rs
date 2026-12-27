@@ -268,12 +268,12 @@ fn caches_unchanged_source_and_keeps_the_image_until_replaced(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn oversized_blocks_remain_code(cx: &mut TestAppContext) {
-    let source = format!("Before\n```mermaid\n{}```\nAfter", "graph TD; A-->B;\n".repeat(1_001));
+fn a_diagram_of_more_than_a_thousand_lines_is_drawn(cx: &mut TestAppContext) {
+    let source = format!("Before\n```mermaid\ngraph TD\n{}A-->B\n```\nAfter", "%% a comment\n".repeat(1_001));
     let (view, cx) = open(&source, cx);
     settle(&view, cx);
-    assert_eq!(count(&view, cx), 0);
-    view.read_with(cx, |editor, _| assert_eq!(editor.layout.borrow().paragraph_text(2), Some("graph TD; A-->B;")));
+    assert_eq!(count(&view, cx), 1);
+    assert_picture(&view, cx);
 }
 
 #[gpui::test]
