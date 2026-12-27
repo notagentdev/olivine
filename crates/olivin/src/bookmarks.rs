@@ -1189,13 +1189,8 @@ impl Workspace {
                 Err(error) => self.report(error, cx),
             },
             BookmarksEvent::AddOpenFiles => {
-                let files = self.tabs.iter().filter_map(|tab| match &tab.target {
-                    Target::File(path) => Some(Bookmark::new(Kind::File(path.clone(), None))),
-                    _ => None,
-                });
-                if !self.bookmarks.update(cx, |panel, cx| panel.add_items(files, cx)) {
-                    self.report("No new files to bookmark", cx);
-                }
+                let files = self.tabs.iter().filter_map(|tab| tab.target.path().cloned()).collect::<Vec<_>>();
+                self.bookmark_files(files, cx);
             }
             BookmarksEvent::Changed => {
                 let vault = self.session.vault();
@@ -1224,6 +1219,13 @@ impl Workspace {
     fn bookmark(&mut self, kind: Kind, cx: &mut Context<Self>) {
         if !self.bookmarks.update(cx, |panel, cx| panel.add(kind, cx)) {
             self.report("Already bookmarked", cx);
+        }
+    }
+
+    pub(super) fn bookmark_files(&mut self, paths: impl IntoIterator<Item = VaultPath>, cx: &mut Context<Self>) {
+        let files = paths.into_iter().map(|path| Bookmark::new(Kind::File(path, None)));
+        if !self.bookmarks.update(cx, |panel, cx| panel.add_items(files, cx)) {
+            self.report("No new files to bookmark", cx);
         }
     }
 

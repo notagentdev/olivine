@@ -48,6 +48,7 @@ const EDGE_STEP: f32 = 8.0;
 pub enum SidebarEvent {
     /// A file row was clicked.
     Open(VaultPath),
+    BookmarkFiles(Vec<VaultPath>),
     OpenRight(VaultPath),
     NewNote,
     NewCanvas,
@@ -120,6 +121,8 @@ impl RowInfo {
 /// One entry of an open context menu, with what choosing it does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum MenuAction {
+    OpenSelection,
+    BookmarkSelection,
     OpenNewTab(VaultPath),
     OpenRight(VaultPath),
     Rename(VaultPath),
@@ -151,6 +154,8 @@ pub(crate) enum MenuAction {
 impl MenuAction {
     pub(crate) fn label(&self) -> &'static str {
         match self {
+            Self::OpenSelection => "Open selected files",
+            Self::BookmarkSelection => "Bookmark selected files",
             Self::OpenNewTab(_) => "Open in new tab",
             Self::OpenRight(_) => "Open to the right",
             Self::Rename(_) => "Rename",
@@ -233,6 +238,9 @@ pub struct Sidebar {
     rows: Rc<Vec<RowInfo>>,
     active: Option<VaultPath>,
     active_index: Option<usize>,
+    /// Selection uses paths so sorting cannot change which files a menu acts on.
+    selected: Rc<HashSet<VaultPath>>,
+    anchor: Option<VaultPath>,
     scroll: UniformListScrollHandle,
     /// The sidebar's own focus, so `escape` reaches it with nothing else focused.
     focus_handle: FocusHandle,
@@ -273,6 +281,8 @@ impl Sidebar {
             rows: Rc::new(Vec::new()),
             active: None,
             active_index: None,
+            selected: Rc::default(),
+            anchor: None,
             scroll: UniformListScrollHandle::new(),
             focus_handle: cx.focus_handle(),
             area: Rc::new(RefCell::new(Bounds::default())),
@@ -507,6 +517,11 @@ impl Sidebar {
                 .map(RowInfo::new)
                 .collect(),
         );
+        if !self.selected.is_empty() {
+            let visible = self.rows.iter().filter(|row| !row.is_dir).map(|row| &row.path).collect::<HashSet<_>>();
+            Rc::make_mut(&mut self.selected).retain(|path| visible.contains(path));
+        }
+        self.anchor = self.anchor.take().filter(|path| row_index(&self.rows, path).is_some());
         self.update_active_index();
     }
 
@@ -514,11 +529,52 @@ impl Sidebar {
         self.active_index = self.active.as_ref().and_then(|path| row_index(&self.rows, path));
     }
 
-    fn clicked(&mut self, path: &VaultPath, is_dir: bool, cx: &mut Context<Self>) {
+    fn select_file(&mut self, path: &VaultPath, modifiers: gpui::Modifiers) {
+        let selection = Rc::make_mut(&mut self.selected);
+        if modifiers.shift {
+            let anchor = self.anchor.as_ref().or(self.active.as_ref());
+            let start = anchor.and_then(|path| row_index(&self.rows, path));
+            if let (Some(a), Some(b)) = (start, row_index(&self.rows, path)) {
+                if !modifiers.secondary() {
+                    selection.clear();
+                }
+                for row in self.rows.get(a.min(b)..=a.max(b)).into_iter().flatten().filter(|row| !row.is_dir) {
+                    selection.insert(row.path.clone());
+                }
+                self.anchor = anchor.cloned();
+                return;
+            }
+        }
+        if selection.is_empty()
+            && let Some(anchor) = &self.anchor
+        {
+            selection.insert(anchor.clone());
+        }
+        toggle(selection, path);
+        self.anchor = (!selection.is_empty()).then(|| path.clone());
+    }
+
+    fn clicked(
+        &mut self,
+        path: &VaultPath,
+        is_dir: bool,
+        modifiers: gpui::Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // The release that ends a drag would otherwise also click the row.
         if self.drag.as_ref().is_some_and(|drag| drag.moved) {
             return;
         }
+        if !is_dir && (modifiers.shift || modifiers.secondary()) {
+            self.select_file(path, modifiers);
+            window.focus(&self.focus_handle);
+            cx.notify();
+            return;
+        }
+        self.selected = Rc::default();
+        self.anchor = (!is_dir).then(|| path.clone());
+        cx.notify();
         if is_dir {
             toggle(&mut self.expanded, path);
             self.refresh();
@@ -681,9 +737,11 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let items =
-            menu_actions(target.as_ref().map(|(path, is_dir)| (path, *is_dir)), self.board_open, &self.bookmarked)
-                .len();
+        if !target.as_ref().is_some_and(|(path, _)| self.selected.contains(path)) {
+            self.selected = Rc::default();
+            self.anchor = None;
+        }
+        let items = self.actions_for(target.as_ref()).len();
         let at = menu_at(position, *self.area.borrow(), items);
         self.rename = None;
         self.sort_menu = false;
@@ -733,6 +791,18 @@ impl Sidebar {
                 self.commit_rename(window, cx);
                 cx.stop_propagation();
             }
+            "escape"
+                if !self.selected.is_empty()
+                    && self.menu.is_none()
+                    && self.rename.is_none()
+                    && !self.sort_menu
+                    && self.drag.is_none() =>
+            {
+                self.selected = Rc::default();
+                self.anchor = None;
+                cx.notify();
+                cx.stop_propagation();
+            }
             "escape" if self.rename.is_some() || self.menu.is_some() || self.sort_menu || self.drag.is_some() => {
                 let renaming = self.rename.take().is_some();
                 self.menu = None;
@@ -760,6 +830,13 @@ impl Sidebar {
         cx.notify();
     }
 
+    fn actions_for(&self, target: Option<&(VaultPath, bool)>) -> Vec<MenuAction> {
+        if self.selected.len() > 1 && target.is_some_and(|(path, _)| self.selected.contains(path)) {
+            return vec![MenuAction::OpenSelection, MenuAction::BookmarkSelection];
+        }
+        menu_actions(target.map(|(path, is_dir)| (path, *is_dir)), self.board_open, &self.bookmarked)
+    }
+
     pub(crate) fn file_menu_actions(&self, path: &VaultPath) -> Vec<MenuAction> {
         menu_actions(Some((path, false)), self.board_open, &self.bookmarked)
     }
@@ -768,6 +845,21 @@ impl Sidebar {
     pub(crate) fn choose(&mut self, action: &MenuAction, window: &mut Window, cx: &mut Context<Self>) {
         let menu = self.menu.take();
         match action {
+            MenuAction::OpenSelection | MenuAction::BookmarkSelection => {
+                let paths: Vec<_> = self
+                    .rows
+                    .iter()
+                    .filter(|row| self.selected.contains(&row.path))
+                    .map(|row| row.path.clone())
+                    .collect();
+                if matches!(action, MenuAction::BookmarkSelection) {
+                    cx.emit(SidebarEvent::BookmarkFiles(paths));
+                } else {
+                    for path in paths {
+                        cx.emit(SidebarEvent::OpenNewTab(path));
+                    }
+                }
+            }
             MenuAction::OpenNewTab(path) => {
                 // The menu borrowed the focus for Escape. Return it before asking the workspace to open.
                 if let Some(menu) = menu {
@@ -842,8 +934,7 @@ impl Sidebar {
     fn menu_element(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let menu = self.menu.as_ref()?;
         let theme = theme(cx).clone();
-        let actions =
-            menu_actions(menu.target.as_ref().map(|(path, is_dir)| (path, *is_dir)), self.board_open, &self.bookmarked);
+        let actions = self.actions_for(menu.target.as_ref());
         let items = actions.into_iter().enumerate().map(|(index, action)| {
             // A destructive item says so before it is under the pointer.
             let text = if matches!(action, MenuAction::Delete(_)) { theme.error } else { theme.text };
@@ -1007,7 +1098,7 @@ impl Render for Sidebar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx).clone();
         let rows = self.rows.clone();
-        let active = self.active_index;
+        let active = (self.active_index, self.selected.clone());
         let scroll = self.scroll.clone();
         let sidebar = cx.entity().downgrade();
         let rename = self.rename.as_ref().and_then(|rename| {
@@ -1099,7 +1190,7 @@ impl Render for Sidebar {
                         // The list draws no rows without a height of its own: it is
                         // not a flex item, so nothing else gives it one.
                         uniform_list("sidebar-rows", rows.len(), move |range: Range<usize>, _, cx| {
-                            rows_in_range(&rows, range, active, rename.clone(), &sidebar, cx, outline.clone())
+                            rows_in_range(&rows, range, &active, rename.clone(), &sidebar, cx, outline.clone())
                         })
                         .track_scroll(scroll)
                         .h_full(),
@@ -1170,7 +1261,7 @@ impl Render for Sidebar {
 fn rows_in_range(
     rows: &Rc<Vec<RowInfo>>,
     range: Range<usize>,
-    active: Option<usize>,
+    active: &(Option<usize>, Rc<HashSet<VaultPath>>),
     rename: Option<(usize, Entity<Editor>)>,
     sidebar: &WeakEntity<Sidebar>,
     cx: &App,
@@ -1251,7 +1342,8 @@ fn rows_in_range(
             )
             .text_color(muted)
             .hover(move |style| style.bg(hover))
-            .when(active == Some(index), |row| row.bg(hover).text_color(text))
+            .when(active.1.is_empty() && active.0 == Some(index), |row| row.bg(hover).text_color(text))
+            .when(active.1.contains(&path), |row| row.bg(hover).text_color(accent))
             .when_some(outline.as_ref().filter(|cover| cover.contains(&index)), |row, cover| {
                 // The outline runs around a folder's row and the rows it shows.
                 row.border_color(accent)
@@ -1266,8 +1358,10 @@ fn rows_in_range(
             .when_some(badge, |row, badge| row.child(badge))
             // A row with an open rename field takes no press: the field has it.
             .when(!editing, |row| {
-                row.on_click(move |_, _, cx| {
-                    click_sidebar.update(cx, |this, cx| this.clicked(&path, is_dir, cx)).ok();
+                row.on_click(move |event, window, cx| {
+                    click_sidebar
+                        .update(cx, |this, cx| this.clicked(&path, is_dir, event.modifiers(), window, cx))
+                        .ok();
                 })
                 // A row with an open rename field takes no press.
                 .on_mouse_down(MouseButton::Left, move |event, _, cx| {
@@ -1304,8 +1398,7 @@ impl Sidebar {
     /// The labels of the open menu, top to bottom.
     pub(crate) fn menu_for_test(&self) -> Vec<&'static str> {
         let Some(menu) = self.menu.as_ref() else { return Vec::new() };
-        let target = menu.target.as_ref().map(|(path, is_dir)| (path, *is_dir));
-        menu_actions(target, self.board_open, &self.bookmarked).iter().map(MenuAction::label).collect()
+        self.actions_for(menu.target.as_ref()).iter().map(MenuAction::label).collect()
     }
 
     /// Where a dragged row would land: `None` for no target at all, then `None`
@@ -1599,6 +1692,7 @@ mod ui_tests {
     fn describe(event: &SidebarEvent) -> String {
         let place = |path: &Option<VaultPath>| path.as_ref().map_or("-".to_owned(), |path| path.as_str().to_owned());
         match event {
+            SidebarEvent::BookmarkFiles(paths) => format!("bookmark {} files", paths.len()),
             SidebarEvent::Open(path) => format!("open {}", path.as_str()),
             SidebarEvent::OpenRight(path) => format!("open {} to the right", path.as_str()),
             SidebarEvent::NewNote => "new note".to_owned(),
@@ -1634,8 +1728,7 @@ mod ui_tests {
     fn labels(view: &Entity<Sidebar>, cx: &TestAppContext) -> Vec<&'static str> {
         view.read_with(cx, |view, _| {
             let Some(menu) = view.menu.as_ref() else { return Vec::new() };
-            let target = menu.target.as_ref().map(|(path, is_dir)| (path, *is_dir));
-            menu_actions(target, view.board_open, &view.bookmarked).iter().map(MenuAction::label).collect()
+            view.actions_for(menu.target.as_ref()).iter().map(MenuAction::label).collect()
         })
     }
 

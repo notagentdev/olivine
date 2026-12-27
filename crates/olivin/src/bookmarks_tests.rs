@@ -845,3 +845,43 @@ fn bookmark_web_page_only_opens_http_and_preserves_unrecognized_items(cx: &mut T
     repaint(cx);
     assert_eq!(titles(cx, &ws), ["a", "example.org"]);
 }
+
+fn select_row(cx: &mut VisualTestContext, ws: &Entity<Workspace>, name: &str, modifiers: gpui::Modifiers) {
+    let center = bounds(cx, &row_of(cx, ws, name)).center();
+    cx.simulate_click(center, modifiers);
+    repaint(cx);
+}
+
+#[gpui::test]
+fn tree_selection_bookmarks_a_range_with_one_file_toggled_off(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "a"), ("b.md", "b"), ("c.md", "c"), ("d.md", "d")]);
+    let (ws, cx) = open(cx, &fixture, &[]);
+    select_row(cx, &ws, "a.md", gpui::Modifiers::default());
+    select_row(cx, &ws, "d.md", gpui::Modifiers { shift: true, ..Default::default() });
+    select_row(cx, &ws, "b.md", gpui::Modifiers::secondary_key());
+    assert_eq!(titles(cx, &ws), ["a"]);
+    right_click(cx, &row_of(cx, &ws, "c.md"));
+    assert_eq!(menu(cx, &ws), ["Open selected files", "Bookmark selected files"]);
+    click(cx, "menu-item-1");
+    repaint(cx);
+    assert_eq!(items(&fixture), ["a.md", "c.md", "d.md"].map(|path| json!({"type":"file","path":path})));
+}
+
+#[gpui::test]
+fn tree_selection_can_open_disjoint_files_and_escape_clears_the_selection(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "a"), ("b.md", "b"), ("c.md", "c")]);
+    let (ws, cx) = open(cx, &fixture, &[]);
+    for name in ["c.md", "a.md"] {
+        select_row(cx, &ws, name, gpui::Modifiers::secondary_key());
+    }
+    assert!(titles(cx, &ws).is_empty());
+    right_click(cx, &row_of(cx, &ws, "c.md"));
+    click(cx, "menu-item-0");
+    repaint(cx);
+    assert_eq!(titles(cx, &ws), ["a", "c"]);
+    select_row(cx, &ws, "b.md", gpui::Modifiers::secondary_key());
+    cx.simulate_keystrokes("escape");
+    repaint(cx);
+    right_click(cx, &row_of(cx, &ws, "a.md"));
+    assert!(menu(cx, &ws).contains(&"Bookmark"));
+}

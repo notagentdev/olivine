@@ -3941,6 +3941,7 @@ impl Workspace {
     fn sidebar_event(&mut self, event: &SidebarEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             SidebarEvent::Open(path) => self.open_path(path, window, cx),
+            SidebarEvent::BookmarkFiles(paths) => self.bookmark_files(paths.iter().cloned(), cx),
             SidebarEvent::OpenRight(path) => self.open_file(path, true, window, cx),
             SidebarEvent::OpenNewTab(path) => self.open_menu_tab(path, window, cx),
             SidebarEvent::NewNote => self.create_default_note(window, cx),
