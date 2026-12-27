@@ -228,3 +228,59 @@ fn a_long_slide_scrolls_and_a_new_slide_starts_at_its_top(cx: &mut TestAppContex
     shown(cx, &ws, "1 / 2", &long);
     assert_eq!(editor.read_with(cx, |editor, _| editor.scroll_top()), 0.);
 }
+
+#[gpui::test]
+fn presentation_notes_follow_navigation_and_never_appear_in_the_export(cx: &mut TestAppContext) {
+    let source = "# First\n\n???\nPrivate one\n\n---\n\n**Second**\n\nNote:\nPrivate two";
+    let fixture = Fixture::new(&[("Talk.md", source)]);
+    let (ws, cx) = open(cx, &fixture, &["Talk.md"]);
+    present(cx);
+    let editor = shown(cx, &ws, "1 / 2", "# First");
+    let notes = |cx: &TestAppContext| ws.read_with(cx, |ws, _| ws.speaker_notes_for_test().map(String::from));
+    assert_eq!(notes(cx), None);
+    click(cx, "slides-notes");
+    assert_eq!(notes(cx).as_deref(), Some("Private one"));
+    assert!(cx.debug_bounds("slides-notes-panel").is_some());
+    keys(cx, "right");
+    shown(cx, &ws, "2 / 2", "**Second**");
+    assert_eq!(notes(cx).as_deref(), Some("Private two"));
+    click(cx, "slides-notes");
+    assert_eq!(notes(cx), None);
+    for expected in [1.35, 1.8, 1.5, 1.35] {
+        click(cx, "slides-style");
+        assert_eq!(editor.read_with(cx, |editor, _| editor.scale()), expected);
+    }
+    click(cx, "slides-export");
+    assert!(cx.did_prompt_for_new_path());
+    let saved = fixture.dir.path().join("Deck.html");
+    let chosen = saved.clone();
+    cx.simulate_new_path_selection(move |_| Some(chosen));
+    repaint(cx);
+    let html = fs::read_to_string(saved).unwrap();
+    assert!(html.contains("class=\"Frame\""));
+    assert!(html.contains("<h1>First</h1>"));
+    assert!(html.contains("<strong>Second</strong>"));
+    assert_eq!(html.matches("<section>").count(), 2);
+    assert!(!html.contains("Private"));
+    keys(cx, "escape");
+    assert_eq!(text(cx, &ws).as_deref(), Some(source));
+}
+
+#[gpui::test]
+fn presentation_export_keeps_examples_and_escapes_raw_markup(cx: &mut TestAppContext) {
+    let source = "```text\n???\n```\n\n<script>alert(1)</script>\n\n![label](https://example.org/a.png)";
+    let fixture = Fixture::new(&[("Talk.md", source)]);
+    let (ws, cx) = open(cx, &fixture, &["Talk.md"]);
+    present(cx);
+    shown(cx, &ws, "1 / 1", source);
+    click(cx, "slides-export");
+    let saved = fixture.dir.path().join("Deck.html");
+    let chosen = saved.clone();
+    cx.simulate_new_path_selection(move |_| Some(chosen));
+    repaint(cx);
+    let html = fs::read_to_string(saved).unwrap();
+    assert!(html.contains("???"));
+    assert!(html.contains("label"));
+    assert!(!html.contains("example.org"));
+    assert!(!html.contains("<script>"));
+}

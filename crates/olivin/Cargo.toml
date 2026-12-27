@@ -14,6 +14,7 @@ olivin-core.workspace = true
 olivin-vault.workspace = true
 olivin-extract.workspace = true
 olivin-markdown.workspace = true
+pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 olivin-index.workspace = true
 olivin-layout.workspace = true
 olivin-canvas.workspace = true

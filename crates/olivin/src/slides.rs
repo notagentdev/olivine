@@ -1,5 +1,6 @@
 //! Present the Markdown of a note as slides without changing its tab.
 
+use std::io::Write;
 use std::ops::Range;
 
 use gpui::{AnyElement, Context, Entity, Focusable, Modifiers, Subscription, Window, div, prelude::*, px};
@@ -31,9 +32,98 @@ pub(crate) fn split(text: &str) -> Vec<&str> {
     slides
 }
 
+// Only a standalone marker starts the private part. An example in a code fence stays on screen.
+fn speaker_parts(text: &str) -> (&str, &str) {
+    for line in syntax(text).lines {
+        if line.kind == LineKind::Text
+            && line.prefix.is_empty()
+            && let Some(marker) = text.get(line.range.clone())
+            && (marker.trim() == "???" || marker.trim().eq_ignore_ascii_case("note:"))
+            && let (Some(body), Some(notes)) = (text.get(..line.range.start), text.get(line.range.end..))
+        {
+            return (body.trim_end(), notes.trim());
+        }
+    }
+    (text, "")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Style {
+    Classic,
+    Frame,
+    Spotlight,
+}
+
+impl Style {
+    fn next(self) -> Self {
+        match self {
+            Self::Classic => Self::Frame,
+            Self::Frame => Self::Spotlight,
+            Self::Spotlight => Self::Classic,
+        }
+    }
+
+    fn scale(self) -> f32 {
+        match self {
+            Self::Classic => 1.5,
+            Self::Frame => 1.35,
+            Self::Spotlight => 1.8,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Classic => "Classic",
+            Self::Frame => "Frame",
+            Self::Spotlight => "Spotlight",
+        }
+    }
+}
+
+fn export_html(texts: &[String], style: Style) -> String {
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
+    let mut html = format!(
+        r#"<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>Olivine slides</title>
+<style>
+html {{ scroll-snap-type:y proximity; color-scheme:light dark; font:{}em system-ui,sans-serif }}
+body {{ margin:0 }}
+section {{ box-sizing:border-box; min-height:100vh; display:grid; align-items:center;
+padding:6vmin; scroll-snap-align:start; break-before:page; overflow-wrap:anywhere }}
+article {{ min-width:0 }}
+pre {{ white-space:pre-wrap }}
+td,th {{ border:1px solid; padding:.25em }}
+.Frame section {{ border:1vmin solid Highlight }}
+.Spotlight section {{ border-inline-start:3vmin solid Highlight }}
+@media print {{ section {{ min-height:0 }} section:first-child {{ break-before:auto }} }}
+</style></head><body class="{}">"#,
+        style.scale(),
+        style.name()
+    );
+    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    for text in texts {
+        // Keep labels and alt text. A saved deck must never run note HTML or fetch a remote resource.
+        let events = Parser::new_ext(text, options).filter_map(|event| match event {
+            Event::Html(source) | Event::InlineHtml(source) => Some(Event::Text(source)),
+            Event::Start(Tag::Link { .. } | Tag::Image { .. }) | Event::End(TagEnd::Link | TagEnd::Image) => None,
+            other => Some(other),
+        });
+        html.push_str("<section><article>");
+        html::push_html(&mut html, events);
+        html.push_str("</article></section>");
+    }
+    html.push_str("</body></html>");
+    html
+}
+
 pub(super) struct Slides {
     origin: VaultPath,
     texts: Vec<String>,
+    notes: Vec<String>,
+    show_notes: bool,
+    style: Style,
     index: usize,
     pub(super) editor: Entity<Editor>,
     _keys: Subscription,
@@ -73,7 +163,11 @@ impl Workspace {
             self.report("No note is open", cx);
             return;
         };
-        let texts = split(source.read(cx).text()).into_iter().map(str::to_owned).collect();
+        let (texts, notes) = split(source.read(cx).text())
+            .into_iter()
+            .map(speaker_parts)
+            .map(|(body, notes)| (body.to_owned(), notes.to_owned()))
+            .unzip();
         if let Some(index) = self.index_of(&Target::File(origin.clone()))
             && self.active != Some(index)
         {
@@ -105,6 +199,9 @@ impl Workspace {
         self.slides = Some(Slides {
             origin,
             texts,
+            notes,
+            show_notes: false,
+            style: Style::Classic,
             index: 0,
             editor,
             _keys: keys,
@@ -112,6 +209,31 @@ impl Workspace {
             embeds: Vec::new(),
         });
         self.show_slide(cx);
+    }
+
+    fn export_slides(&self, cx: &mut Context<Self>) {
+        let Some(slides) = &self.slides else { return };
+        let root = self.vault_root();
+        let folder = slides.origin.parent().map_or_else(|| root.to_path_buf(), |parent| parent.to_fs(root));
+        let chosen = cx.prompt_for_new_path(&folder, Some(&format!("{}.html", slides.origin.stem())));
+        let texts = slides.texts.clone();
+        let style = slides.style;
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = chosen.await else { return };
+            let written = executor
+                .spawn(async move {
+                    let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(&folder))?;
+                    file.write_all(export_html(&texts, style).as_bytes())?;
+                    file.persist(&path).map_err(|error| error.error)?;
+                    Ok::<_, std::io::Error>(())
+                })
+                .await;
+            if let Err(error) = written {
+                let _ = this.update(cx, |this, cx| this.report(format!("Could not export slides: {error}"), cx));
+            }
+        })
+        .detach();
     }
 
     fn slide_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -176,9 +298,15 @@ impl Workspace {
                 button.on_click(cx.listener(move |this, _, _, cx| this.move_slide(movement, cx)))
             })
         };
-        let surface = || div().absolute().inset(px(48. - PADDING));
+        let style = slides.style;
+        let notes = slides.notes.get(slides.index).map_or("", String::as_str);
+        let surface = || {
+            div().absolute().inset(px(48. - PADDING)).when(slides.show_notes, |view| view.bottom(gpui::relative(0.32)))
+        };
         Some(
             named(div().relative().size_full().bg(colors.background).occlude(), "slides")
+                .when(style == Style::Frame, |slide| slide.border_4().border_color(colors.accent).bg(colors.surface))
+                .when(style == Style::Spotlight, |slide| slide.border_l_8().border_color(colors.accent))
                 .child(
                     surface()
                         .overflow_hidden()
@@ -187,6 +315,61 @@ impl Workspace {
                 )
                 // Reading editors can tick tasks and follow footnotes. Slides only take the wheel.
                 .child(surface().block_mouse_except_scroll())
+                .when(slides.show_notes, |slide| {
+                    slide.child(
+                        named(
+                            div().absolute().top(gpui::relative(0.69)).bottom(px(52.)).left(px(24.)).right(px(24.)),
+                            "slides-notes-panel",
+                        )
+                        .bg(colors.surface)
+                        .rounded_md()
+                        .p(px(12.))
+                        .overflow_y_scroll()
+                        .text_color(colors.text)
+                        .child(if notes.is_empty() {
+                            "Start speaker notes with ??? on a separate line.".to_owned()
+                        } else {
+                            notes.to_owned()
+                        }),
+                    )
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .bottom(px(16.))
+                        .left(px(84.))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(
+                            button("slides-style", IconName::Paintcan, true)
+                                .tooltip(tooltip("Change slide theme"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(slides) = &mut this.slides {
+                                        slides.style = slides.style.next();
+                                        let scale = slides.style.scale();
+                                        slides.editor.update(cx, |editor, cx| editor.set_scale(scale, cx));
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                        .child(div().text_size(FONT_UI_SMALL).text_color(colors.text_muted).child(style.name()))
+                        .child(
+                            button("slides-notes", IconName::Notebook, true)
+                                .tooltip(tooltip("Show or hide speaker notes"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(slides) = &mut this.slides {
+                                        slides.show_notes = !slides.show_notes;
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                        .child(
+                            button("slides-export", IconName::Save, true)
+                                .tooltip(tooltip("Export HTML without speaker notes"))
+                                .on_click(cx.listener(|this, _, _, cx| this.export_slides(cx))),
+                        ),
+                )
                 .child(
                     button("slides-close", IconName::Close, true)
                         .absolute()
@@ -213,6 +396,12 @@ impl Workspace {
                 )
                 .into_any_element(),
         )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn speaker_notes_for_test(&self) -> Option<&str> {
+        let slides = self.slides.as_ref().filter(|slides| slides.show_notes)?;
+        slides.notes.get(slides.index).map(String::as_str)
     }
 
     #[cfg(test)]
