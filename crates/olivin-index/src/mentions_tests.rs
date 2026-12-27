@@ -104,7 +104,7 @@ fn reports_aliases_and_paths_in_order_with_a_limit() {
 }
 
 #[test]
-fn reports_at_most_five_lines_but_counts_them_all() {
+fn reports_every_line_with_a_mention() {
     let mut text = String::new();
     for line in 0..10 {
         text.push_str(&format!("line {line} Harbor\n"));
@@ -112,8 +112,7 @@ fn reports_at_most_five_lines_but_counts_them_all() {
     let index = index(&[("a.md", &text)]);
     let result = mentions(&index, &["Harbor"], "target.md").first().cloned().unwrap();
     assert_eq!(result.count, 10);
-    assert_eq!(result.lines.len(), 5);
-    assert_eq!(result.lines.iter().map(|hit| hit.line).collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
+    assert_eq!(result.lines.iter().map(|hit| hit.line).collect::<Vec<_>>(), (0..10).collect::<Vec<_>>());
     for hit in &result.lines {
         let range = hit.matches.first().cloned().unwrap();
         assert_eq!(hit.text.get(range), Some("Harbor"));

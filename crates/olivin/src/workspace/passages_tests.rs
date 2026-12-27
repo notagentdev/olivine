@@ -486,3 +486,12 @@ fn a_link_of_a_removed_embed_is_followed_from_the_host(cx: &mut TestAppContext) 
     embed_source(cx, &ws, "[[Other]]");
     assert_eq!(active_path(cx, &ws).as_deref(), Some("hosts/Other.md"));
 }
+
+#[gpui::test]
+fn every_linked_mention_is_shown_in_the_note(cx: &mut TestAppContext) {
+    let links = "[[Target]]\n\n".repeat(620);
+    let fixture = Fixture::new(&[("Target.md", "Target"), ("Source.md", links.as_str())]);
+    let (root, cx) = start(cx, &fixture, launch(&fixture, &["Target.md"]));
+    let ws = workspace(cx, &root);
+    assert_eq!(mentions(cx, &ws).len(), 620);
+}

@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use olivin_core::VaultPath;
 
-use crate::search::{LineHit, MAX_LINES, Note, SearchIndex, SearchResult, line_hit_from};
+use crate::search::{LineHit, Note, SearchIndex, SearchResult, line_hit_from};
 
 impl SearchIndex {
     /// The notes other than `of` whose text holds one of `names` as whole
@@ -13,8 +13,8 @@ impl SearchIndex {
     /// `limit`, sorted by path.
     ///
     /// `names` is the title of a note and its aliases. The result has the form
-    /// of [`search`](SearchIndex::search): per note its first lines with the
-    /// ranges of the matches, at most five per note.
+    /// of [`search`](SearchIndex::search): per note its lines with the
+    /// ranges of the matches.
     pub fn unlinked_mentions(&self, names: &[&str], of: &VaultPath, limit: usize) -> Vec<SearchResult> {
         if limit == 0 {
             return Vec::new();
@@ -53,7 +53,7 @@ fn may_hold(note: &Note, names: &[Vec<String>]) -> bool {
     names.iter().filter_map(|words| words.first()).any(|word| note.lower.contains(word.as_str()))
 }
 
-/// The total count of the names in `note` and its first lines that hold them.
+/// The total count of the names in `note` and its lines that hold them.
 /// `ranges` is the buffer of the matches of one line, reused across notes.
 fn mentions_of(note: &Note, names: &[Vec<String>], ranges: &mut Vec<Range<usize>>) -> (u32, Vec<LineHit>) {
     let front_matter = front_matter_lines(&note.text);
@@ -90,9 +90,8 @@ fn mentions_of(note: &Note, names: &[Vec<String>], ranges: &mut Vec<Range<usize>
             continue;
         }
         count = count.saturating_add(u32::try_from(ranges.len()).unwrap_or(u32::MAX));
-        if lines.len() < MAX_LINES
-            && let Some(hit) =
-                line_hit_from(u32::try_from(number).unwrap_or(u32::MAX), start, text, lower, std::mem::take(ranges))
+        if let Some(hit) =
+            line_hit_from(u32::try_from(number).unwrap_or(u32::MAX), start, text, lower, std::mem::take(ranges))
         {
             lines.push(hit);
         }

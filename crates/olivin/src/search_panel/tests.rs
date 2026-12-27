@@ -605,3 +605,16 @@ fn a_saved_note_keeps_the_place_in_the_results(cx: &mut TestAppContext) {
     assert_eq!(marked(&panel, cx), Some(0));
     assert_eq!(shown(&panel, cx), 2, "a new query shows every line");
 }
+
+#[gpui::test]
+fn every_note_with_a_match_is_listed_and_counted(cx: &mut TestAppContext) {
+    let (panel, cx) = open(cx);
+    let names: Vec<String> = (0..230).map(|i| format!("n{i:03}.md")).collect();
+    let notes: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), "harbor")).collect();
+    panel.update(cx, |panel, cx| panel.set_index(indexed(&notes), cx));
+    panel.update(cx, |panel, cx| panel.set_query("harbor".to_owned(), cx));
+    repaint(cx);
+    assert_eq!(count(&panel, cx).as_deref(), Some("230 notes"));
+    let listed = rows(&panel, cx).iter().filter(|row| matches!(row.kind, RowKind::Note { .. })).count();
+    assert_eq!(listed, 230);
+}

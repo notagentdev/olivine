@@ -13,7 +13,6 @@ use super::{PanelKind, Workspace};
 use crate::embeds::Part;
 use crate::links::LinksPanelEvent;
 
-const LIMIT: usize = 200;
 const STALE: &str = "The note changed: search again";
 
 #[derive(Default)]
@@ -62,7 +61,7 @@ impl Workspace {
                 .spawn(async move {
                     let names: Vec<_> =
                         std::iter::once(title.as_str()).chain(aliases.iter().map(String::as_str)).collect();
-                    index.unlinked_mentions(&names, &of, LIMIT)
+                    index.unlinked_mentions(&names, &of, usize::MAX)
                 })
                 .await;
             #[cfg(test)]

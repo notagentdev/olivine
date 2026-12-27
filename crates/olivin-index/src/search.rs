@@ -25,8 +25,6 @@ mod ranked_tests;
 /// and before it.
 const CUT_AFTER: usize = 200;
 const CUT_BEFORE: usize = 60;
-/// At most this many lines of one note are reported.
-pub(crate) const MAX_LINES: usize = 5;
 
 /// The order the notes of a search come in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -111,7 +109,7 @@ pub struct SearchResult {
     pub name_match: bool,
     /// How often the terms occur in the text.
     pub count: u32,
-    /// The first lines that contain a term, at most five.
+    /// The lines that contain a term.
     pub lines: Vec<LineHit>,
 }
 
@@ -438,7 +436,7 @@ fn by_time(
     order.then_with(|| path_a.cmp(path_b))
 }
 
-/// The first lines of `note` that contain a term.
+/// The lines of `note` that contain a term.
 fn hits(note: &Note, terms: &[TextTerm], budget: &Budget) -> Vec<LineHit> {
     if terms.is_empty() {
         return Vec::new();
@@ -457,9 +455,6 @@ fn hits(note: &Note, terms: &[TextTerm], budget: &Budget) -> Vec<LineHit> {
             continue;
         };
         hits.push(hit);
-        if hits.len() >= MAX_LINES {
-            break;
-        }
     }
     hits
 }
@@ -603,7 +598,7 @@ mod tests {
     }
 
     #[test]
-    fn reports_at_most_five_lines_with_their_offsets() {
+    fn reports_every_line_with_its_offset() {
         let mut text = String::new();
         for line in 0..10 {
             text.push_str(&format!("line {line} harbor\n"));
@@ -611,8 +606,7 @@ mod tests {
         let index = index(&[("a.md", &text)]);
         let result = index.search("harbor", 10).first().cloned().unwrap();
         assert_eq!(result.count, 10);
-        assert_eq!(result.lines.len(), 5);
-        assert_eq!(result.lines.iter().map(|hit| hit.line).collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
+        assert_eq!(result.lines.iter().map(|hit| hit.line).collect::<Vec<_>>(), (0..10).collect::<Vec<_>>());
         for hit in &result.lines {
             assert_eq!(text.get(hit.offset..).map(|rest| rest.starts_with(&hit.text)), Some(true));
             assert_eq!(hit.text.get(hit.matches.first().map_or(0, |range| range.start)..).map(|_| ()), Some(()));

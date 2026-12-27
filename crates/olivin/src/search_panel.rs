@@ -41,8 +41,6 @@ const CHECK: f32 = 14.0;
 const EXPLAIN_INDENT: f32 = 8.0;
 /// How many bytes of a line of context are kept.
 const CONTEXT_BYTES: usize = 200;
-/// How much a search finds at most.
-const LIMIT: usize = 200;
 /// How long a search may take before the count line says it is still running.
 const SEARCHING_AFTER: Duration = Duration::from_millis(200);
 const PLACEHOLDER: &str = "Search the vault…";
@@ -356,7 +354,8 @@ impl SearchPanel {
             if !delay.is_zero() {
                 cx.background_executor().timer(delay).await;
             }
-            let outcome = cx.background_executor().spawn(async move { index.search_with(&text, options, LIMIT) }).await;
+            let outcome =
+                cx.background_executor().spawn(async move { index.search_with(&text, options, usize::MAX) }).await;
             this.update(cx, |panel, cx| {
                 if panel.asked != asked {
                     return;

@@ -200,3 +200,14 @@ fn unlinked_10000_notes_benchmark(cx: &mut TestAppContext) {
     let (elapsed, on_main) = cx.read(|app| workspace.read(app).unlinked_timing_for_test()).unwrap();
     eprintln!("Unlinked mentions in 10,000 notes: {elapsed:?} request to list, {on_main:?} on the main thread");
 }
+
+#[gpui::test]
+fn every_note_with_a_mention_is_listed(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Topic.md", "")]);
+    for i in 0..230 {
+        fs::write(fixture.root.join(format!("N{i:03}.md")), "Before Topic after\n").unwrap();
+    }
+    let (workspace, cx) = open(cx, &fixture, &["Topic.md"]);
+    choose(cx, "unlinked-heading");
+    assert_eq!(rows(cx, &workspace).map(|(count, labels)| (count, labels.len())), Some((230, 460)));
+}
