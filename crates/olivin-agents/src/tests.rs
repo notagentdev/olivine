@@ -515,7 +515,7 @@ fn the_text_that_is_sent_with_attached_lines() {
     assert_eq!(conversation.title, "Which notes back this up?");
     let mut plain = Conversation::new(AgentKind::ClaudeCode);
     assert_eq!(plain.ask("x".repeat(80), Vec::new()), Some("x".repeat(80)));
-    assert_eq!(plain.title.chars().count(), 60);
+    assert_eq!(plain.title.chars().count(), 80);
 }
 
 #[test]

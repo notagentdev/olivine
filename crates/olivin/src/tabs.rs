@@ -5,10 +5,11 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Bounds, Context, EventEmitter, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
-    Point, Render, RenderOnce, ScrollHandle, SharedString, Window, canvas, div, prelude::*, px, transparent_black,
+    Point, Render, RenderOnce, ScrollHandle, SharedString, Window, canvas, div, prelude::*, px, rems,
+    transparent_black,
 };
 use olivin_ui::{self, Theme, theme};
-use olivin_ui::{FONT_UI_SMALL, IconName, RADIUS_M, RADIUS_S, icon};
+use olivin_ui::{FONT_UI_SMALL, ICON_SIZE, IconName, RADIUS_M, RADIUS_S, icon};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::title_bar::TitleBar;
@@ -23,6 +24,10 @@ const PADDING_RIGHT: f32 = 8.;
 /// The dot that says the tab has unsaved changes.
 const DOT: f32 = 6.;
 const CLOSE_SIZE: f32 = 14.;
+/// The line around the active tab.
+const BORDER: f32 = 1.;
+/// How much more of the free room a tab takes than the drag area behind the tabs.
+const TAB_GROW: f32 = 1e6;
 /// The rule between two tabs, neither of them active.
 const DIVIDER: f32 = 16.;
 /// How far the pointer must move for a press on a tab to be a drag instead of a click.
@@ -58,6 +63,18 @@ pub enum TabBarEvent {
     Unpin(usize),
     /// The button after the last tab: a new, empty tab.
     NewTab,
+}
+
+/// The width of a tab that shows its whole title.
+fn whole_width(title: &str, has_icon: bool, window: &Window) -> Pixels {
+    let rem = window.rem_size();
+    let style = window.text_style();
+    let title = SharedString::from(title.replace(['\n', '\r'], " "));
+    let run = style.to_run(title.len());
+    let title = window.text_system().shape_line(title, FONT_UI_SMALL, &[run], None).width.ceil();
+    let gap = rems(0.25).to_pixels(rem);
+    let icon = if has_icon { ICON_SIZE + gap } else { px(0.) };
+    icon + title + gap * 2. + px(PADDING_LEFT + PADDING_RIGHT + DOT + CLOSE_SIZE + 2. * BORDER)
 }
 
 /// The index to keep as active: one that points at a tab.
@@ -222,7 +239,7 @@ impl TabBar {
         self.group.map_or_else(|| name.to_string(), |group| format!("group-{group}-{name}"))
     }
 
-    fn tab(&self, index: usize, label: &TabLabel, cx: &mut Context<Self>) -> AnyElement {
+    fn tab(&self, index: usize, label: &TabLabel, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = theme(cx).clone();
         let is_active = self.active == Some(index);
         let active_in_focus = is_active && self.focused;
@@ -234,16 +251,23 @@ impl TabBar {
         let (surface_hover, radius) = (theme.surface_hover, if is_active { RADIUS_M } else { RADIUS_S });
         let dot = if label.dirty { theme.accent } else { transparent_black() };
         let group = self.selector(&format!("tab-{index}"));
+        let tab_icon = label
+            .file_name
+            .as_deref()
+            .filter(|_| crate::file_icons(cx))
+            .map(|name| olivin_ui::file_icon_element(name, cx))
+            .or_else(|| label.icon.map(|name| icon(name).text_color(faint)));
 
-        let tab = named(
+        let mut tab = named(
             div()
                 .group(group.clone())
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap_1()
-                // Too little room: every tab gives way down to `MIN_WIDTH`, and the title is cut.
-                .flex_shrink()
+                // Too little room: the widest tabs give way first, down to `MIN_WIDTH`, and their titles are cut.
+                .flex_1()
+                .max_w(whole_width(&label.title, tab_icon.is_some(), window))
                 .h(px(HEIGHT))
                 .relative()
                 .min_w(px(MIN_WIDTH))
@@ -253,6 +277,8 @@ impl TabBar {
             group.clone(),
         )
         .text_size(FONT_UI_SMALL);
+        // The drag area behind the tabs grows too: it gets what the tabs leave.
+        tab.style().flex_grow = Some(TAB_GROW);
         let tab = if active_in_focus {
             tab.bg(theme.surface)
                 .border_t_1()
@@ -266,12 +292,6 @@ impl TabBar {
             tab.rounded(radius).text_color(muted).hover(move |style| style.bg(surface_hover))
         };
 
-        let tab_icon = label
-            .file_name
-            .as_deref()
-            .filter(|_| crate::file_icons(cx))
-            .map(|name| olivin_ui::file_icon_element(name, cx))
-            .or_else(|| label.icon.map(|name| icon(name).text_color(faint)));
         let pinned = label.pinned;
 
         tab.on_mouse_down(
@@ -425,7 +445,7 @@ impl TabBar {
 }
 
 impl Render for TabBar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx).clone();
         self.rects.borrow_mut().clear();
         let place = self.place;
@@ -443,7 +463,7 @@ impl Render for TabBar {
             if reveal == Some(index) {
                 child = Some(tabs.len());
             }
-            tabs.push(self.tab(index, label, cx));
+            tabs.push(self.tab(index, label, window, cx));
         }
         if place == Some(self.tabs.len()) {
             tabs.push(Self::place_line(&theme));

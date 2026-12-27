@@ -98,7 +98,7 @@ of the base that a theme file does not replace.
 
 **Tabs.** In the header, after its left part. A tab is 32 high and sits on the bottom edge of the header (m), as
 wide as its title (d), at least 80 (c), text `FONT_UI_SMALL`, 12 padding left, 8 right.
-- Too little room: when the tabs of a strip do not fit at their own widths, all of them get narrower, none under the
+- Too little room: when the tabs of a strip do not fit at their own widths, the widest get narrower first, none under the
   least width. The title gives way and is cut with an ellipsis ("…" at its end, drawn; never a title cut off
   mid-letter by the edge of the tab); the icon, the dot and the close button keep their
   size. No tab is cut at the edge of the strip while the tabs fit at the least width. When they do not fit at the

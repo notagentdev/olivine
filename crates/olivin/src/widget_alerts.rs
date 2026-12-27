@@ -127,7 +127,7 @@ fn name(widget: &str) -> String {
 
 /// The number on the bell.
 pub(super) fn badge(unseen: usize) -> String {
-    if unseen >= 10 { "9+".to_owned() } else { unseen.to_string() }
+    unseen.to_string()
 }
 
 /// When `at` was, seen at `now`: "now", "5 min", "14:20" the same day, else "Dec 24".

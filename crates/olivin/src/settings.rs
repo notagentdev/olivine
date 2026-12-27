@@ -936,7 +936,7 @@ mod tests {
             serde_json::json!({}),
             serde_json::json!({
                 "search_typos": 0, "search_pdf": "yes", "search_office": null, "search_images": [],
-                "search_weights": {"name": 21, "aliases": -1, "tags": "2", "body": 1.5},
+                "search_weights": {"name": 65536, "aliases": -1, "tags": "2", "body": 1.5},
                 "search_recency": "year", "search_downranked": ["Archive", false]
             }),
         ] {

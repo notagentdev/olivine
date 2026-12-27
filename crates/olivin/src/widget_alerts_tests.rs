@@ -103,7 +103,8 @@ fn the_time_of_a_row_follows_two_moments() {
     assert_eq!(when(&at(1, 9, 0, 0), &now), "Dec 1");
     assert_eq!(badge(1), "1");
     assert_eq!(badge(9), "9");
-    assert_eq!(badge(10), "9+");
+    assert_eq!(badge(10), "10");
+    assert_eq!(badge(1234), "1234", "the whole number, as many as there are");
 }
 
 #[gpui::test]

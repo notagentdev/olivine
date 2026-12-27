@@ -6887,14 +6887,14 @@ is closed, nothing runs.
 `widget_alerts.rs`.
 
 - **The bell** (`alerts-toggle`) stands in the window header at the right, left of the button for the right dock, always. While
-  there are alerts that were not seen, it shows their number, "9+" from 10 on.
+  there are alerts that were not seen, it shows their number.
 - **A click**, or the command `widget:alerts`, opens the list over the content, newest first: the title of the alert (else the name of the widget), the text, the
   name of the widget when the title is another, and when it was. Opening the list counts as seen: the number goes; the rows that were new keep a mark until
   the list closes. A click on a row opens the widget (a state of its own: the first note that shows it, else the widget) and
   closes the list. Each row has a cross under the pointer; "Clear all" at the head. Escape and a click outside close it.
 - **A new alert** also stands in the status bar: "Bitcoin: Above $60,000". The same alert again (same key and text) while it is not seen changes only its
   time and is not told again.
-- **Kept** outside the vault in `<data folder>/widget-alerts/<vault id>.json`, the newest 100, 20 for one widget at most. They move with the
+- **Kept** outside the vault in `<data folder>/widget-alerts/<vault id>.json`, all of them, until they are cleared. They move with the
   widget and go with it.
 - The text is the text of a stranger: drawn as plain text, no link, no picture.
 
