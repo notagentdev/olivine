@@ -1,6 +1,8 @@
 //! What a menu does with a file: its path, the system's explorer, a copy, another
 //! folder, and the three ways to delete it.
 
+use std::{fs, io, path::Path};
+
 use gpui::{
     ClipboardItem, Context, Div, EventEmitter, FocusHandle, IntoElement, Render, Stateful, Window, div, prelude::*, px,
 };
@@ -15,6 +17,50 @@ use crate::switcher::{DismissSwitcher, OpenMarked, SelectNext, SelectPrevious};
 
 /// What the status line says when a command that needs a file finds none.
 const NO_FILE: &str = "No file is open";
+
+/// Copy without following links or overwriting anything in an existing folder.
+fn copy_folder(root: &Path, source: &VaultPath) -> io::Result<VaultPath> {
+    let source_dir = source.to_fs(root);
+    for ancestor in source_dir.ancestors().take_while(|path| *path != root) {
+        if !fs::symlink_metadata(ancestor)?.is_dir() {
+            return Err(io::Error::other("the folder path contains a link or a non-directory"));
+        }
+    }
+    let mut counter = 0u64;
+    let destination = loop {
+        counter = counter.checked_add(1).ok_or_else(|| io::Error::other("no available folder name"))?;
+        let name = format!("{} {counter}", source.file_name());
+        let next = match source.parent() {
+            Some(parent) => parent.join(&name),
+            None => VaultPath::new(&name),
+        }
+        .ok_or_else(|| io::Error::other("invalid folder name"))?;
+        match fs::create_dir(next.to_fs(root)) {
+            Ok(()) => break next,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    };
+    let mut pending = vec![(source_dir, destination.to_fs(root))];
+    while let Some((from, to)) = pending.pop() {
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            let target = to.join(entry.file_name());
+            if kind.is_dir() {
+                fs::create_dir(&target)?;
+                pending.push((entry.path(), target));
+            } else if kind.is_file() {
+                let mut input = fs::File::open(entry.path())?;
+                let mut output = fs::File::create_new(target)?;
+                io::copy(&mut input, &mut output)?;
+            } else {
+                return Err(io::Error::other("the folder contains a link or a special file"));
+            }
+        }
+    }
+    Ok(destination)
+}
 
 impl Workspace {
     /// The file the active tab shows, unless it is the graph or an empty tab.
@@ -44,6 +90,47 @@ impl Workspace {
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         self.report(format!("Copied {text}"), cx);
+    }
+
+    pub(super) fn copy_url(&mut self, path: &VaultPath, cx: &mut Context<Self>) {
+        let file = plain_path(&path.to_fs(self.session.vault().root()));
+        let Ok(url) = reqwest::Url::from_file_path(file) else {
+            return self.report(format!("Cannot make a URL for {path}"), cx);
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
+        self.report(format!("Copied {url}"), cx);
+    }
+
+    pub(super) fn duplicate_folder(&mut self, path: &VaultPath, cx: &mut Context<Self>) {
+        for index in 0..self.tabs.len() {
+            if self
+                .tabs
+                .get(index)
+                .is_some_and(|tab| tab.save.dirty && tab.target.path().is_some_and(|file| super::below(file, path)))
+            {
+                self.save(index, cx);
+                if self.tabs.get(index).is_some_and(|tab| tab.save.dirty) {
+                    return;
+                }
+            }
+        }
+        let root = self.session.vault().root().to_owned();
+        let source = path.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { copy_folder(&root, &source) }).await;
+            this.update(cx, |this, cx| {
+                this.apply_events(vec![VaultEvent::Rescan], cx);
+                match result {
+                    Ok(copy) => {
+                        this.sidebar.update(cx, |sidebar, cx| sidebar.reveal(&copy, cx));
+                        this.report(format!("Copied folder to {copy}"), cx);
+                    }
+                    Err(error) => this.report(format!("Folder copy incomplete: {error}"), cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Shows the tree and the row of the active file.

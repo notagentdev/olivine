@@ -89,6 +89,8 @@ pub enum SidebarEvent {
     /// "New board" in the menu of a folder (`kanban_hooks.rs`).
     NewBoardIn(VaultPath),
     CopyPath(VaultPath),
+    CopyUrl(VaultPath),
+    DuplicateFolder(VaultPath),
     OpenDefaultApp(VaultPath),
     ShowInSystem(VaultPath),
 }
@@ -136,6 +138,8 @@ pub(crate) enum MenuAction {
         is_dir: bool,
     },
     CopyPath(VaultPath),
+    CopyUrl(VaultPath),
+    DuplicateFolder(VaultPath),
     OpenDefaultApp(VaultPath),
     ShowInSystem(VaultPath),
     NewNote(Option<VaultPath>),
@@ -166,6 +170,8 @@ impl MenuAction {
             Self::MoveTo { is_dir: true, .. } => "Move folder to…",
             Self::MoveTo { is_dir: false, .. } => "Move file to…",
             Self::CopyPath(_) => "Copy path",
+            Self::CopyUrl(_) => "Copy path as URL",
+            Self::DuplicateFolder(_) => "Make a copy",
             Self::OpenDefaultApp(_) => "Open in default app",
             Self::ShowInSystem(_) => "Show in system explorer",
             Self::NewNote(Some(_)) => "New note here",
@@ -878,6 +884,8 @@ impl Sidebar {
             MenuAction::AddToBoard(path) => cx.emit(SidebarEvent::AddToBoard(path.clone())),
             MenuAction::Duplicate(path) => cx.emit(SidebarEvent::Duplicate(path.clone())),
             MenuAction::MoveTo { path, .. } => cx.emit(SidebarEvent::MoveTo(path.clone())),
+            MenuAction::CopyUrl(path) => cx.emit(SidebarEvent::CopyUrl(path.clone())),
+            MenuAction::DuplicateFolder(path) => cx.emit(SidebarEvent::DuplicateFolder(path.clone())),
             MenuAction::CopyPath(path) => cx.emit(SidebarEvent::CopyPath(path.clone())),
             MenuAction::OpenDefaultApp(path) => cx.emit(SidebarEvent::OpenDefaultApp(path.clone())),
             MenuAction::ShowInSystem(path) => cx.emit(SidebarEvent::ShowInSystem(path.clone())),
@@ -1040,6 +1048,8 @@ fn menu_actions(
             MenuAction::Delete(path.clone()),
             MenuAction::NewBase(path.clone()),
             MenuAction::NewBoard(path.clone()),
+            MenuAction::DuplicateFolder(path.clone()),
+            MenuAction::CopyUrl(path.clone()),
         ];
     }
     let mut actions = vec![
@@ -1061,6 +1071,7 @@ fn menu_actions(
         MenuAction::ShowInSystem(path.clone()),
         MenuAction::Rename(path.clone()),
         MenuAction::Delete(path.clone()),
+        MenuAction::CopyUrl(path.clone()),
     ]);
     actions
 }
@@ -1546,6 +1557,8 @@ mod tests {
                 "Delete",
                 "New base",
                 "New board",
+                "Make a copy",
+                "Copy path as URL",
             ]
         );
         assert_eq!(
@@ -1562,6 +1575,7 @@ mod tests {
                 "Show in system explorer",
                 "Rename",
                 "Delete",
+                "Copy path as URL",
             ]
         );
         assert_eq!(
@@ -1579,6 +1593,7 @@ mod tests {
                 "Show in system explorer",
                 "Rename",
                 "Delete",
+                "Copy path as URL",
             ]
         );
         let marked = HashSet::from([file.clone()]);
@@ -1709,6 +1724,8 @@ mod ui_tests {
             SidebarEvent::Move { from, into } => format!("move {} into {}", from.as_str(), place(into)),
             SidebarEvent::ToggleBookmark { path, is_dir } => format!("bookmark {} {is_dir}", path.as_str()),
             SidebarEvent::OpenNewTab(path) => format!("open {} in a new tab", path.as_str()),
+            SidebarEvent::DuplicateFolder(path) => format!("copy folder {}", path.as_str()),
+            SidebarEvent::CopyUrl(path) => format!("copy URL of {}", path.as_str()),
             SidebarEvent::Duplicate(path) => format!("copy {}", path.as_str()),
             SidebarEvent::MoveTo(path) => format!("move {}", path.as_str()),
             SidebarEvent::NewCanvasIn(path) => format!("new whiteboard in {}", place(path)),
@@ -1831,6 +1848,7 @@ mod ui_tests {
                 "Show in system explorer",
                 "Rename",
                 "Delete",
+                "Copy path as URL",
             ]
         );
         // The whiteboard is not open yet, so nothing can be added to it.
@@ -1851,6 +1869,7 @@ mod ui_tests {
                 "Show in system explorer",
                 "Rename",
                 "Delete",
+                "Copy path as URL",
             ]
         );
 
@@ -1879,6 +1898,8 @@ mod ui_tests {
                 "Delete",
                 "New base",
                 "New board",
+                "Make a copy",
+                "Copy path as URL",
             ]
         );
 

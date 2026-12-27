@@ -371,3 +371,48 @@ fn a_file_that_is_no_text_is_copied_byte_for_byte(cx: &mut TestAppContext) {
     assert_eq!(fs::read(fixture.root.join("p 1.png")).unwrap(), b"taken");
     assert_eq!(active_path(cx, &ws).as_deref(), Some("p 2.png"));
 }
+
+#[gpui::test]
+fn tree_folder_copy_preserves_nested_files_empty_folders_and_existing_destinations(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Data.v1/inner/a.md", "body"), ("Data.v1 1/keep.md", "unchanged")]);
+    let folder = fixture.root.join("Data.v1");
+    fs::create_dir(folder.join("empty")).unwrap();
+    fs::write(folder.join("bytes.bin"), [0, 255, 7]).unwrap();
+    let (root, cx) = start(cx, &fixture, opened(&fixture, "Data.v1/inner/a.md"));
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+    cx.simulate_input("updated ");
+    repaint(cx);
+    right_click(cx, &row_of(cx, &workspace, "Data.v1"));
+    let menu = cx.read(|app| workspace.read(app).sidebar_for_test().read(app).menu_for_test());
+    let index = menu.iter().position(|label| *label == "Make a copy").unwrap();
+    click(cx, &format!("menu-item-{index}"));
+    repaint(cx);
+    let copy = fixture.root.join("Data.v1 2");
+    assert_eq!(disk(&fixture, "Data.v1 2/inner/a.md"), "updated body");
+    assert_eq!(disk(&fixture, "Data.v1 1/keep.md"), "unchanged");
+    assert_eq!(fs::read(copy.join("bytes.bin")).unwrap(), [0, 255, 7]);
+    assert!(copy.join("empty").is_dir());
+    assert!(rows(cx, &workspace).iter().any(|name| name == "Data.v1 2"));
+}
+
+#[gpui::test]
+fn tree_paths_as_urls_round_trip_special_characters_for_a_file_and_folder(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a # b/ü %.md", "body")]);
+    let (root, cx) = start(cx, &fixture, opened(&fixture, "a # b/ü %.md"));
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+    for name in ["a # b/ü %.md", "a # b"] {
+        right_click(cx, &row_of(cx, &workspace, name));
+        let menu = cx.read(|app| workspace.read(app).sidebar_for_test().read(app).menu_for_test());
+        let index = menu.iter().position(|label| *label == "Copy path as URL").unwrap();
+        click(cx, &format!("menu-item-{index}"));
+        let url = reqwest::Url::parse(&clipboard(cx).unwrap()).unwrap();
+        assert_eq!(url.scheme(), "file");
+        assert_eq!(url.fragment(), None);
+        assert_eq!(
+            fs::canonicalize(url.to_file_path().unwrap()).unwrap(),
+            fs::canonicalize(path(name).to_fs(&fixture.root)).unwrap()
+        );
+    }
+}

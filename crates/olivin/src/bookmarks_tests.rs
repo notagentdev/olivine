@@ -124,6 +124,7 @@ fn the_tree_menu_bookmarks_a_file_and_a_folder_and_takes_them_away(cx: &mut Test
             "Show in system explorer",
             "Rename",
             "Delete",
+            "Copy path as URL",
         ]
     );
     click(cx, "menu-item-4");
@@ -143,6 +144,8 @@ fn the_tree_menu_bookmarks_a_file_and_a_folder_and_takes_them_away(cx: &mut Test
             "Delete",
             "New base",
             "New board",
+            "Make a copy",
+            "Copy path as URL",
         ]
     );
     click(cx, "menu-item-4");

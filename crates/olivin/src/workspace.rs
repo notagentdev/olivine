@@ -3959,6 +3959,8 @@ impl Workspace {
             SidebarEvent::Move { from, into } => self.move_path(from, into.as_ref(), cx),
             SidebarEvent::Delete(path) => self.delete_path(path, window, cx),
             SidebarEvent::MergeNote(path) => self.pick_merge(path.clone(), window, cx),
+            SidebarEvent::DuplicateFolder(path) => self.duplicate_folder(path, cx),
+            SidebarEvent::CopyUrl(path) => self.copy_url(path, cx),
             SidebarEvent::Duplicate(path) => self.duplicate_file(path, window, cx),
             SidebarEvent::MoveTo(path) => self.pick_move(path, window, cx),
             SidebarEvent::CopyPath(path) => self.copy_path(path, false, cx),
