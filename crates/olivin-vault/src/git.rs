@@ -1,8 +1,27 @@
 //! The `git` program of the system, run in the folder of a vault.
 
 use std::fmt;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+
+mod askpass;
+mod branch;
+mod clone;
+mod history;
+mod stage;
+mod submodule;
+
+#[cfg(test)]
+#[path = "git/more_tests.rs"]
+mod more_tests;
+
+pub use askpass::{ASKPASS, Ask, AskKind, AskServer, Credential, askpass_client, askpass_env};
+pub use branch::Branch;
+pub use clone::{CloneProgress, clone};
+pub use history::{Blame, BlameCommit, Commit, FileCommit, NOT_COMMITTED};
+pub use stage::{Staging, patch};
+pub use submodule::{Submodule, SubmoduleState};
 
 /// The line `init` puts in a new `.gitignore`.
 const IGNORE: &str = ".olivin/workspace.json\n.olivin/cache/\n";
@@ -10,6 +29,8 @@ const IGNORE: &str = ".olivin/workspace.json\n.olivin/cache/\n";
 /// The `git` program, run in the folder of a vault.
 pub struct Git {
     root: PathBuf,
+    /// Variables every run gets besides the fixed ones: the password helper.
+    env: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,7 +95,17 @@ pub struct Synced {
 
 impl Git {
     pub fn new(vault_root: &Path) -> Self {
-        Self { root: vault_root.to_path_buf() }
+        Self { root: vault_root.to_path_buf(), env: Vec::new() }
+    }
+
+    /// The same folder, with these variables in the environment of every run (`askpass_env`).
+    pub fn with_env(mut self, env: Vec<(String, String)>) -> Self {
+        self.env = env;
+        self
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     pub fn status(&self) -> Result<GitStatus, GitError> {
@@ -151,12 +182,10 @@ impl Git {
         // A merge the user has resolved only when no conflict file holds the markers any more.
         let status = self.status()?;
         if status.merging {
-            for change in status.changes.iter().filter(|change| change.kind == ChangeKind::Conflict) {
-                let text = std::fs::read(self.root.join(&change.path)).unwrap_or_default();
-                if marked(&String::from_utf8_lossy(&text)) {
-                    return Err(GitError::Failed(format!("Conflict markers left in {}", change.path)));
-                }
-            }
+            let unmerged = status.changes.iter().filter(|change| change.kind == ChangeKind::Conflict);
+            let mut files: Vec<String> = unmerged.map(|change| change.path.clone()).collect();
+            files.extend(self.resolved()?);
+            refuse_markers(&files, |path| std::fs::read(self.root.join(path)).unwrap_or_default())?;
         }
         self.checked(&["add", "-A", "--", "."])?;
         let staged = self.run(&["diff", "--cached", "--quiet"])?;
@@ -167,6 +196,15 @@ impl Git {
             _ => return Err(error(&staged)),
         }
         self.checked(&["commit", "-m", message]).map(|_| true)
+    }
+
+    /// The files of the vault folder that had a conflict in this merge and are staged now.
+    fn resolved(&self) -> Result<Vec<String>, GitError> {
+        let listing = self.checked(&["ls-files", "-z", "--resolve-undo"])?;
+        let mut files: Vec<String> =
+            listing.split('\0').filter_map(|entry| entry.split_once('\t')).map(|(_, path)| path.to_owned()).collect();
+        files.dedup();
+        Ok(files)
     }
 
     /// Pulls with a merge; the files with conflicts.
@@ -237,8 +275,10 @@ impl Git {
         }
     }
 
-    fn run(&self, args: &[&str]) -> Result<Output, GitError> {
-        Command::new("git")
+    /// `git -C <folder> <args>` with the environment of every run; paths are taken as they are, never as patterns.
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new("git");
+        command
             .arg("-C")
             .arg(&self.root)
             .args(args)
@@ -246,18 +286,46 @@ impl Git {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_LITERAL_PATHSPECS", "1")
             .env("LC_ALL", "C")
             .env("LANGUAGE", "C")
-            .output()
-            .map_err(|_| GitError::Missing)
+            .envs(self.env.iter().map(|(key, value)| (key, value)));
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Result<Output, GitError> {
+        self.command(args).output().map_err(|_| GitError::Missing)
+    }
+
+    /// A run that reads `input` on its standard input: a patch, a credential.
+    fn run_input(&self, args: &[&str], input: &[u8]) -> Result<Output, GitError> {
+        let mut child = self.command(args).stdin(Stdio::piped()).spawn().map_err(|_| GitError::Missing)?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(input).map_err(|error| GitError::Failed(error.to_string()))?;
+        }
+        child.wait_with_output().map_err(|error| GitError::Failed(error.to_string()))
     }
 
     fn checked(&self, args: &[&str]) -> Result<String, GitError> {
+        self.checked_bytes(args).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    fn checked_bytes(&self, args: &[&str]) -> Result<Vec<u8>, GitError> {
         let output = self.run(args)?;
         if output.status.success() {
-            return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+            return Ok(output.stdout);
         }
         Err(error(&output))
+    }
+
+    /// Whether the branch has a first commit.
+    fn has_head(&self) -> Result<bool, GitError> {
+        let output = self.run(&["rev-parse", "--verify", "-q", "HEAD"])?;
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(error(&output)),
+        }
     }
 }
 
@@ -314,6 +382,14 @@ fn kind_of(xy: Option<&str>) -> ChangeKind {
         ChangeKind::Added
     } else {
         ChangeKind::Modified
+    }
+}
+
+/// Refuses when one of these files, as `read` gives it, still holds the marker lines of the merge.
+fn refuse_markers(files: &[String], read: impl Fn(&str) -> Vec<u8>) -> Result<(), GitError> {
+    match files.iter().find(|path| marked(&String::from_utf8_lossy(&read(path)))) {
+        Some(path) => Err(GitError::Failed(format!("Conflict markers left in {path}"))),
+        None => Ok(()),
     }
 }
 

@@ -82,12 +82,20 @@ pub struct GitSync {
     pub on: bool,
     pub auto_minutes: u32,
     pub pull_on_open: bool,
+    /// Whether init, update and commit and sync go through the submodules too.
+    pub submodules: bool,
     pub message: String,
 }
 
 impl Default for GitSync {
     fn default() -> Self {
-        Self { on: false, auto_minutes: 0, pull_on_open: false, message: "Notes {{date}} {{time}}".into() }
+        Self {
+            on: false,
+            auto_minutes: 0,
+            pull_on_open: false,
+            submodules: false,
+            message: "Notes {{date}} {{time}}".into(),
+        }
     }
 }
 
@@ -185,6 +193,7 @@ impl VaultConfig {
                 on: git.get("on").and_then(Value::as_bool).unwrap_or(default.git.on),
                 auto_minutes: number(&git, "auto_minutes").unwrap_or(default.git.auto_minutes),
                 pull_on_open: git.get("pull_on_open").and_then(Value::as_bool).unwrap_or_default(),
+                submodules: git.get("submodules").and_then(Value::as_bool).unwrap_or_default(),
                 message: text(&git, "message").unwrap_or(default.git.message),
             },
             unique: UniqueNotes {
@@ -279,6 +288,7 @@ impl VaultConfig {
                 ("on", Some(json!(self.git.on))),
                 ("auto_minutes", Some(json!(self.git.auto_minutes))),
                 ("pull_on_open", Some(json!(self.git.pull_on_open))),
+                ("submodules", Some(json!(self.git.submodules))),
                 ("message", Some(json!(self.git.message))),
             ],
         );

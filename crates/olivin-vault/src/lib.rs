@@ -29,7 +29,11 @@ pub use config::{AttachmentPlace, DailyNotes, GitSync, NewNotePlace, Recovery, T
 pub use daily::{daily_note_date, daily_note_path};
 pub use dates::{Date, Moment, days_in_month, format, moment_at, now, parse_date};
 pub use error::VaultError;
-pub use git::{ChangeKind, Git, GitChange, GitError, GitStatus, Synced};
+pub use git::{
+    ASKPASS, Ask, AskKind, AskServer, Blame, BlameCommit, Branch, ChangeKind, CloneProgress, Commit, Credential,
+    FileCommit, Git, GitChange, GitError, GitStatus, NOT_COMMITTED, Staging, Submodule, SubmoduleState, Synced,
+    askpass_client, askpass_env, clone, patch,
+};
 pub use registry::{KnownVault, VaultRegistry};
 pub use snapshots::{Snapshot, Snapshots};
 pub use synthetic::{GenSummary, generate_vault};
