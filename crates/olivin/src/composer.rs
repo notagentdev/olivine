@@ -13,7 +13,7 @@ use olivin_vault::VaultEvent;
 use super::{Target, Workspace};
 use crate::FileMatch;
 use crate::session::{name_is_free, rewritten};
-use crate::switcher::{ChosenNote, Place, Switcher, SwitcherEvent};
+use crate::switcher::{ChosenNote, ExtractOptions, Place, Replacement, Switcher, SwitcherEvent};
 
 enum Compose {
     Merge(VaultPath),
@@ -68,7 +68,27 @@ impl Workspace {
             (String::new(), range)
         };
         let Some(text) = editor.text().get(range.clone()).map(str::to_owned) else { return };
-        let switcher = cx.new(|cx| Switcher::extract(initial, cx));
+        let templates = self
+            .session
+            .config()
+            .templates
+            .folder
+            .as_ref()
+            .map(|folder| {
+                self.session
+                    .entries()
+                    .iter()
+                    .filter(|entry| {
+                        !entry.is_dir
+                            && entry.path != path
+                            && entry.path.kind() == FileKind::Note
+                            && std::path::Path::new(entry.path.as_str()).starts_with(folder.as_str())
+                    })
+                    .map(|entry| entry.path.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let switcher = cx.new(|cx| Switcher::extract(initial, templates, cx));
         self.open_composer(Compose::Extract(Extraction { path, view, range, text }), switcher, window, cx);
     }
 
@@ -110,7 +130,7 @@ impl Workspace {
                 SwitcherEvent::Create(name) => {
                     if let Compose::Extract(extraction) = picker.as_ref() {
                         this.dismiss_modal(window, cx);
-                        this.extract_passage(extraction, Destination::New(name), cx);
+                        this.extract_passage(extraction, Destination::New(name), view.read(cx).extraction.clone(), cx);
                     }
                 }
                 // A picker of the composer has no group to open into.
@@ -126,9 +146,12 @@ impl Workspace {
             this.dismiss_modal(window, cx);
             match compose.as_ref() {
                 Compose::Merge(source) => this.merge_notes(source, target, *place, window, cx),
-                Compose::Extract(extraction) => {
-                    this.extract_passage(extraction, Destination::Existing(target, *place), cx)
-                }
+                Compose::Extract(extraction) => this.extract_passage(
+                    extraction,
+                    Destination::Existing(target, *place),
+                    view.read(cx).extraction.clone(),
+                    cx,
+                ),
             }
         })
         .detach();
@@ -256,7 +279,13 @@ impl Workspace {
         Ok(())
     }
 
-    fn extract_passage(&mut self, extraction: &Extraction, destination: Destination<'_>, cx: &mut Context<Self>) {
+    fn extract_passage(
+        &mut self,
+        extraction: &Extraction,
+        destination: Destination<'_>,
+        options: ExtractOptions,
+        cx: &mut Context<Self>,
+    ) {
         let Extraction { path, view, range, text } = extraction;
         if self.open_editor(path) != Some(view)
             || view.read(cx).mode() == Mode::Reading
@@ -264,12 +293,30 @@ impl Workspace {
         {
             return self.report("Cannot extract: the source changed", cx);
         }
+        let contents = if let Some(template) = options.template {
+            let title = match &destination {
+                Destination::New(name) => *name,
+                Destination::Existing(path, _) => path.stem(),
+            };
+            let raw = match self.note_text(&template, cx) {
+                Ok(raw) => raw,
+                Err(error) => return self.report(format!("Cannot read template {template}: {error}"), cx),
+            };
+            let filled = olivin_vault::fill(&raw, title, &olivin_vault::now(), &self.session.config().templates);
+            if filled.contains("{{content}}") {
+                filled.replace("{{content}}", text)
+            } else {
+                insert_body(&filled, text, Place::End)
+            }
+        } else {
+            text.clone()
+        };
         let result = (|| match destination {
-            Destination::New(name) => self.create_extracted(name, text, cx),
+            Destination::New(name) => self.create_extracted(name, &contents, cx),
             Destination::Existing(target, place) => {
                 self.flush_passage(target, cx)?;
                 let original = self.note_text(target, cx).map_err(|error| error.to_string())?;
-                let updated = insert_body(&original, text, place);
+                let updated = insert_body(&original, &contents, place);
                 self.write_composed(target, original, updated, cx)?;
                 Ok(target.clone())
             }
@@ -278,9 +325,17 @@ impl Workspace {
             Ok(target) => target,
             Err(error) => return self.report(format!("Cannot extract: {error}. The source is unchanged"), cx),
         };
-        let link = self.session.index().link_markup(&target, path, &self.new_link());
+        let link = match options.replacement {
+            Replacement::Nothing => String::new(),
+            Replacement::Link => self.session.index().link_markup(&target, path, &self.new_link()),
+            Replacement::Embed => format!("!{}", self.session.index().link_markup(&target, path, &self.new_link())),
+        };
         let trailing = text.trim_end_matches(['\r', '\n']).len();
-        let replacement = format!("{link}{}", text.get(trailing..).unwrap_or_default());
+        let replacement = if options.replacement == Replacement::Nothing {
+            String::new()
+        } else {
+            format!("{link}{}", text.get(trailing..).unwrap_or_default())
+        };
         let edit = Edit { range: range.clone(), text: replacement };
         if !view.update(cx, |view, cx| view.edit(&edit, cx)) {
             self.report("Cannot replace the source text; the extracted text is in the destination", cx);

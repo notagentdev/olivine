@@ -41,6 +41,20 @@ pub(crate) enum Place {
     End,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Replacement {
+    #[default]
+    Link,
+    Embed,
+    Nothing,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct ExtractOptions {
+    pub replacement: Replacement,
+    pub template: Option<VaultPath>,
+}
+
 pub(crate) struct ChosenNote(pub VaultPath, pub Place);
 
 enum Form {
@@ -64,6 +78,9 @@ pub struct Switcher {
     modal: Modal<RowData>,
     form: Form,
     confirmation: Option<(VaultPath, Place)>,
+    templates: Vec<VaultPath>,
+    selecting_template: bool,
+    pub(crate) extraction: ExtractOptions,
 }
 
 impl EventEmitter<SwitcherEvent> for Switcher {}
@@ -97,12 +114,82 @@ impl Switcher {
         Self::with_form(Form::Merge(source), prompt, String::new(), cx)
     }
 
-    pub(crate) fn extract(initial: String, cx: &mut Context<Self>) -> Self {
-        Self::with_form(Form::Extract, "Extract to…".into(), initial, cx)
+    pub(crate) fn extract(initial: String, templates: Vec<VaultPath>, cx: &mut Context<Self>) -> Self {
+        let mut picker = Self::with_form(Form::Extract, "Extract to…".into(), initial, cx);
+        picker.templates = templates;
+        picker
+    }
+
+    fn extract_options(&self, cx: &mut Context<Self>) -> Div {
+        use crate::named;
+        let colors = olivin_ui::theme(cx).clone();
+        let button = |active| {
+            div()
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .cursor_pointer()
+                .bg(if active { colors.control_hover } else { colors.control })
+                .hover(|style| style.bg(colors.control_hover))
+        };
+        let mut row = div().flex().items_center().gap_1().child("Leave");
+        for (choice, label, key) in [
+            (Replacement::Link, "Link", "extract-link"),
+            (Replacement::Embed, "Embed", "extract-embed"),
+            (Replacement::Nothing, "Nothing", "extract-nothing"),
+        ] {
+            row = row.child(named(button(choice == self.extraction.replacement), key).child(label).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.extraction.replacement = choice;
+                    cx.notify();
+                }),
+            ));
+        }
+        let mut options = div().flex().flex_col().gap_1().px_2().pb_2();
+        if self.templates.is_empty() {
+            return options.child(row);
+        }
+        let label = self.extraction.template.as_ref().map_or("No template", VaultPath::stem).to_owned();
+        row = row.child(
+            named(button(self.selecting_template), "extract-templates").min_w_0().truncate().child(label).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.selecting_template = !this.selecting_template;
+                    cx.notify();
+                }),
+            ),
+        );
+        options = options.child(row);
+        if self.selecting_template {
+            let mut list = named(div().flex().flex_col().gap_1().max_h(gpui::px(128.)), "extract-template-list")
+                .overflow_y_scroll();
+            for (index, template) in std::iter::once(None).chain(self.templates.iter().map(Some)).enumerate() {
+                let label = template.map_or("No template", VaultPath::as_str).to_owned();
+                let selected = template == self.extraction.template.as_ref();
+                list = list.child(
+                    named(button(selected).flex_none(), format!("extract-template-{index}")).child(label).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.extraction.template =
+                                index.checked_sub(1).and_then(|i| this.templates.get(i)).cloned();
+                            this.selecting_template = false;
+                            cx.notify();
+                        }),
+                    ),
+                );
+            }
+            options = options.child(list);
+        }
+        options
     }
 
     fn with_form(form: Form, prompt: String, initial: String, cx: &mut Context<Self>) -> Self {
-        Self { modal: Modal::with_text(initial, prompt, SwitcherEvent::Query, cx), form, confirmation: None }
+        Self {
+            modal: Modal::with_text(initial, prompt, SwitcherEvent::Query, cx),
+            form,
+            confirmation: None,
+            templates: Vec::new(),
+            selecting_template: false,
+            extraction: ExtractOptions::default(),
+        }
     }
 
     /// Shows `matches`, most wanted first, the first row marked.
@@ -270,10 +357,15 @@ impl Render for Switcher {
                 }))
             })
             .when(matches!(self.form, Form::Extract), |panel| {
-                panel.on_action(cx.listener(|this, _: &CreateExtracted, _, cx| this.create(cx)))
+                panel
+                    .child(self.extract_options(cx))
+                    .on_action(cx.listener(|this, _: &CreateExtracted, _, cx| this.create(cx)))
             })
             .on_action(cx.listener(|this, _: &DismissSwitcher, _, cx| {
-                if this.confirmation.take().is_some() {
+                if this.selecting_template {
+                    this.selecting_template = false;
+                    cx.notify();
+                } else if this.confirmation.take().is_some() {
                     cx.notify();
                 } else {
                     cx.emit(SwitcherEvent::Dismiss);

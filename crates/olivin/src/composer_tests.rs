@@ -221,3 +221,51 @@ fn merge_points_whiteboards_at_the_target(cx: &mut TestAppContext) {
     let saved = olivin_canvas::CanvasDoc::from_json(&disk(&fixture, "board.canvas")).unwrap();
     assert_eq!(saved.nodes[0].file.as_deref(), Some("B.md"));
 }
+
+#[gpui::test]
+fn extract_with_a_template_leaves_an_embed_and_undo_restores_the_original(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[
+        ("A.md", "take {{title}} literally"),
+        ("Templates/Quote.md", "# {{title}}\n\n> {{content}}"),
+        (".olivin/config.json", r#"{"templates":{"folder":"Templates"}}"#),
+    ]);
+    let (workspace, cx) = start_with(cx, &fixture, &["A.md"]);
+    press(cx, "secondary-a");
+    command(cx, "extract current selection");
+    type_text(cx, "Quote note");
+    click(cx, "extract-templates");
+    repaint(cx);
+    click(cx, "extract-template-1");
+    repaint(cx);
+    click(cx, "extract-embed");
+    press(cx, "secondary-enter");
+    assert_eq!(disk(&fixture, "Quote note.md"), "# Quote note\n\n> take {{title}} literally");
+    assert_eq!(text(cx, &workspace).as_deref(), Some("![[Quote note]]"));
+    press(cx, "secondary-z");
+    assert_eq!(text(cx, &workspace).as_deref(), Some("take {{title}} literally"));
+}
+
+#[gpui::test]
+fn extract_with_nothing_leaves_no_link_and_a_plain_template_keeps_the_selection(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[
+        ("A.md", "section"),
+        ("B.md", "start"),
+        ("Templates/Header.md", "# {{title}}"),
+        (".olivin/config.json", r#"{"templates":{"folder":"Templates"}}"#),
+    ]);
+    let (workspace, cx) = start_with(cx, &fixture, &["A.md"]);
+    press(cx, "secondary-a");
+    command(cx, "extract current selection");
+    type_text(cx, "B");
+    click(cx, "extract-templates");
+    press(cx, "escape");
+    click(cx, "extract-templates");
+    repaint(cx);
+    click(cx, "extract-template-1");
+    click(cx, "extract-nothing");
+    press(cx, "enter");
+    assert_eq!(disk(&fixture, "B.md"), "start\n\n# B\n\nsection");
+    assert_eq!(text(cx, &workspace).as_deref(), Some(""));
+    press(cx, "secondary-z");
+    assert_eq!(text(cx, &workspace).as_deref(), Some("section"));
+}
