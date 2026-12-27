@@ -333,3 +333,45 @@ fn key_in_a_300000_byte_note_with_one_and_two_tabs(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+fn duplicate_tab_keeps_two_views_one_save_and_the_active_copy_after_restart(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (ws, cx) = open(cx, &fixture, &["a.md"]);
+    let first = active(cx, &ws);
+    right_click(cx, "tab-0-label");
+    let row = ws
+        .read_with(cx, |ws, _| ws.tab_menu_labels_for_test())
+        .iter()
+        .position(|label| *label == "Duplicate tab")
+        .unwrap();
+    click(cx, &format!("tab-menu-item-{row}"));
+    repaint(cx);
+    groups(cx, &ws, (0, &[&["a", "a"]]));
+    let second = active(cx, &ws);
+    assert_ne!(first, second);
+    let views = pair(cx, &ws);
+    keys(cx, "secondary-a");
+    input(cx, "shared");
+    matching_text(cx, &views, Some("shared"));
+    click(cx, &row_of(cx, &ws, "a.md"));
+    repaint(cx);
+    assert_eq!(active(cx, &ws), second);
+    advance(cx, 2000);
+    assert_eq!(disk(&fixture, "a.md"), "shared");
+    assert_eq!(writes(cx, &ws), 1);
+    command(cx, "Close vault");
+    let saved: Value = serde_json::from_str(&disk(&fixture, ".olivin/workspace.json")).unwrap();
+    assert_eq!(saved["groups"][0]["tabs"], json!(["a.md", "a.md"]));
+    assert_eq!(saved["groups"][0]["active"], 1);
+    let (ws, cx) = open(cx, &fixture, &[]);
+    groups(cx, &ws, (0, &[&["a", "a"]]));
+    let restored = active(cx, &ws);
+    click(cx, "tab-0-label");
+    repaint(cx);
+    assert_ne!(active(cx, &ws), restored);
+    matching_text(cx, &pair(cx, &ws), Some("shared"));
+    keys(cx, "secondary-w");
+    groups(cx, &ws, (0, &[&["a"]]));
+    assert_eq!(active(cx, &ws), restored);
+}

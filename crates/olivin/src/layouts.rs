@@ -21,6 +21,8 @@ pub(super) struct GroupLayout {
     pub active: Option<usize>,
     /// How many of the first tabs are pinned; a file without the field has none.
     pub pinned: usize,
+    /// Legacy workspaces can repeat a path accidentally. Only keep intentional copies.
+    pub repeated_notes: bool,
 }
 
 struct Layout {
@@ -82,6 +84,7 @@ impl GroupLayout {
             tabs,
             active,
             pinned,
+            repeated_notes: value.get("repeated_notes").and_then(Value::as_bool).unwrap_or_default(),
         })
     }
 }
@@ -174,6 +177,11 @@ impl Layout {
                 .and_then(|value| value.take().as_object().cloned())
                 .unwrap_or_default();
             value.insert("tabs".into(), json!(tabs));
+            if group.repeated_notes {
+                value.insert("repeated_notes".into(), json!(true));
+            } else {
+                value.remove("repeated_notes");
+            }
             value.insert("share".into(), json!(group.share));
             value.insert("column".into(), json!(group.column));
             value.insert("height".into(), json!(group.height));

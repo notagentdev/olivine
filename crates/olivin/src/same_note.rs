@@ -67,7 +67,10 @@ fn shared_suffix_boundary(old: &str, new: &str, suffix: usize) -> usize {
 
 impl Workspace {
     pub(super) fn index_in_group(&self, group: GroupId, target: &Target) -> Option<usize> {
-        self.tabs.iter().position(|tab| tab.group == group && &tab.target == target)
+        // An ordinary open should leave the current copy and its caret in place.
+        self.active
+            .filter(|&index| self.tabs.get(index).is_some_and(|tab| tab.group == group && &tab.target == target))
+            .or_else(|| self.tabs.iter().position(|tab| tab.group == group && &tab.target == target))
     }
 
     pub(super) fn show_note_in_group(

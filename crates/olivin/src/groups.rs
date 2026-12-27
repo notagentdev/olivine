@@ -365,6 +365,7 @@ fn normalize<T>(items: &mut [T], weight: impl Fn(&mut T) -> &mut f32) {
 
 #[derive(Clone, Copy)]
 enum TabMenuAction {
+    DuplicateNote,
     Split(Direction),
     Move(Direction),
     Pin,
@@ -373,7 +374,7 @@ enum TabMenuAction {
     CloseMany(Many),
 }
 
-const TAB_MENU_ITEMS: [(&str, TabMenuAction); 10] = [
+const TAB_MENU_ITEMS: [(&str, TabMenuAction); 11] = [
     ("Split right", TabMenuAction::Split(Direction::Right)),
     ("Split down", TabMenuAction::Split(Direction::Down)),
     ("Move to the group on the right", TabMenuAction::Move(Direction::Right)),
@@ -384,6 +385,7 @@ const TAB_MENU_ITEMS: [(&str, TabMenuAction); 10] = [
     ("Close others", TabMenuAction::CloseMany(Many::Others)),
     ("Close tabs to the right", TabMenuAction::CloseMany(Many::ToTheRight)),
     ("Close all", TabMenuAction::CloseMany(Many::All)),
+    ("Duplicate tab", TabMenuAction::DuplicateNote),
 ];
 
 /// The rows of the menu of a tab that shows `target`: an empty tab has no pin, no split and no presentation.
@@ -393,7 +395,7 @@ fn tab_menu_items(target: &Target, pinned: bool) -> impl Iterator<Item = (&'stat
     TAB_MENU_ITEMS
         .into_iter()
         .filter(move |(_, action)| match action {
-            TabMenuAction::Present => note,
+            TabMenuAction::Present | TabMenuAction::DuplicateNote => note,
             TabMenuAction::Pin | TabMenuAction::Split(_) => !empty,
             _ => true,
         })
@@ -408,8 +410,14 @@ impl Workspace {
             let saved = Target::saved;
             let real: Vec<_> = tabs.iter().filter(|tab| saved(&tab.target)).collect();
             let before = |local: usize| tabs.iter().take(local).filter(|tab| saved(&tab.target)).count();
+            let mut notes = std::collections::HashSet::new();
+            let repeated_notes = real
+                .iter()
+                .filter_map(|tab| tab.path())
+                .any(|path| path.kind() == FileKind::Note && !notes.insert(path));
             GroupLayout {
                 id: Some(group.id),
+                repeated_notes,
                 share: self.groups.columns.get(group.column).map_or(0., |column| column.share),
                 column: group.column,
                 height: group.height,
@@ -454,7 +462,9 @@ impl Workspace {
                     continue;
                 }
                 let web = matches!(target, Target::Web(_));
-                let index = if let Some(index) = (!web).then(|| self.index_in_group(id, &target)).flatten() {
+                let repeat =
+                    web || (group.repeated_notes && target.path().is_some_and(|path| path.kind() == FileKind::Note));
+                let index = if let Some(index) = (!repeat).then(|| self.index_in_group(id, &target)).flatten() {
                     index
                 } else {
                     if !web
@@ -844,6 +854,7 @@ impl Workspace {
                     match action {
                         TabMenuAction::Split(direction) => this.move_to_group(index, direction, true, window, cx),
                         TabMenuAction::Move(direction) => this.move_to_group(index, direction, false, window, cx),
+                        TabMenuAction::DuplicateNote => this.duplicate_note(index, group, window, cx),
                         TabMenuAction::Present => {
                             let path = this.tabs.get(index).and_then(Tab::path).cloned();
                             this.activate(index, window, cx);

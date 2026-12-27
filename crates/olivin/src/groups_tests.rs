@@ -158,7 +158,8 @@ fn tab_menu_splits_and_closes(cx: &mut TestAppContext) {
             "Close",
             "Close others",
             "Close tabs to the right",
-            "Close all"
+            "Close all",
+            "Duplicate tab"
         ]
     );
     click(cx, "tab-menu-item-0");
