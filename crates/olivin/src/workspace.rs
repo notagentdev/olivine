@@ -339,6 +339,7 @@ struct Tab {
     /// Stands in front of the tabs of its group that are not pinned (`pins.rs`).
     pinned: bool,
     handled_changes: usize,
+    linked_scroll: bool,
     /// The texts read for a whiteboard's file cards, so a file is read once.
     file_texts: HashMap<String, String>,
     file_images: whiteboard_files::Images,
@@ -365,6 +366,7 @@ impl Tab {
             save: SaveState::default(),
             pinned: false,
             handled_changes: 0,
+            linked_scroll: false,
             file_texts: HashMap::new(),
             file_images: whiteboard_files::Images::default(),
             note_bases: base_embed::NoteBases::default(),
@@ -1174,7 +1176,16 @@ impl Workspace {
         match kind {
             TabKind::Note(view) => {
                 Self::observe_web_cover(view, cx);
-                cx.observe(view, |this, view, cx| this.toolbar_changed(view, cx)).detach();
+                let mut previous = view.read(cx).scroll_top();
+                cx.observe(view, move |this, view, cx| {
+                    let top = view.read(cx).scroll_top();
+                    if top != previous {
+                        previous = top;
+                        this.follow_scroll(&view, top, cx);
+                    }
+                    this.toolbar_changed(view, cx);
+                })
+                .detach();
                 cx.subscribe_in(view, window, |this, view, event: &EditorEvent, window, cx| {
                     this.editor_event(view, event, window, cx)
                 })

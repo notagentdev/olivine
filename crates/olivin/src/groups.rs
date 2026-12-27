@@ -366,6 +366,7 @@ fn normalize<T>(items: &mut [T], weight: impl Fn(&mut T) -> &mut f32) {
 #[derive(Clone, Copy)]
 enum TabMenuAction {
     DuplicateNote,
+    LinkScroll,
     Split(Direction),
     Move(Direction),
     Pin,
@@ -854,11 +855,20 @@ impl Workspace {
         self.groups.menu.is_some()
     }
 
+    fn actions_for_tab(&self, tab: &Tab) -> impl Iterator<Item = (&'static str, TabMenuAction)> {
+        let toggle = matches!(&tab.kind, TabKind::Note(_))
+            && self.tabs.iter().any(|peer| {
+                !std::ptr::eq(peer, tab) && peer.target == tab.target && matches!(&peer.kind, TabKind::Note(_))
+            });
+        let label = if tab.linked_scroll { "Unlink scrolling" } else { "Link scrolling" };
+        tab_menu_items(&tab.target, tab.pinned).chain(toggle.then_some((label, TabMenuAction::LinkScroll)))
+    }
+
     pub(super) fn tab_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (group, local, position) = self.groups.menu?;
         let tab = self.tabs.get(self.tab_index(group, local)?)?;
         let theme = theme(cx).clone();
-        let items = tab_menu_items(&tab.target, tab.pinned).enumerate().map(|(item, (label, action))| {
+        let items = self.actions_for_tab(tab).enumerate().map(|(item, (label, action))| {
             menu_item(format!("tab-menu-item-{item}"), label, theme.text, &theme).on_click(cx.listener(
                 move |this, _, window, cx| {
                     this.dismiss_tab_menu(cx);
@@ -866,6 +876,7 @@ impl Workspace {
                     match action {
                         TabMenuAction::Split(direction) => this.move_to_group(index, direction, true, window, cx),
                         TabMenuAction::Move(direction) => this.move_to_group(index, direction, false, window, cx),
+                        TabMenuAction::LinkScroll => this.toggle_linked_scroll(index, cx),
                         TabMenuAction::DuplicateNote => this.duplicate_note(index, group, window, cx),
                         TabMenuAction::Present => {
                             let path = this.tabs.get(index).and_then(Tab::path).cloned();
@@ -1220,7 +1231,7 @@ impl Workspace {
         self.groups
             .menu
             .and_then(|(group, local, _)| self.tabs.get(self.tab_index(group, local)?))
-            .map_or_else(Vec::new, |tab| tab_menu_items(&tab.target, tab.pinned).map(|(label, _)| label).collect())
+            .map_or_else(Vec::new, |tab| self.actions_for_tab(tab).map(|(label, _)| label).collect())
     }
 
     /// The titles of the pinned tabs of each group.

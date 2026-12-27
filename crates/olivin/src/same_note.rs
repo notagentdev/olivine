@@ -66,6 +66,40 @@ fn shared_suffix_boundary(old: &str, new: &str, suffix: usize) -> usize {
 }
 
 impl Workspace {
+    /// The link belongs to open views. Renaming a file keeps the views linked.
+    pub(super) fn toggle_linked_scroll(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(index) else { return };
+        let TabKind::Note(source) = &tab.kind else { return };
+        let source = source.clone();
+        let link = !tab.linked_scroll;
+        let target = tab.target.clone();
+        for peer in self.tabs.iter_mut().filter(|peer| peer.target == target) {
+            peer.linked_scroll = link;
+        }
+        if link {
+            self.follow_scroll(&source, source.read(cx).scroll_top(), cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn follow_scroll(&self, source: &Entity<Editor>, top: f32, cx: &mut Context<Self>) {
+        let Some(tab) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.linked_scroll && matches!(&tab.kind, TabKind::Note(editor) if editor == source))
+        else {
+            return;
+        };
+        for peer in self.tabs.iter().filter(|peer| peer.linked_scroll && peer.target == tab.target) {
+            if let TabKind::Note(editor) = &peer.kind
+                && editor != source
+                && editor.read(cx).scroll_top() != top
+            {
+                editor.update(cx, |editor, cx| editor.set_scroll_top(top, cx));
+            }
+        }
+    }
+
     pub(super) fn index_in_group(&self, group: GroupId, target: &Target) -> Option<usize> {
         // An ordinary open should leave the current copy and its caret in place.
         self.active

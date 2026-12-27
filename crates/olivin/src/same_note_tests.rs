@@ -375,3 +375,41 @@ fn duplicate_tab_keeps_two_views_one_save_and_the_active_copy_after_restart(cx: 
     groups(cx, &ws, (0, &[&["a"]]));
     assert_eq!(active(cx, &ws), restored);
 }
+
+#[gpui::test]
+fn linked_scrolling_follows_both_views_until_unlinked(cx: &mut TestAppContext) {
+    let text = "One paragraph.\n\n".repeat(300);
+    let fixture = Fixture::new(&[("a.md", &text)]);
+    let (ws, cx) = open(cx, &fixture, &["a.md"]);
+    command(cx, "Split right");
+    let [left, right] = pair(cx, &ws);
+    let offset = |cx: &TestAppContext| cx.read(|app| (left.read(app).scroll_top(), right.read(app).scroll_top()));
+    let scroll = |cx: &mut VisualTestContext, group| {
+        let position = bounds(cx, &format!("group-{group}-document")).center();
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-60.))),
+            modifiers: Modifiers::none(),
+            touch_phase: gpui::TouchPhase::Moved,
+        });
+        repaint(cx);
+    };
+    let choose = |cx: &mut VisualTestContext, name: &str| {
+        right_click(cx, "group-0-tab-0-label");
+        let labels = ws.read_with(cx, |ws, _| ws.tab_menu_labels_for_test());
+        let index = labels.iter().position(|label| *label == name).unwrap();
+        click(cx, &format!("tab-menu-item-{index}"));
+        repaint(cx);
+    };
+    scroll(cx, 0);
+    assert_eq!(offset(cx), (60., 0.));
+    choose(cx, "Link scrolling");
+    assert_eq!(offset(cx), (60., 60.));
+    scroll(cx, 1);
+    assert_eq!(offset(cx), (120., 120.));
+    scroll(cx, 0);
+    assert_eq!(offset(cx), (180., 180.));
+    choose(cx, "Unlink scrolling");
+    scroll(cx, 1);
+    assert_eq!(offset(cx), (180., 240.));
+}
