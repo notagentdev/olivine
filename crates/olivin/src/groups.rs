@@ -367,7 +367,7 @@ fn normalize<T>(items: &mut [T], weight: impl Fn(&mut T) -> &mut f32) {
 enum TabMenuAction {
     DuplicateNote,
     LinkScroll,
-    DuplicateGraph,
+    DuplicateView,
     Split(Direction),
     Move(Direction),
     Pin,
@@ -472,7 +472,7 @@ impl Workspace {
                 } else {
                     if !web
                         && target != Target::Graph
-                        && !target.path().is_some_and(|path| path.kind() == FileKind::Note)
+                        && !target.path().is_some_and(|path| matches!(path.kind(), FileKind::Note | FileKind::Canvas))
                         && position(&self.tabs, &target).is_some()
                     {
                         continue;
@@ -863,9 +863,10 @@ impl Workspace {
                 !std::ptr::eq(peer, tab) && peer.target == tab.target && matches!(&peer.kind, TabKind::Note(_))
             });
         let label = if tab.linked_scroll { "Unlink scrolling" } else { "Link scrolling" };
-        tab_menu_items(&tab.target, tab.pinned)
-            .chain(toggle.then_some((label, TabMenuAction::LinkScroll)))
-            .chain((tab.target == Target::Graph).then_some(("Duplicate to the right", TabMenuAction::DuplicateGraph)))
+        tab_menu_items(&tab.target, tab.pinned).chain(toggle.then_some((label, TabMenuAction::LinkScroll))).chain(
+            (tab.target == Target::Graph || tab.path().is_some_and(|path| path.kind() == FileKind::Canvas))
+                .then_some(("Duplicate to the right", TabMenuAction::DuplicateView)),
+        )
     }
 
     pub(super) fn tab_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -880,10 +881,11 @@ impl Workspace {
                     match action {
                         TabMenuAction::Split(direction) => this.move_to_group(index, direction, true, window, cx),
                         TabMenuAction::Move(direction) => this.move_to_group(index, direction, false, window, cx),
-                        TabMenuAction::DuplicateGraph => {
-                            if let Some((kind, save)) = this.build_view(&Target::Graph, false, window, cx) {
+                        TabMenuAction::DuplicateView => {
+                            let Some(target) = this.tabs.get(index).map(|tab| tab.target.clone()) else { return };
+                            if let Some((kind, save)) = this.build_view(&target, false, window, cx) {
                                 let destination = this.groups.insert(group, Direction::Right, window, cx);
-                                this.push_tab(Target::Graph, kind, save, destination, window, cx);
+                                this.push_tab(target, kind, save, destination, window, cx);
                             }
                         }
                         TabMenuAction::LinkScroll => this.toggle_linked_scroll(index, cx),

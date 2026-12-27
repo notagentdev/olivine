@@ -96,12 +96,34 @@ impl Workspace {
         saved
     }
 
+    pub(super) fn mirror_board(&mut self, index: usize, source: &Entity<WhiteboardView>, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(index) else { return };
+        let peers = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(other, peer)| match &peer.kind {
+                TabKind::Canvas(view) if other != index && peer.target == tab.target => Some((other, view.clone())),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        for (other, view) in peers {
+            let revision = source.read(cx).revision(cx);
+            view.update(cx, |view, cx| view.apply_revision(revision, cx));
+            self.show_file_texts(other, &[], cx);
+            self.show_file_images(other, &[], cx);
+        }
+    }
+
     pub(super) fn set_board_doc(&mut self, index: usize, mut doc: CanvasDoc, cx: &mut Context<Self>) {
         let saved = self.load_drawings(&mut doc);
         let Some(tab) = self.tabs.get_mut(index) else { return };
         let TabKind::Canvas(board) = &tab.kind else { return };
         tab.save.drawings = saved;
+        let board = board.clone();
         board.update(cx, |board, cx| board.set_doc(doc, cx));
+        self.mirror_board(index, &board, cx);
+        self.update_other_save_states(index);
         self.show_file_texts(index, &[], cx);
         self.show_file_images(index, &[], cx);
     }

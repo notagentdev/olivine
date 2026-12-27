@@ -191,6 +191,13 @@ pub enum WhiteboardEvent {
     LoadWebPicture { address: String, always: bool },
 }
 
+/// The editable state carried between views of the same board. Each keeps its own camera and focus.
+pub struct BoardRevision {
+    doc: CanvasDoc,
+    history: History,
+    drawing_folder: Option<String>,
+}
+
 pub struct WhiteboardView {
     doc: CanvasDoc,
     /// `None` until the first paint of a board that has something to show,
@@ -398,6 +405,21 @@ impl WhiteboardView {
     /// The document as it is now, including edits.
     pub fn doc(&self) -> &CanvasDoc {
         &self.doc
+    }
+
+    pub fn revision(&self, cx: &App) -> BoardRevision {
+        let doc = self.written(cx);
+        let mut history = self.history.clone();
+        if matches!(doc, Cow::Owned(_)) && *doc != self.doc {
+            history.record(&self.doc);
+        }
+        BoardRevision { doc: doc.into_owned(), history, drawing_folder: self.drawing_folder.clone() }
+    }
+
+    pub fn apply_revision(&mut self, revision: BoardRevision, cx: &mut Context<Self>) {
+        self.set_doc(revision.doc, cx);
+        self.history = revision.history;
+        self.drawing_folder = revision.drawing_folder;
     }
 
     /// The document as it is to be saved: with the text of a card or a label that is still being typed.

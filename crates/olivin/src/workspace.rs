@@ -1032,6 +1032,17 @@ impl Workspace {
                 return None;
             }
         }
+        if let Some(Tab { kind: TabKind::Canvas(view), save, .. }) = peer {
+            let revision = view.read(cx).revision(cx);
+            let settings = view.read(cx).settings();
+            let board = cx.new(|cx| {
+                let mut board = WhiteboardView::new(CanvasDoc::default(), cx);
+                board.apply_revision(revision, cx);
+                board.set_settings(settings, cx);
+                board
+            });
+            return Some((TabKind::Canvas(board), save.clone()));
+        }
         if let Some(Tab { kind: TabKind::Note(view), save, .. }) = peer {
             return Some((TabKind::Note(self.copy_note(view, cx)), save.clone()));
         }
@@ -1260,7 +1271,7 @@ impl Workspace {
         if let Target::Panel(panel) = tab.target {
             return self.close_panel_tab(index, panel, window, cx);
         }
-        // Two tabs of a note share their text, two tabs of a board do not.
+        // A board can also hold an unsaved note in a file card.
         let last = !self.has_other_copy(index);
         if self.tabs.get(index).is_some_and(|tab| tab.save.dirty && (last || matches!(tab.kind, TabKind::Canvas(_)))) {
             self.save(index, cx);
@@ -4181,6 +4192,7 @@ impl Workspace {
         };
         match event {
             WhiteboardEvent::Changed => {
+                self.mirror_board(index, view, cx);
                 if let Err(error) = self.save_drawings(index, cx) {
                     self.report(error, cx);
                 }
@@ -4188,7 +4200,10 @@ impl Workspace {
                 self.show_file_images(index, &[], cx);
                 self.edited(index, cx);
             }
-            WhiteboardEvent::Typing => self.edited(index, cx),
+            WhiteboardEvent::Typing => {
+                self.mirror_board(index, view, cx);
+                self.edited(index, cx);
+            }
             WhiteboardEvent::OpenFile(file) => match VaultPath::new(file) {
                 Some(path) => self.open_path(&path, window, cx),
                 None => self.report(format!("cannot open {file}"), cx),
@@ -4969,10 +4984,12 @@ impl Workspace {
 
     /// The whiteboard view, whichever tab it is in.
     pub(crate) fn whiteboard_for_test(&self) -> Option<&Entity<WhiteboardView>> {
-        self.tabs.iter().find_map(|tab| match &tab.kind {
-            TabKind::Canvas(view) => Some(view),
-            _ => None,
-        })
+        self.active.and_then(|index| self.tabs.get(index)).into_iter().chain(self.tabs.iter()).find_map(
+            |tab| match &tab.kind {
+                TabKind::Canvas(view) => Some(view),
+                _ => None,
+            },
+        )
     }
 
     /// The widths of the sidebar and of the links panel.

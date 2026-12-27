@@ -666,3 +666,44 @@ fn a_pdf_card_shows_only_highlights_for_its_file(cx: &mut TestAppContext) {
         assert!(file.highlights[0].fragment.annotation.is_some());
     });
 }
+
+#[gpui::test]
+fn duplicate_board_mirrors_typing_undo_and_save_in_both_groups(cx: &mut TestAppContext) {
+    let source = r#"{"nodes":[{"id":"a","x":0,"y":0,"width":260,"height":120,"type":"text","text":"old"}],"edges":[]}"#;
+    let fixture = Fixture::new(&[("board.canvas", source)]);
+    let (root, cx) = start(cx, &fixture, opened(&fixture));
+    let ws = workspace(cx, &root);
+    repaint(cx);
+    let first = board(cx, &ws);
+    crate::ui_tests::right_click(cx, "tab-0-label");
+    let labels = ws.read_with(cx, |ws, _| ws.tab_menu_labels_for_test());
+    let index = labels.iter().position(|label| *label == "Duplicate to the right").unwrap();
+    click(cx, &format!("tab-menu-item-{index}"));
+    repaint(cx);
+    let second = board(cx, &ws);
+    assert_ne!(first, second);
+    let check = |cx: &TestAppContext, expected: &str| {
+        for view in [&first, &second] {
+            view.read_with(cx, |view, cx| {
+                assert_eq!(view.written(cx).node("a").and_then(|node| node.text.as_deref()), Some(expected));
+            });
+        }
+    };
+    double_click(cx, "group-1-document");
+    repaint(cx);
+    type_text(cx, " new");
+    check(cx, "old new");
+    press(cx, "escape");
+    click(cx, "group-0-tab-0-label");
+    repaint(cx);
+    press(cx, "secondary-z");
+    check(cx, "old");
+    double_click(cx, "group-0-document");
+    repaint(cx);
+    type_text(cx, " again");
+    check(cx, "old again");
+    press(cx, "escape");
+    advance(cx, 1500);
+    let doc = olivin_canvas::CanvasDoc::from_json(&disk(&fixture, "board.canvas")).unwrap();
+    assert_eq!(doc.node("a").unwrap().text.as_deref(), Some("old again"));
+}
