@@ -1,9 +1,10 @@
 use std::path::Path;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, Context, Div, InteractiveElement, IntoElement, ListAlignment, ListOffset, ListState, MouseButton,
     ObjectFit, ParentElement, Pixels, Stateful, StatefulInteractiveElement, Styled, StyledImage, Window, canvas, div,
-    img, list, px, rgb,
+    img, px, rgb,
 };
 use olivin_bases::expr::Value;
 use olivin_bases::model::View;
@@ -151,16 +152,14 @@ impl BaseView {
         )
         .absolute()
         .inset_0();
-        let rows = list(
-            self.cards.state.clone(),
-            cx.processor(move |this: &mut Self, index, _, cx| this.card_line(index, width, cx)),
-        );
+        let rows = self.rows(&self.cards.state, cx, move |this, index, cx| this.card_line(index, width, cx));
+        let fit = self.fit;
         div()
             .id("base-card-grid")
             .size_full()
             .relative()
             .child(measure)
-            .child(div().absolute().inset_0().p(PAD).child(rows.size_full()))
+            .child(div().when(!fit, |d| d.absolute().inset_0()).p(PAD).child(rows))
     }
 
     fn card_line(&self, index: usize, width: Pixels, cx: &Context<Self>) -> AnyElement {

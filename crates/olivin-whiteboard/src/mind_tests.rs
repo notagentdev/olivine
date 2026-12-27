@@ -100,6 +100,28 @@ fn a_map_is_written_by_tool_tab_and_enter_and_undone_back_to_an_empty_board(cx: 
 }
 
 #[gpui::test]
+fn a_card_keeps_the_width_the_user_gave_it(cx: &mut TestAppContext) {
+    let (doc, ids) = map(&["one"]);
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    select(&view, cx, &ids[1]);
+    for width in [90.0, 500.0] {
+        let card = rect_of(&view, cx, &ids[1]);
+        drag(&view, cx, pos(card.max), pos(Vec2::new(card.min.x + width, card.max.y)));
+        let now = rect_of(&view, cx, &ids[1]).width();
+        assert!((now - width).abs() <= 10.0, "{now}");
+        cx.update(|window, app| {
+            view.update(app, |view, cx| {
+                view.doc
+                    .set_text(&ids[1], "a text that is long enough to need more than one line of a card of 280 units");
+                view.mind_edited(&ids[1], window, cx);
+            });
+        });
+        assert_eq!(rect_of(&view, cx, &ids[1]).width(), now, "the text wraps at the width of the user");
+    }
+}
+
+#[gpui::test]
 fn a_new_card_that_stays_empty_goes_and_leaves_nothing_to_redo(cx: &mut TestAppContext) {
     let (doc, ids) = map(&["a"]);
     let (view, cx) = open(doc.clone(), cx);

@@ -214,7 +214,7 @@ impl Editor {
                     .text_size(FONT_UI_SMALL)
                     .text_color(colors.text)
                     .cursor_pointer()
-                    .child(item.label.clone());
+                    .child(div().min_w(px(0.)).truncate().child(item.label.clone()));
                 if index == self.suggest.selected {
                     row = row.bg(colors.surface_hover);
                 }

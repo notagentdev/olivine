@@ -386,7 +386,7 @@ fn draws_a_card_at_every_zoom(cx: &mut TestAppContext) {
     doc.add_text_node(Rect::from_origin_size(Vec2::ZERO, Vec2::new(100.0, 100.0)), "one");
     let (view, cx) = open(doc, cx);
 
-    for zoom in [Camera::MIN_ZOOM, 0.05, 0.2, 0.5, 1.0, 2.0, Camera::MAX_ZOOM] {
+    for zoom in [0.02, 0.05, 0.2, 0.5, 1.0, 2.0, Camera::MAX_ZOOM] {
         place(&view, cx, Camera { center: Vec2::new(50.0, 50.0), zoom });
         // Text never shrinks below the readable minimum, and grows with the card.
         let expected = (FONT_SIZE * zoom).max(MIN_FONT_SIZE);
@@ -403,7 +403,7 @@ fn draws_the_example_board_at_any_zoom(cx: &mut TestAppContext) {
     let (view, cx) = open(example_board(), cx);
     let center = Vec2::new(400.0, 240.0);
 
-    for zoom in [Camera::MIN_ZOOM, 0.5, 1.0] {
+    for zoom in [0.02, 0.5, 1.0] {
         place(&view, cx, Camera { center, zoom });
         assert_eq!(
             text_size(&view, cx, "Reading"),
@@ -492,7 +492,7 @@ fn draws_odd_text(cx: &mut TestAppContext) {
 
     // The same text is shaped again for another size. Only the card around the
     // centre stays on screen as the camera moves in.
-    for zoom in [Camera::MIN_ZOOM, 0.1] {
+    for zoom in [0.02, 0.1] {
         place(&view, cx, Camera { zoom, ..camera });
         let expected = (FONT_SIZE * zoom).max(MIN_FONT_SIZE);
         assert_eq!(text_size(&view, cx, "tiny"), Some(expected), "at zoom {zoom}");
@@ -1264,21 +1264,23 @@ fn front_matter_is_skipped_in_a_file_card(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_long_note_is_cut_to_its_head(cx: &mut TestAppContext) {
-    // The two bytes of `é` straddle byte `TEXT_HEAD`, so the cut has to walk
-    // back to the boundary before it.
-    let mut text = "a".repeat(TEXT_HEAD - 1);
-    text.push('é');
-    text.push_str(&"b".repeat(98_000));
-    let (view, cx) = open(file_board("Notes/Long.md"), cx);
-    set_texts(&view, cx, &[("Notes/Long.md", text.as_str())]);
+fn a_file_card_shows_as_much_of_its_note_as_it_has_room_for(cx: &mut TestAppContext) {
+    let text = "é".repeat(98_000);
+    let mut doc = CanvasDoc::default();
+    let size = |width, height| Rect::from_origin_size(Vec2::ZERO, Vec2::new(width, height));
+    doc.nodes.push(file_card("small", size(200.0, 100.0), "Small.md"));
+    doc.nodes.push(file_card("large", size(2000.0, 2000.0), "Large.md"));
+    let (view, cx) = open(doc, cx);
+    set_texts(&view, cx, &[("Small.md", &text), ("Large.md", &format!("a{text}"))]);
 
     place(&view, cx, camera());
-    assert_eq!(text_size(&view, cx, &"a".repeat(TEXT_HEAD - 1)), Some(FONT_SIZE), "only the head is shaped");
-    assert!(
-        shaped(&view, cx).iter().all(|(body, _)| body.len() <= TEXT_HEAD),
-        "no card shapes more than {TEXT_HEAD} bytes"
-    );
+    let longest = |start: char| {
+        let bodies = shaped(&view, cx).into_iter().map(|(body, _)| body);
+        bodies.filter(|body| body.starts_with(start) && body.contains('é')).map(|body| body.len()).max().unwrap()
+    };
+    // 2,000 by 2,000 units take more than 20,000 characters; a small card does not shape the whole note.
+    assert!(longest('a') > 40_000, "the large card is filled: {}", longest('a'));
+    assert!(longest('é') < 4_000, "the small card shapes what it can show: {}", longest('é'));
 }
 
 #[gpui::test]

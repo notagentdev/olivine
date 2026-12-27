@@ -460,6 +460,9 @@ fn linked_card_moves_metadata_out_of_the_reader_and_previews_the_page(cx: &mut T
     let mut page = LinkedPage::default();
     page.yaml.insert("owner".into(), "Alex".into());
     page.yaml.insert("area".into(), "Garden".into());
+    for n in 0..8 {
+        page.yaml.insert(format!("more{n}"), "x".into());
+    }
     ui.entity.update(ui.cx, |v, cx| v.set_linked_pages([("Linked".into(), page)].into(), cx));
     ui.paint();
     ui.entity.read_with(ui.cx, |v, cx| {
@@ -474,6 +477,7 @@ fn linked_card_moves_metadata_out_of_the_reader_and_previews_the_page(cx: &mut T
     ui.cx.simulate_mouse_move(p, None, Modifiers::secondary_key());
     ui.paint();
     assert!(ui.entity.read_with(ui.cx, |v, _| v.board_state.hovered.as_ref().unwrap().1.secondary));
+    assert!(ui.cx.debug_bounds("linked-property-9").is_some(), "every property of the page is shown");
     ui.cx.simulate_click(p, Modifiers::secondary_key());
     assert_eq!(ui.events.borrow().last(), Some(&KanbanEvent::OpenLink { target: "Linked#Part".into(), new_tab: true }));
 }

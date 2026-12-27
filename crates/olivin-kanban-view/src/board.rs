@@ -1579,8 +1579,10 @@ pub fn render(view: &mut KanbanView, window: &mut Window, cx: &mut Context<Kanba
             .w(px(250.))
             .shadow_lg()
             .child(hover.link.target.clone());
-        for (key, value) in page.yaml.iter().take(5) {
-            preview = preview.child(format!("{key}: {value}"));
+        for (index, (key, value)) in page.yaml.iter().enumerate() {
+            preview = preview.child(
+                div().debug_selector(move || format!("linked-property-{index}")).child(format!("{key}: {value}")),
+            );
         }
         root = root.child(preview);
     }

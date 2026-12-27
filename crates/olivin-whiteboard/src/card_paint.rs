@@ -109,11 +109,10 @@ impl Board<'_> {
                     let _ = window.paint_image(bounds, Default::default(), image.clone(), 0, false);
                     return;
                 }
-                let note = self
-                    .messages
-                    .get(key.as_ref())
-                    .map(String::as_str)
-                    .unwrap_or_else(|| texts.get(key.as_ref()).map_or("", |text| card_body(text)));
+                let note =
+                    self.messages.get(key.as_ref()).map(String::as_str).unwrap_or_else(|| {
+                        texts.get(key.as_ref()).map_or("", |text| card_body(text, node.rect().size()))
+                    });
                 self.block(
                     Paragraph { text: note, font_size, wrap, color: muted, bold: false, inner },
                     top,

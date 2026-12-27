@@ -412,6 +412,11 @@ pub fn release(
     // The release point is the last position, whether or not a move happened
     // there.
     pointer(doc, camera, viewport, &mut drag, view);
+    if let Drag::Resize { id, start, .. } = &drag
+        && doc.node(id).is_some_and(|node| node.rect().width() != start.width())
+    {
+        doc.keep_mind_width(id);
+    }
     match drag {
         Drag::Pan { .. } | Drag::Select { .. } | Drag::Shape { .. } | Drag::Draw { .. } => false,
         Drag::Move { before, .. } | Drag::Resize { before, .. } | Drag::Erase { before, .. } => {

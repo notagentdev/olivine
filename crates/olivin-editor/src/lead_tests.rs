@@ -52,7 +52,7 @@ fn a_lead_shifts_text_clicks_folds_and_line_numbers_and_scrolls_with_them(cx: &m
     paint(&note, cx);
     let lead = cx.new(|_| Lead(0));
     let height = px(LEAD_HEIGHT);
-    note.update(cx, |note, cx| note.set_lead(Some(HostView { view: lead.clone().into(), height }), cx));
+    note.update(cx, |note, cx| note.set_lead(Some(HostView { view: lead.clone().into(), height, fit: None }), cx));
     paint(&note, cx);
     let dy = point(px(0.), height);
     assert_eq!(geometry(&note, cx), (line + dy, arrow + dy, number + height));
@@ -109,7 +109,7 @@ fn up_on_the_first_drawn_line_requests_the_lead_and_focus_start_returns_to_zero(
     });
     note.update(cx, |note, cx| {
         note.set_properties_hidden(true, cx);
-        note.set_lead(Some(HostView { view: lead.into(), height: px(LEAD_HEIGHT) }), cx);
+        note.set_lead(Some(HostView { view: lead.into(), height: px(LEAD_HEIGHT), fit: None }), cx);
         note.move_to_end(cx);
     });
     focus(&note, cx);

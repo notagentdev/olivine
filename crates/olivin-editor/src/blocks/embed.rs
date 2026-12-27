@@ -273,6 +273,19 @@ impl State {
         Some((view.clone(), placed.bounds(slot)))
     }
 
+    /// Keeps the height the content of the view on the line at `start` needs. Whether it is another one than before.
+    pub(crate) fn view_measured(&mut self, start: usize, height: Pixels) -> bool {
+        let Some(answer) = self.placed.get(&start).and_then(|placed| answer_index(self, &placed.key)) else {
+            return false;
+        };
+        let Some((_, Embed::View(view))) = self.embeds.get_mut(answer) else { return false };
+        let changed = view.measured(height);
+        if changed {
+            self.revision = self.revision.wrapping_add(1);
+        }
+        changed
+    }
+
     pub(crate) fn revision(&self) -> u64 {
         self.revision
     }
@@ -680,7 +693,7 @@ impl Editor {
     /// What the host resolved the embeds of the text to: [`Editor::embeds`], each
     /// with the picture, note or file it names. A link the host left out is
     /// drawn as missing, and so is every embed before the first call.
-    pub fn set_embeds(&mut self, embeds: Vec<(Link, Embed)>, cx: &mut Context<Self>) {
+    pub fn set_embeds(&mut self, mut embeds: Vec<(Link, Embed)>, cx: &mut Context<Self>) {
         if self.input.is_some() || self.passages.is_child() {
             return;
         }
@@ -699,6 +712,11 @@ impl Editor {
                 pictures_changed = true;
             }
             state.picture_files.insert(path.clone(), metadata);
+        }
+        for ((_, embed), (_, old)) in embeds.iter_mut().zip(&state.embeds) {
+            if let (Embed::View(view), Embed::View(old)) = (embed, old) {
+                view.keep_height(Some(old));
+            }
         }
         if state.embeds == embeds && !pictures_changed {
             return;
