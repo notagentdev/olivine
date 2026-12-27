@@ -110,10 +110,12 @@ pub(crate) fn group_property(value: &Value) -> Option<PropertyValue> {
     }
 }
 
+/// A value as the note holds it, for the field of a cell and the clipboard: a link by its label alone would be
+/// written back as plain text.
 fn field_text(value: &Value) -> String {
     match value {
-        Value::List(items) => items.iter().map(Value::display).collect::<Vec<_>>().join(", "),
-        _ => value.display(),
+        Value::List(items) => items.iter().map(stored_text).collect::<Vec<_>>().join(", "),
+        _ => stored_text(value),
     }
 }
 
@@ -191,11 +193,7 @@ impl BaseView {
         if self.editable(at).is_none() {
             return;
         }
-        // As the note holds it: a link by its label alone would be written back as plain text.
-        let before = self.cell_value(at).map_or_else(String::new, |value| match value {
-            Value::List(items) => items.iter().map(stored_text).collect::<Vec<_>>().join(", "),
-            _ => stored_text(value),
-        });
+        let before = self.cell_value(at).map_or_else(String::new, field_text);
         let field = cx.new(|cx| Editor::single_line(before.clone(), "", cx));
         let changed = cx.subscribe(&field, |this, _, event, cx| {
             if matches!(event, EditorEvent::Changed)
