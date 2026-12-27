@@ -534,3 +534,32 @@ fn a_change_of_one_field_leaves_the_other_lines_as_they_are() {
     t.status = "done".into();
     assert_eq!(read(&write(&t, &map, "{title: a, status: open}"), &map), t);
 }
+
+#[test]
+fn a_rule_without_a_start_keeps_the_time_of_the_task() {
+    for rule in ["FREQ=DAILY", "DTSTART:20260105;FREQ=DAILY"] {
+        let mut t = series();
+        t.recurrence = Some(rule.into());
+        t.recurrence_anchor = Some("completion".into());
+        record(&mut t, day(), Action::Complete, &statuses(), false, false).unwrap();
+        assert_eq!(t.scheduled.as_deref(), Some("2026-01-06T09:00"), "{rule}");
+        record(&mut t, "2026-01-06".parse().unwrap(), Action::Complete, &statuses(), false, false).unwrap();
+        assert_eq!(t.scheduled.as_deref(), Some("2026-01-07T09:00"), "{rule}");
+    }
+}
+
+#[test]
+fn ordinary_words_are_no_dates_unless_a_field_names_them() {
+    for text in
+        ["Ask if we may start", "Notes from march", "He sat in the sun", "Read the tm manual", "Work on may plans"]
+    {
+        let c = parse(text, &CaptureSettings::default(), day());
+        assert_eq!(c.task.title, text);
+        assert!(c.spans.is_empty(), "{text}: {:?}", c.spans);
+    }
+    for (text, due) in [("Pay due sat", "2026-01-10"), ("Pay tomorrow", "2026-01-06"), ("Pay by we", "2026-01-10")] {
+        let c = parse(text, &CaptureSettings::default(), day());
+        assert_eq!(c.task.title, "Pay");
+        assert_eq!(c.task.due.or(c.task.scheduled).as_deref(), Some(due), "{text}");
+    }
+}
