@@ -143,9 +143,7 @@ pub(crate) fn dock_menu(vaults: &[KnownVault]) -> Vec<MenuItem> {
     let mut items = menu("Dock", &["app:new-window", ""]).items;
     let mut recent = vaults.to_vec();
     by_recent(&mut recent);
-    items.extend(
-        recent.into_iter().take(10).map(|vault| MenuItem::action(folder_name(&vault.path), OpenVault(vault.path))),
-    );
+    items.extend(recent.into_iter().map(|vault| MenuItem::action(folder_name(&vault.path), OpenVault(vault.path))));
     items
 }
 

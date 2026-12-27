@@ -20,7 +20,7 @@ fn search_accepts_zero_and_maximum_but_not_overflow(cx: &mut TestAppContext) {
     let (setup, cx) = setup(cx, &[], &[]);
     let view = open_settings(cx, &setup);
     section(cx, "search");
-    for (input, expected, invalid) in [(" 20 ", 20, false), ("21", 20, true), ("65536", 20, true), ("0", 0, false)] {
+    for (input, expected, invalid) in [(" 20 ", 20, false), ("21", 21, false), ("65536", 21, true), ("0", 0, false)] {
         type_in(cx, "name", input);
         assert_eq!(marked(cx, &view, FieldId::Weight("name")), invalid);
         assert_eq!(saved(&setup)["search_weights"]["name"], expected);

@@ -61,6 +61,23 @@ fn answers_cover_link_alias_heading_block_tag_and_command() {
 }
 
 #[test]
+fn a_block_is_offered_with_its_whole_first_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let line = "a long line of words ".repeat(20);
+    write(dir.path(), "Note.md", &line);
+    let session = Session::load(dir.path()).unwrap().0;
+    let rows = Cache::default().answer(
+        &session,
+        &path("Note.md"),
+        &SuggestRequest { kind: SuggestKind::Block { target: String::new() }, query: String::new() },
+        &[],
+        NewLink::default(),
+        |p| session.read_note(p).ok(),
+    );
+    assert_eq!(rows[0].label, line.trim());
+}
+
+#[test]
 fn every_matching_file_is_offered_for_a_link() {
     let dir = tempfile::tempdir().unwrap();
     for i in 0..200 {

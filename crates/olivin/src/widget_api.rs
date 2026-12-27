@@ -12,8 +12,9 @@ use serde_json::{Value, json};
 use super::Workspace;
 use super::agent_api::web_control::first;
 
-const RUN_LIMIT: Duration = Duration::from_secs(10);
-const NO_ANSWER: &str = "the widget gave no answer in 10 seconds";
+/// The server of the agent API gives up a call after 30 seconds: the answer has to come before.
+const RUN_LIMIT: Duration = Duration::from_secs(25);
+const NO_ANSWER: &str = "the widget gave no answer in 25 seconds";
 const NO_PLACE: &str = "no place shows the widget";
 const CLOSED: &str = "the widget was closed";
 
@@ -39,7 +40,7 @@ impl Workspace {
         Ok(json!({ "errors": self.widget_errors(&path) }))
     }
 
-    /// Answers when the code is done, after 10 seconds at most.
+    /// Answers when the code is done, after 25 seconds at most.
     pub(super) fn api_widgets_run(&mut self, call: Call, cx: &mut Context<Self>) {
         let (frame, code) = match self.start_widget_run(&call, cx) {
             Ok(started) => started,
@@ -65,7 +66,7 @@ impl Workspace {
     }
 }
 
-/// What the code returned, `None` when the widget gave no answer within 10 seconds.
+/// What the code returned, `None` when the widget gave no answer within 25 seconds.
 async fn run_within(frame: &Entity<WidgetFrame>, code: &str, cx: &mut AsyncApp) -> Option<Result<Value, String>> {
     let Ok(mut task) = frame.update(cx, |frame, cx| frame.run(code, cx)) else {
         return Some(Err(CLOSED.to_owned()));

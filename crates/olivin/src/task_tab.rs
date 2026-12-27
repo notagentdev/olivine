@@ -406,9 +406,11 @@ impl Workspace {
                 let board = cx.new(|cx| {
                     let mut board = TaskBoard::new(self.task_notes(), today, cx);
                     board.options.color_by = self.task_color_by();
+                    self.task_board_sizes(&mut board.options);
                     if let Some(filters) = embed {
                         board.options.layout = Layout::Kanban;
                         board.options.filters = filters.to_vec();
+                        board.fit = true;
                     }
                     board
                 });
@@ -439,6 +441,8 @@ impl Workspace {
                     };
                     calendar.options.first_weekday = self.task_week_start();
                     calendar.options.color_by = self.task_color_by();
+                    calendar.options.hour_height = self.task_size("hour_height", calendar.options.hour_height);
+                    calendar.options.custom_days = self.task_size("custom_days", calendar.options.custom_days);
                     let feeds = if embed.is_some() { vec![] } else { self.tasks.feeds.clone() };
                     calendar.set(filtered_notes(), feeds, vec![], cx);
                     calendar
@@ -471,6 +475,17 @@ impl Workspace {
         }
     }
 
+    /// A size the user wrote in the settings; `default` when there is none.
+    fn task_size(&self, key: &str, default: u16) -> u16 {
+        self.task_note_setting(key).parse().ok().filter(|size| *size > 0).unwrap_or(default)
+    }
+
+    fn task_board_sizes(&self, options: &mut olivin_task_view::board::Options) {
+        let usual = olivin_task_view::board::Options::default();
+        options.width = self.task_size("column_width", usual.width);
+        options.lane_height = self.task_size("lane_height", usual.lane_height);
+    }
+
     fn task_week_start(&self) -> chrono::Weekday {
         self.task_note_setting("week_start").parse().unwrap_or(chrono::Weekday::Mon)
     }
@@ -495,6 +510,7 @@ impl Workspace {
             match &tab.view {
                 View::Board(board) => board.update(cx, |b, cx| {
                     b.options.color_by = self.task_color_by();
+                    self.task_board_sizes(&mut b.options);
                     b.set_notes(self.task_notes(), today, cx);
                 }),
                 View::Matrix(matrix) => matrix.update(cx, |m, cx| {
@@ -503,6 +519,8 @@ impl Workspace {
                 View::Calendar(calendar) => calendar.update(cx, |c, cx| {
                     c.options.first_weekday = self.task_week_start();
                     c.options.color_by = self.task_color_by();
+                    c.options.hour_height =
+                        self.task_size("hour_height", olivin_task_view::calendar::Options::default().hour_height);
                     c.set(self.task_notes(), self.tasks.feeds.clone(), vec![], cx)
                 }),
                 View::Results(view, source) => view.update(cx, |v, cx| {

@@ -7,8 +7,9 @@ use super::note_menu::{menu_item, menu_surface};
 use super::*;
 use crate::tabs::{TabBar, TabBarEvent, TabLabel, TabMenuEvent};
 
-const MIN_WIDTH: f32 = 240.;
-pub(super) const MIN_HEIGHT: f32 = 120.;
+/// What is left of a group the user makes small: enough to grab it again.
+const MIN_WIDTH: f32 = 40.;
+pub(super) const MIN_HEIGHT: f32 = 40.;
 const TAB_MENU_WIDTH: f32 = 240.;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]

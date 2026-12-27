@@ -226,9 +226,9 @@ fn mac_traffic_lights_and_left_buttons_fit_at_minimum_sidebar_width(cx: &mut Tes
     repaint(cx);
 
     let splitter = bounds(cx, "splitter-left").center();
-    drag(cx, splitter, point(px(60.), splitter.y));
-    assert_eq!(panel_widths(cx, &ws).0, 180);
-    assert_eq!(bounds(cx, "splitter-left").left(), px(180.), "no room is taken by the ribbon");
+    drag(cx, splitter, point(px(20.), splitter.y));
+    assert_eq!(panel_widths(cx, &ws).0, 40);
+    assert_eq!(bounds(cx, "splitter-left").left(), px(40.), "no room is taken by the ribbon");
     let files = bounds(cx, "files-toggle");
     assert!(files.left() >= px(80.), "files: {files:?}");
     let bookmarks = bounds(cx, "bookmarks-toggle");

@@ -129,7 +129,7 @@ fn calls_reach_the_page_and_its_refs(cx: &mut TestAppContext) {
     replies.borrow_mut().push_back(snapshot_reply());
     assert_eq!(
         call(cx, &ws, "web.snapshot", &[("url", json!(URL))]).unwrap(),
-        json!({ "url": URL, "title": "Example", "loading": false, "text": "- button \"Go\" [ref=e1]", "cut": false })
+        json!({ "url": URL, "title": "Example", "loading": false, "text": "- button \"Go\" [ref=e1]", "cut": false, "next": null })
     );
     assert!(scripts.borrow().last().unwrap().contains("if (url !== \"https://example.com/\")"));
 

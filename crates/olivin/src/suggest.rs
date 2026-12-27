@@ -199,7 +199,7 @@ impl Cache {
                                     text: own.to_string(),
                                     fresh,
                                     row: Suggestion {
-                                        label: line.chars().take(80).collect(),
+                                        label: line.to_owned(),
                                         detail: block.id.as_ref().map(|id| format!("^{id}")),
                                         insert: block.id.clone().unwrap_or_else(|| fresh_id(&blocks)),
                                         whole: None,

@@ -2470,16 +2470,23 @@ fn the_left_splitter_resizes_the_sidebar(cx: &mut TestAppContext) {
     assert_eq!(bounds(cx, "header-left").size.width, header + px(100.), "the header comes along");
     assert_eq!(bounds(cx, "splitter-left").center().x, splitter.x + px(100.));
 
-    // The panel keeps its least width, and the document its own.
+    // The user makes the panel and the document as narrow as they want, down to what can still be grabbed.
     cx.simulate_resize(size(px(1000.), px(800.)));
     repaint(cx);
     let splitter = bounds(cx, "splitter-left").center();
-    drag(cx, splitter, point(px(60.), splitter.y));
-    assert_eq!(panel_widths(cx, &workspace), (180, 240));
+    drag(cx, splitter, point(splitter.x - px(260.), splitter.y));
+    assert_eq!(panel_widths(cx, &workspace), (100, 240));
     let splitter = bounds(cx, "splitter-left").center();
-    drag(cx, splitter, point(px(900.), splitter.y));
-    assert_eq!(panel_widths(cx, &workspace), (378, 240), "the document keeps 320");
-    assert_eq!(document_width(cx), px(320.));
+    drag(cx, splitter, point(px(60.), splitter.y));
+    assert_eq!(panel_widths(cx, &workspace), (40, 240));
+    let splitter = bounds(cx, "splitter-left").center();
+    drag(cx, splitter, point(splitter.x + px(498.), splitter.y));
+    assert_eq!(panel_widths(cx, &workspace), (538, 240));
+    repaint(cx);
+    assert_eq!(document_width(cx), px(160.), "the document stays as narrow as the user made it");
+    let splitter = bounds(cx, "splitter-left").center();
+    drag(cx, splitter, point(px(990.), splitter.y));
+    assert_eq!(document_width(cx), px(40.));
 
     // A double click gives the panel its default width back.
     double_click(cx, "splitter-left");
@@ -2509,11 +2516,10 @@ fn the_right_splitter_resizes_the_links_panel(cx: &mut TestAppContext) {
     repaint(cx);
     let splitter = bounds(cx, "splitter-right").center();
     drag(cx, splitter, point(px(990.), splitter.y));
-    assert_eq!(panel_widths(cx, &workspace), (260, 180), "the panel keeps its least width");
+    assert_eq!(panel_widths(cx, &workspace), (260, 40));
     let splitter = bounds(cx, "splitter-right").center();
     drag(cx, splitter, point(px(100.), splitter.y));
-    assert_eq!(panel_widths(cx, &workspace), (260, 358), "the document keeps 320");
-    assert_eq!(document_width(cx), px(320.));
+    assert_eq!(document_width(cx), px(40.));
 
     double_click(cx, "splitter-right");
     repaint(cx);
@@ -2567,7 +2573,7 @@ fn a_panel_is_as_wide_as_the_user_wants_and_gives_way_in_a_narrow_window(cx: &mu
     cx.simulate_resize(size(px(1000.), px(800.)));
     repaint(cx);
     let (left, from, to) = shown(cx);
-    assert_eq!(from - left, px(320.), "the document keeps its least width");
+    assert_eq!(from - left, px(40.), "the document keeps its least width");
     assert!(px(1000.) - to >= px(180.));
     assert_eq!(panel_widths(cx, &ws), (260, 1140), "the width of the user is kept");
 

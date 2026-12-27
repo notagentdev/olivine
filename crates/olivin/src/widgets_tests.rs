@@ -171,6 +171,26 @@ fn a_broken_state_file_is_never_written_over(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_widget_of_more_than_2_megabytes_runs(cx: &mut TestAppContext) {
+    let html = format!("{HTML}<!-- {} -->", "x".repeat(3 * 1024 * 1024));
+    let fixture = Fixture::new(&[(TRIP, &html)]);
+    let (ws, cx) = open(cx, &fixture);
+    let tab = tab_frame(cx, &ws);
+    assert!(last_open(cx, &tab) == Some(html), "the page is the file");
+}
+
+#[gpui::test]
+fn every_different_error_of_a_widget_is_kept(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[(TRIP, HTML)]);
+    let (ws, cx) = open(cx, &fixture);
+    let tab = tab_frame(cx, &ws);
+    for n in 0..50 {
+        receive(cx, &tab, Message::Error { text: format!("error {n}") });
+    }
+    assert_eq!(cx.read(|app| ws.read(app).widget_errors(&path(TRIP)).len()), 50);
+}
+
+#[gpui::test]
 fn the_file_changed_by_an_agent_runs_again_and_keeps_the_state(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[(TRIP, HTML)]);
     let (ws, cx) = open(cx, &fixture);

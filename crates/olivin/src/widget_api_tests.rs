@@ -85,6 +85,29 @@ fn running_code_in_a_widget_without_a_place_fails_and_the_path_is_checked_first(
 }
 
 #[gpui::test]
+fn code_may_take_as_long_as_the_agent_waits(cx: &mut TestAppContext) {
+    let (_fixture, ws, cx) = setup(cx);
+    let path = VaultPath::new(WIDGET).unwrap();
+    ws.update_in(cx, |ws, window, cx| ws.open_path(&path, window, cx));
+    cx.run_until_parked();
+    let answered = send(cx, &ws, "widgets.run", args(&[("path", json!(WIDGET)), ("code", json!("return 1;"))]));
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_secs(24));
+    cx.run_until_parked();
+    ws.update(cx, |ws, cx| {
+        ws.widget_frame_of(&path, cx).unwrap().update(cx, |frame, cx| {
+            let id = frame.posts().iter().rev().find_map(|post| match post {
+                Post::Run { id, .. } => Some(*id),
+                _ => None,
+            });
+            frame.receive(Message::Answer { id: id.unwrap(), value: Some(json!(1)), error: None }, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(answered.take().expect("the call is answered").unwrap(), json!({ "value": 1 }));
+}
+
+#[gpui::test]
 fn code_runs_in_the_open_widget_and_its_value_or_its_error_comes_back(cx: &mut TestAppContext) {
     let (_fixture, ws, cx) = setup(cx);
     let path = VaultPath::new(WIDGET).unwrap();

@@ -168,7 +168,7 @@ use olivin_whiteboard::{Tool, WhiteboardEvent, WhiteboardView};
 use crate::Change;
 use crate::Session;
 use crate::footnotes::{self, Footnotes, FootnotesEvent};
-use crate::graph_bar::{self, GraphBar, GraphBarEvent, GraphMode, GraphSwitch};
+use crate::graph_bar::{GraphBar, GraphBarEvent, GraphMode, GraphSwitch};
 use crate::graph_groups::{self, GraphFile, GraphGroup, GraphSettings};
 use crate::history::History;
 use crate::keys;
@@ -223,7 +223,7 @@ pub(crate) const FLOAT_GAP: f32 = 8.;
 /// with 4 on each side of it that also take the pointer.
 const SPLITTER_WIDTH: f32 = 9.;
 /// The least width the document keeps while a panel is dragged wider.
-const DOCUMENT_MIN_WIDTH: f32 = 320.;
+const DOCUMENT_MIN_WIDTH: f32 = 40.;
 /// How long after the last change a tab is written to disk.
 const AUTOSAVE: Duration = Duration::from_secs(1);
 /// How long after the last change the outline of the note is worked out again.

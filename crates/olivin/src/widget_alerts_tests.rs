@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::super::TabKind;
 use super::*;
 use crate::root::{Launch, Root};
-use crate::ui_tests::{Fixture, active_path, click, opening, path, repaint, start, status, workspace};
+use crate::ui_tests::{Fixture, active_path, bounds, click, opening, path, repaint, start, status, workspace};
 
 const BITCOIN: &str = "Widgets/Bitcoin.widget";
 const HTML: &str = "<!doctype html><p>Bitcoin</p>";
@@ -175,26 +175,29 @@ fn an_alert_of_the_page_shows_its_number_and_the_list_by_mouse(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn the_list_keeps_20_of_one_widget_and_100_of_all(cx: &mut TestAppContext) {
+fn the_list_keeps_every_alert(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&files());
     let (ws, cx) = open(cx, &fixture, "Note.md");
-    for n in 0..21 {
+    for n in 0..150 {
         tell(cx, &ws, BITCOIN, DEFAULT_STATE, alert(&format!("a{n}"), None));
     }
     let kept = texts(cx, &ws);
-    assert_eq!(kept.len(), 20);
-    assert_eq!(kept.first().map(String::as_str), Some("a20"));
-    assert!(!kept.contains(&"a0".to_owned()), "the oldest goes");
-    for widget in 0..5 {
-        for n in 0..20 {
-            tell(cx, &ws, &format!("W/w{widget}.widget"), DEFAULT_STATE, alert(&format!("w{widget}-{n}"), None));
-        }
-    }
-    let all = texts(cx, &ws);
-    assert_eq!(all.len(), 100);
-    assert_eq!(all.first().map(String::as_str), Some("w4-19"));
-    assert!(!all.iter().any(|text| text.starts_with('a')), "the 20 oldest went");
-    assert_eq!(file_widgets(&fixture).len(), 100);
+    assert_eq!(kept.len(), 150);
+    assert_eq!(kept.first().map(String::as_str), Some("a149"));
+    assert_eq!(kept.last().map(String::as_str), Some("a0"));
+    assert_eq!(file_widgets(&fixture).len(), 150);
+    click(cx, "alerts-toggle");
+    assert!(shown(cx, "alerts-row-0"));
+}
+
+#[gpui::test]
+fn a_long_alert_is_shown_whole(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&files());
+    let (ws, cx) = open(cx, &fixture, "Note.md");
+    tell(cx, &ws, BITCOIN, DEFAULT_STATE, alert(&"many words ".repeat(60), None));
+    click(cx, "alerts-toggle");
+    repaint(cx);
+    assert!(bounds(cx, "alerts-row-0").size.height > px(200.), "more than three lines");
 }
 
 #[gpui::test]

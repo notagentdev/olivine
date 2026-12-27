@@ -72,10 +72,13 @@ impl Workspace {
                 });
             })
             .detach();
-            *answer = Embed::View(HostView { view: view.into(), height: px(360.) });
+            *answer = Embed::View(HostView { view: view.into(), height: LEAST_HEIGHT, fit: Some(LEAST_HEIGHT) });
         }
     }
 }
+
+/// The menus of a board are drawn inside of it and need this room.
+const LEAST_HEIGHT: gpui::Pixels = px(360.);
 
 struct QueryBoard {
     workspace: WeakEntity<Workspace>,
@@ -165,6 +168,11 @@ impl Render for QueryBoard {
             .flex()
             .gap_2()
             .overflow_x_scroll()
+            .map(|mut board| {
+                // The wheel up and down scrolls the note, not the lanes.
+                board.style().restrict_scroll_to_axis = Some(true);
+                board
+            })
             .track_scroll(&self.scroll)
             .text_color(colors.text);
         if let Some(error) = &self.error {

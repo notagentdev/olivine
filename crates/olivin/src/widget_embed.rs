@@ -44,7 +44,7 @@ struct HostedWidget {
 impl HostedWidget {
     fn answer(&self) -> HostView {
         let question = if self.question.is_some() { QUESTION } else { 0. };
-        HostView { view: self.view.clone().into(), height: px(BAR + question + self.height + BORDER) }
+        HostView { view: self.view.clone().into(), height: px(BAR + question + self.height + BORDER), fit: None }
     }
 }
 

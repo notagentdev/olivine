@@ -8,6 +8,7 @@ use olivin_editor::{Embed, HostView};
 use super::base_tab::{BaseTab, is_base, parse};
 use super::*;
 
+/// The height of a view until its content was measured.
 const HEIGHT: f32 = 400.;
 const ERROR_HEIGHT: f32 = 28.;
 
@@ -68,6 +69,7 @@ impl HostedBase {
         {
             base.shown = shown;
         }
+        base.view.update(cx, |view, _| view.set_fit());
         Self { base, source, view }
     }
 
@@ -96,8 +98,8 @@ impl HostedBase {
     }
 
     fn answer(&self) -> HostView {
-        let height = if self.error().is_some() { ERROR_HEIGHT } else { HEIGHT };
-        HostView { view: self.view.clone().into(), height: px(height) }
+        let (height, fit) = if self.error().is_some() { (ERROR_HEIGHT, None) } else { (HEIGHT, Some(px(0.))) };
+        HostView { view: self.view.clone().into(), height: px(height), fit }
     }
 
     fn replace(&mut self, source: Source) -> bool {
@@ -223,7 +225,7 @@ impl Workspace {
                 } else {
                     self.tasks.results(&block.text, file, window, cx).into()
                 };
-                views.push(Some(HostView { view, height: px(HEIGHT) }));
+                views.push(Some(HostView { view, height: px(HEIGHT), fit: Some(px(0.)) }));
                 continue;
             }
             let source = Source::Block(block.text);

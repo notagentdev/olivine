@@ -25,13 +25,15 @@ use crate::{embeds, named};
 const OPEN_AFTER: Duration = Duration::from_millis(300);
 const CLOSE_AFTER: Duration = Duration::from_millis(200);
 const WIDTH: f32 = 440.;
-const MAX_HEIGHT: f32 = 320.;
+/// The least a popover is given for its content, also where the pointer leaves less room.
+const LEAST_HEIGHT: f32 = 320.;
 const TITLE_HEIGHT: f32 = 32.;
 /// The distance from the pointer and from the edge of the window.
 const GAP: f32 = 8.;
 /// What the text takes: a line, and the padding of the editor around it.
 const LINE: f32 = 24.;
 const PADDING: f32 = 64.;
+const PICTURE_PADDING: f32 = 12.;
 
 /// A link under the pointer, in the note it was hovered in.
 #[derive(Clone, PartialEq)]
@@ -92,7 +94,18 @@ fn shown_text(text: String, heading: Option<&str>) -> String {
 /// About how high the text is, for placing the popover before it is drawn.
 fn height_of(text: &str) -> Pixels {
     let lines: usize = text.lines().map(|line| line.chars().count().div_ceil(56).max(1)).sum();
-    px((TITLE_HEIGHT + PADDING + LINE * lines.max(1) as f32).min(MAX_HEIGHT))
+    px(TITLE_HEIGHT + PADDING + LINE * lines.max(1) as f32)
+}
+
+/// How high the picture `file` is in the width of the popover; one that does not tell its size gets the usual height.
+fn picture_height(file: &std::path::Path) -> Pixels {
+    let room = WIDTH - 2. * PICTURE_PADDING;
+    let height = image::ImageReader::open(file)
+        .and_then(image::ImageReader::with_guessed_format)
+        .ok()
+        .and_then(|picture| picture.into_dimensions().ok())
+        .map_or(0., |(width, height)| height as f32 * (room / width.max(1) as f32).min(1.));
+    px((TITLE_HEIGHT + 2. * PICTURE_PADDING + height).max(LEAST_HEIGHT))
 }
 
 impl Workspace {
@@ -231,13 +244,13 @@ impl Workspace {
         let root = self.session.vault().root().to_owned();
         if path.kind() != FileKind::Note {
             if is_pdf(&path) {
-                let height = px(embeds::pdf_height(heading.as_deref()) + TITLE_HEIGHT)
-                    .min(window.viewport_size().height - px(2. * GAP));
+                let height = px(embeds::pdf_height(heading.as_deref()) + TITLE_HEIGHT);
                 let file = self.hosted_pdf(path.clone(), heading.as_deref(), None, cx);
                 self.preview_show(Opening { key, at, path }, Body::Pdf(file), height, window, cx);
             } else if embeds::picture(&path) {
-                let image = Body::Image(path.to_fs(&root));
-                self.preview_show(Opening { key, at, path }, image, px(MAX_HEIGHT), window, cx);
+                let file = path.to_fs(&root);
+                let height = picture_height(&file);
+                self.preview_show(Opening { key, at, path }, Body::Image(file), height, window, cx);
             }
             return;
         }
@@ -304,8 +317,11 @@ impl Workspace {
         let view = window.viewport_size();
         let width = px(WIDTH).min(view.width - px(GAP * 2.));
         let x = at.x.min(view.width - width - px(GAP)).max(px(GAP));
-        let below = at.y + px(GAP);
-        let y = if below + height + px(GAP) <= view.height { below } else { at.y - px(GAP) - height };
+        // As high as the content, up to the larger side of the pointer: the popover never covers it.
+        let (below, above) = (view.height - at.y - px(2. * GAP), at.y - px(2. * GAP));
+        let least = px(LEAST_HEIGHT).min(view.height - px(2. * GAP));
+        let height = height.min(below.max(above).max(least));
+        let y = if height <= below { at.y + px(GAP) } else { at.y - px(GAP) - height };
         self.preview.close_task = None;
         self.preview.shown = Some(Shown {
             name: path.stem().to_owned(),
@@ -366,7 +382,7 @@ impl Workspace {
     }
 
     /// The visible note preview, if any.
-    pub(super) fn preview_editor(&self) -> Option<&Entity<Editor>> {
+    pub(crate) fn preview_editor(&self) -> Option<&Entity<Editor>> {
         match &self.preview.shown.as_ref()?.body {
             Body::Note(editor) => Some(editor),
             Body::Pdf(_) | Body::Image(_) => None,
@@ -412,7 +428,7 @@ impl Workspace {
             Body::Image(file) => div()
                 .flex_1()
                 .min_h(px(0.))
-                .p(px(12.))
+                .p(px(PICTURE_PADDING))
                 .child(img(file.clone()).size_full().object_fit(ObjectFit::Contain)),
         };
         let panel = named(menu_surface(&theme), "page-preview")

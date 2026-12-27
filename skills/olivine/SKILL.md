@@ -137,7 +137,7 @@ A widget is a small tool the user has: one file `Widgets/<Name>.widget` that hol
 HTML document with its CSS and JavaScript. `widgets.errors(path*)` reads what it hit since
 its last change; an empty list means it works, and every error is one line.
 `widgets.run(path*, code*)` runs the body of an async function in a widget that a tab or a
-note shows and returns what it returns, within 10 seconds (`failed` says when nothing shows
+note shows and returns what it returns, within 25 seconds (`failed` says when nothing shows
 it, or it threw).
 
 Read `widgets.md` beside this file before you write a widget: it is the guide to the whole API.

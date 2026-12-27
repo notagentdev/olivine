@@ -76,7 +76,7 @@ impl Workspace {
             };
             let heading = link.heading.as_deref();
             let file = self.hosted_pdf(path.clone(), heading, Some((host, ordinal)), cx);
-            *answer = Embed::View(HostView { view: file.into(), height: px(embeds::pdf_height(heading)) });
+            *answer = Embed::View(HostView { view: file.into(), height: px(embeds::pdf_height(heading)), fit: None });
         }
     }
 

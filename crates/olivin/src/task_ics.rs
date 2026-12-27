@@ -14,7 +14,7 @@ async fn fetch(url: &str) -> Option<String> {
         return None;
     }
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
+        .read_timeout(Duration::from_secs(20))
         .redirect_policy(reqwest::redirect::Policy::none())
         .build()
         .ok()?;
@@ -30,9 +30,6 @@ async fn fetch(url: &str) -> Option<String> {
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.ok()? {
-        if bytes.len() + chunk.len() > 16 * 1024 * 1024 {
-            return None;
-        }
         bytes.extend_from_slice(&chunk);
     }
     String::from_utf8(bytes).ok()
@@ -44,6 +41,28 @@ fn subscriptions_reject_malformed_urls_local_schemes_and_embedded_credentials() 
     for url in ["not a url", "file:///calendar.ics", "https://user:pass@example.org/tasks.ics"] {
         assert_eq!(runtime.block_on(fetch(url)), None);
     }
+}
+
+#[test]
+fn a_calendar_of_more_than_16_mb_is_read() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/tasks.ics", listener.local_addr().unwrap());
+    let length = 17 * 1024 * 1024;
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            socket.read_exact(&mut byte).unwrap();
+            request.extend(byte);
+        }
+        let _ = write!(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n");
+        let _ = socket.write_all(&vec![b' '; length]);
+    });
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    assert_eq!(runtime.block_on(fetch(&url)).map(|text| text.len()), Some(length));
+    server.join().unwrap();
 }
 
 fn expand(template: &str, event: &ics::Event, subscription: &str) -> String {

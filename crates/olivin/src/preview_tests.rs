@@ -146,6 +146,31 @@ fn the_popover_closes_200_ms_after_the_pointer_left_and_stays_when_it_went_onto_
 }
 
 #[gpui::test]
+fn a_long_note_scrolls_in_the_popover_to_its_end(cx: &mut TestAppContext) {
+    let long: String = (0..200).map(|n| format!("line {n}\n\n")).collect();
+    let (_fixture, ws, cx) = setup(cx, &[("a.md", "x"), ("b.md", &long)], &["a.md"], READING);
+    hover(cx, &ws, "b", None, false);
+    advance(cx, 300);
+    let over = bounds(cx, "page-preview").center();
+    // It takes the room of the window, not a fixed height.
+    assert!(bounds(cx, "page-preview").size.height > px(320.));
+    cx.simulate_mouse_move(over, None, Modifiers::none());
+    let editor = cx.read(|app| ws.read(app).preview_editor().cloned()).unwrap();
+    let before = cx.read(|app| editor.read(app).scroll_top());
+    for _ in 0..200 {
+        cx.simulate_event(ScrollWheelEvent {
+            position: over,
+            delta: ScrollDelta::Pixels(point(px(0.), px(-100.))),
+            modifiers: Modifiers::none(),
+            touch_phase: TouchPhase::Moved,
+        });
+    }
+    repaint(cx);
+    assert!(shown(cx, &ws).is_some());
+    assert!(cx.read(|app| editor.read(app).scroll_top()) != before, "the popover scrolled");
+}
+
+#[gpui::test]
 fn a_key_closes_it_at_once_and_reaches_the_note(cx: &mut TestAppContext) {
     let (_fixture, ws, cx) = setup(cx, &[("a.md", "see [[b]]"), ("b.md", "the target")], &["a.md"], LIVE);
     hover(cx, &ws, "b", None, true);

@@ -425,9 +425,11 @@ fn search_lists_rows_and_saves_typos_and_weights(cx: &mut TestAppContext) {
     let defaults = saved(&setup)["search_weights"].clone();
     type_in(cx, "name", "20");
     assert_eq!(saved(&setup)["search_weights"]["name"], 20);
-    type_in(cx, "name", "21");
+    type_in(cx, "name", "210");
+    assert_eq!(saved(&setup)["search_weights"]["name"], 210);
+    type_in(cx, "name", "many");
     assert!(marked(cx, &view, FieldId::Weight("name")));
-    assert_eq!(saved(&setup)["search_weights"]["name"], 20);
+    assert_eq!(saved(&setup)["search_weights"]["name"], 210);
     click_on(cx, "settings-search-reset");
     assert_eq!(saved(&setup)["search_weights"], defaults);
     assert!(!marked(cx, &view, FieldId::Weight("name")));

@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Local, TimeZone};
 use gpui::{
-    ClickEvent, Context, Div, FocusHandle, FontWeight, KeyDownEvent, MouseDownEvent, Pixels, Point, SharedString,
-    Stateful, Window, deferred, div, prelude::*, px, relative,
+    ClickEvent, Context, Div, FocusHandle, FontWeight, KeyDownEvent, ListAlignment, ListState, MouseDownEvent, Pixels,
+    Point, SharedString, Stateful, Window, deferred, div, list, prelude::*, px, relative,
 };
 use olivin_core::VaultPath;
 use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, IconName, RADIUS_M, RADIUS_S, Theme, icon, icon_button};
@@ -21,9 +21,8 @@ use super::widget_net::write_whole;
 use crate::title_bar::content_opacity;
 use crate::{chrome_icon_button, named};
 
-/// The newest alerts that are kept, of all widgets and of one.
-const KEPT: usize = 100;
-const KEPT_PER_WIDGET: usize = 20;
+/// From this many alerts on only the rows in view are drawn. So many fill the list: a row is at least 40 high.
+const DRAWN_WHOLE: usize = 12;
 const WIDTH: f32 = 360.;
 const HEIGHT: f32 = 480.;
 const HEAD: f32 = 32.;
@@ -67,6 +66,8 @@ struct Open {
     now: DateTime<Local>,
     /// The rows that were not seen when the list opened.
     fresh: Vec<Id>,
+    /// The place in a long list.
+    rows: ListState,
 }
 
 #[derive(Default)]
@@ -232,23 +233,31 @@ impl Workspace {
                 .child("Clear all")
                 .on_click(cx.listener(|this, _, _, cx| this.change_alerts(Vec::clear, cx))),
             );
-        let rows = named(div().flex().flex_col(), "alerts-rows")
-            .max_h(px(HEIGHT - HEAD - 3.))
-            .overflow_y_scroll()
-            .when(entries.is_empty(), |rows| {
-                rows.child(
-                    named(
-                        div().h(px(80.)).flex().items_center().justify_center().text_color(theme.text_faint),
-                        "alerts-empty",
-                    )
-                    .child("No alerts"),
+        let rows = named(div().flex().flex_col(), "alerts-rows");
+        let rows = if entries.len() < DRAWN_WHOLE {
+            rows.max_h(px(HEIGHT - HEAD - 3.)).overflow_y_scroll().children(
+                entries.iter().enumerate().map(|(index, entry)| self.alert_row(index, entry, open, theme, cx)),
+            )
+        } else {
+            let row = cx.processor(|this, index: usize, _, cx| {
+                let theme = olivin_ui::theme(cx).clone();
+                let entry = this.alerts.entries(this.session.vault().root()).get(index);
+                let row = entry.zip(this.alerts.open.as_ref());
+                div()
+                    .children(row.map(|(entry, open)| this.alert_row(index, entry, open, &theme, cx)))
+                    .into_any_element()
+            });
+            rows.h(px(HEIGHT - HEAD - 3.)).child(list(open.rows.clone(), row).size_full())
+        };
+        let rows = rows.when(entries.is_empty(), |rows| {
+            rows.child(
+                named(
+                    div().h(px(80.)).flex().items_center().justify_center().text_color(theme.text_faint),
+                    "alerts-empty",
                 )
-            })
-            .children(entries.iter().enumerate().map(|(index, entry)| {
-                let new = !entry.seen || open.fresh.contains(&entry.id());
-                let at = Local.timestamp_millis_opt(entry.at).single().unwrap_or(open.now);
-                self.alert_row(index, entry, new, when(&at, &open.now), theme, cx)
-            }));
+                .child("No alerts"),
+            )
+        });
         named(
             div()
                 .absolute()
@@ -281,15 +290,10 @@ impl Workspace {
         .child(rows)
     }
 
-    fn alert_row(
-        &self,
-        index: usize,
-        entry: &Entry,
-        new: bool,
-        time: String,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    fn alert_row(&self, index: usize, entry: &Entry, open: &Open, theme: &Theme, cx: &Context<Self>) -> Stateful<Div> {
+        let new = !entry.seen || open.fresh.contains(&entry.id());
+        let at = Local.timestamp_millis_opt(entry.at).single().unwrap_or(open.now);
+        let time = when(&at, &open.now);
         let group = SharedString::from(format!("alerts-group-{index}"));
         // By what it is and not by its place: an alert may come in between the drawing and the click.
         let (opened, removed) = (entry.id(), entry.id());
@@ -330,7 +334,7 @@ impl Workspace {
                         ),
                 )
                 // A stranger's text: plain, no link, no picture.
-                .child(div().text_color(theme.text_muted).line_clamp(3).child(entry.text.clone()))
+                .child(div().text_color(theme.text_muted).child(entry.text.clone()))
                 .when(other_title, |column| {
                     column.child(div().text_size(FONT_UI_SMALLER).text_color(theme.text_faint).child(widget))
                 }),
@@ -371,9 +375,10 @@ impl Workspace {
                 entry.id()
             })
             .collect();
+        let rows = ListState::new(store.entries.len(), ListAlignment::Top, px(HEIGHT));
         let focus = cx.focus_handle();
         window.focus(&focus);
-        self.alerts.open = Some(Open { focus, now: Local::now(), fresh: fresh.clone() });
+        self.alerts.open = Some(Open { focus, now: Local::now(), fresh: fresh.clone(), rows });
         if !fresh.is_empty() {
             self.write_alerts(cx);
         }
@@ -427,6 +432,11 @@ impl Workspace {
     fn write_alerts(&mut self, cx: &mut Context<Self>) {
         let root = self.session.vault().root().to_owned();
         let (Some(file), Some(store)) = (alerts_file(&root), self.alerts.store.get_mut()) else { return };
+        if let Some(open) = &self.alerts.open {
+            let place = open.rows.logical_scroll_top();
+            open.rows.reset(store.entries.len());
+            open.rows.scroll_to(place);
+        }
         let text = serde_json::to_string_pretty(&store.entries).unwrap_or_default();
         match write_whole(&file, &text) {
             Err(error) => self.report(format!("cannot save {}: {error}", file.display()), cx),
@@ -475,12 +485,6 @@ impl Workspace {
                     },
                 };
                 entries.insert(0, entry);
-                let mut of_widget = 0;
-                entries.retain(|entry| {
-                    of_widget += usize::from(entry.widget == widget);
-                    entry.widget != widget || of_widget <= KEPT_PER_WIDGET
-                });
-                entries.truncate(KEPT);
             },
             cx,
         );

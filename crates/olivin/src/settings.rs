@@ -24,7 +24,7 @@ pub(crate) const SIDEBAR_WIDTH: f32 = 260.;
 /// The default width of the links panel.
 pub(crate) const LINKS_WIDTH: f32 = 240.;
 /// The narrowest a panel can be made, and the widest.
-pub(crate) const MIN_PANEL_WIDTH: f32 = 180.;
+pub(crate) const MIN_PANEL_WIDTH: f32 = 40.;
 pub(crate) const DEFAULT_FONT_SIZE: u32 = 16;
 pub(crate) const DEFAULT_TERMINAL_FONT_SIZE: u8 = 13;
 pub(crate) const MIN_FONT_SIZE: u32 = 1;
@@ -155,8 +155,6 @@ impl Default for Search {
     }
 }
 
-pub(crate) const MAX_WEIGHT: u16 = 20;
-
 pub(crate) struct Weight {
     pub key: &'static str,
     pub title: &'static str,
@@ -184,9 +182,9 @@ fn search_from_json(json: &serde_json::Value) -> Search {
     if let Some(weights) = json.get("search_weights") {
         for weight in WEIGHTS {
             if let Some(n) =
-                weights.get(weight.key).and_then(serde_json::Value::as_u64).filter(|n| *n <= u64::from(MAX_WEIGHT))
+                weights.get(weight.key).and_then(serde_json::Value::as_u64).and_then(|n| u16::try_from(n).ok())
             {
-                *(weight.field)(&mut search.weights) = n as u16;
+                *(weight.field)(&mut search.weights) = n;
             }
         }
     }

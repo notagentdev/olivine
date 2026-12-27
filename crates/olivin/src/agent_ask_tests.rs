@@ -332,7 +332,7 @@ fn client_name_and_resource_are_literal_text_not_links(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn long_client_and_rule_have_their_own_line_limits(cx: &mut TestAppContext) {
+fn a_long_client_is_one_line_and_a_long_rule_can_be_read_to_its_end(cx: &mut TestAppContext) {
     let (test, cx) = Setup::new(cx);
     cx.simulate_resize(size(px(360.), px(800.)));
     let client = "W".repeat(64);
@@ -348,9 +348,19 @@ fn long_client_and_rule_have_their_own_line_limits(cx: &mut TestAppContext) {
         assert_eq!(client.lines().count(), 1);
         let rule = dialog.drawn_rule.wrapped_text();
         assert!(rule.starts_with("web.open(https:"));
-        assert!(rule.ends_with('…'));
-        assert_eq!(rule.lines().count(), 3);
+        assert_eq!(rule.replace('\n', ""), rule_for("web.open", Some(&url)));
+        assert!(rule.lines().count() > 10);
     });
+    let (rule, deny) = (bounds(cx, "agent-ask-rule"), bounds(cx, "agent-ask-row-0"));
+    assert!(rule.size.height <= px(160.) && deny.bottom() < px(800.), "the answers stay in view");
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position: rule.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-5000.))),
+        modifiers: gpui::Modifiers::none(),
+        touch_phase: gpui::TouchPhase::Moved,
+    });
+    repaint(cx);
+    assert!(cx.read(|app| dialog.read(app).scroll.offset().y) < px(-100.), "it scrolls to its end");
     advance(cx, 500);
     press(cx, "escape");
     check_denied(cx, call);

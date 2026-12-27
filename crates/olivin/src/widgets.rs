@@ -13,7 +13,7 @@ use olivin_core::VaultPath;
 use olivin_ui::{Appearance, theme};
 use olivin_vault::{Snapshot, Snapshots, Trash, VaultError};
 use olivin_web_view::WidgetFrame;
-use olivin_widgets::{DEFAULT_STATE, HTML_MAX, Look, Message, Op, States, state_path, widget_of_state};
+use olivin_widgets::{DEFAULT_STATE, Look, Message, Op, States, state_path, widget_of_state};
 use serde_json::Value;
 
 use super::{TabKind, Workspace};
@@ -21,7 +21,6 @@ use crate::Change;
 
 /// How long changes of the page collect before the state file is written.
 const SAVE_AFTER: Duration = Duration::from_millis(500);
-const ERRORS_MAX: usize = 20;
 pub(super) const OLDER: &str = "This is an older version";
 
 type Job = Box<dyn FnOnce(&Snapshots) + Send>;
@@ -122,7 +121,6 @@ impl Doc {
                 "{error}. The widget runs again when its file {}.json is repaired.",
                 path.file_name()
             )),
-            Ok(_) if self.html.len() > HTML_MAX => sentence("This widget is larger than 2 MB and is not run."),
             Ok(_) => self.html.clone(),
         }
     }
@@ -318,7 +316,6 @@ impl Workspace {
             }
             Message::Error { text } if version.is_none() => {
                 if let Some(doc) = self.widgets.docs.get_mut(&path)
-                    && doc.errors.len() < ERRORS_MAX
                     && !doc.errors.contains(text)
                 {
                     doc.errors.push(text.clone());

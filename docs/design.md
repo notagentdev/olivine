@@ -96,8 +96,8 @@ every theme gives the same steps. The neutral colours of the graph and of the wh
 borders) follow the same way; the hues (card colours, groups, tags) stay those of the base. Where this file names a hex value of the dark or the light theme, it is the value
 of the base that a theme file does not replace.
 
-**Tabs.** In the header, after its left part. A tab is 32 high and sits on the bottom edge of the header (m), at most
-200 wide (m, d), at least 80 (c), text `FONT_UI_SMALL`, 12 padding left, 8 right.
+**Tabs.** In the header, after its left part. A tab is 32 high and sits on the bottom edge of the header (m), as
+wide as its title (d), at least 80 (c), text `FONT_UI_SMALL`, 12 padding left, 8 right.
 - Too little room: when the tabs of a strip do not fit at their own widths, all of them get narrower, none under the
   least width. The title gives way and is cut with an ellipsis ("…" at its end, drawn; never a title cut off
   mid-letter by the edge of the tab); the icon, the dot and the close button keep their
@@ -152,8 +152,8 @@ top left corner `RADIUS_M`, text `FONT_UI_SMALLER` in `text_muted`, padding 4 an
 On the border between such a panel and the document lies a splitter: the 1 px border line, with 4 on each side of
 it that also take the pointer (c). Under the pointer and while it is dragged the line is 3 wide and `accent`, and
 the pointer is the column-resize cursor (o: "Divider border color (hover)", "Divider border width (hover)"; the
-values are chosen). A drag changes the width of the panel: at least 180, with no
-largest width, and the document keeps at least 320 (c). In a window too narrow for the widths of the user the docks are
+values are chosen). A drag changes the width of the panel: at least 40, with no
+largest width, and the document keeps at least 40 (c): what can still be grabbed. In a window too narrow for the widths of the user the docks are
 drawn narrower, the right one first; in a wider window they have their widths again. A double click sets the width back to its default (260 for the sidebar, 240 for the links panel).
 The left part of the header stays as wide as ribbon and sidebar together. The two widths are kept in the settings
 file.
@@ -527,8 +527,8 @@ click makes the two groups equal (c).
 - The menu of a tab (right click), the menu of the app: "Split right", "Move to the group on the right", "Move to
   the group on the left", "Close".
 
-**Page preview.** A popover: `surface`, a border in `border`, `RADIUS_M`, the shadow of a menu; 440 wide and at
-most 320 high (c; o: "Page preview"). Its top left corner is 8 below the pointer; above the pointer when there is
+**Page preview.** A popover: `surface`, a border in `border`, `RADIUS_M`, the shadow of a menu; 440 wide and as
+high as its note, up to the room above or below the pointer, at least 320 when the note needs it (c; o: "Page preview"). Its top left corner is 8 below the pointer; above the pointer when there is
 no room below; always 8 inside the window. A title row of 32 with a border below it: the name of the note in
 `text`, `FONT_UI_SMALL`, semibold, and the part the link names (`# Heading`, `^block`) after it in `text_muted`.
 Below it the note as the reading view draws it, padding 12, with its own scroll.
@@ -826,7 +826,7 @@ a task (16, as in the editor; a custom status shows its character in `text_muted
 in `text` at `FONT_UI_SMALL`, then its fields in `text_muted` at `FONT_UI_SMALLER`: priority as its emoji, dates as
 `Calendar` 14 and the date, recurrence as `Refresh` 14; an overdue due date in `error`, today in `warning`. Under
 the mouse `surface_hover` and at the right end the edit (`Edit`) and postpone (`ArrowRight`) icon buttons. A group
-head: as "Base: table" groups. Columns of results and the task note Kanban: "Base: kanban", a column 280 wide (c).
+head: as "Base: table" groups. Columns of results and the task note Kanban: "Base: kanban", a column 280 wide until the user sets another width (c).
 The two dialogs: the modal of the settings page, 560 wide (c), fields one below the other with their labels in
 `text_muted` at `FONT_UI_SMALL` at the left, 120 wide (c). The calendar: a grid of `border` lines of 1; the day
 number in `text_muted` at `FONT_UI_SMALLER`, today in `accent_text`; an event a block of `RADIUS_S` with fill
@@ -860,7 +860,7 @@ every other modal. At the top, padding 16: "Agent", the name of the profile and 
 semibold, `FONT_UI_MEDIUM`; 4 below, "Client: " and the name the program gave in `text_faint`, `FONT_UI_SMALLER`,
 one line, cut with "…" (not drawn for an empty name); 12 below, the summary of the method in `text`,
 `FONT_UI_SMALL`; 4 below, the rule of the call (`files.delete(Projects/plan.md)`) in `text_muted`, `FONT_UI_SMALL`,
-wrapped, at most three lines, then cut with "…". Below a border of 1 the three rows, as the results of the quick
+wrapped and whole; one higher than 160 scrolls. Below a border of 1 the three rows, as the results of the quick
 switcher: "Deny", "Allow once", "Always allow"; behind "Always allow" in `text_faint`: "adds this rule to the
 profile". "Deny" is the row it starts on. For the first 500 ms the rows are `text_faint`, have no mark and take
 no input. The foot line: "↑↓ to move", "↵ to choose", "esc to deny", and at its
@@ -932,7 +932,7 @@ The icon of a widget everywhere is `Extensions`. All (c).
   `Error` and "2 errors" in `error`, "Change" with `Robot`, `Ellipsis`. Under 420 wide the buttons have only their icons.
   The widget fills the rest.
 - **The list of errors** hangs under its button, 360 wide, 240 high at most, `surface`, `RADIUS_M`, a border of 1: one row per error,
-  monospace 12, three lines at most; below, after a line, "Ask the agent to fix it".
+  monospace 12, whole; below, after a line, "Ask the agent to fix it".
 - **In a note.** The frame of a card: a border of 1 in `border`, `RADIUS_M`. Its bar, 28 high, `surface`: the icon of 14 in `text_muted`,
   the name in `text` at `FONT_UI_SMALL`, then the name of its state in `text_muted`. Below it the widget.
 - **Panel.** The head and the filter field as in the panel "Bookmarks", at the right of the head `Add` ("New widget"). A row, 28 high:
@@ -954,7 +954,7 @@ The icon of a widget everywhere is `Extensions`. All (c).
 - **The list of alerts** hangs under the bell, its right edge at that of the bell, 360 wide, 480 high at most, then it scrolls; `surface`, `RADIUS_M`, a border of 1, a
   shadow. Its head, 32 high: "Alerts" in `text` at `FONT_UI_SMALL`, weight 600, at the right "Clear all" as a text button in `text_muted`, a line below. A row,
   padding 8 and 10: `Extensions` of 14 in `text_muted` (`accent_text` while new), the title in `text`, at the right the time in `text_faint` ("now",
-  "5 min", "14:20", "Dec 24"), below it the text in `text_muted`, three lines at most, and the name of the widget in `text_faint` at `FONT_UI_SMALLER`. `surface_hover` under
+  "5 min", "14:20", "Dec 24"), below it the whole text in `text_muted`, and the name of the widget in `text_faint` at `FONT_UI_SMALLER`. `surface_hover` under
   the pointer, there with `Close` in place of the time. Empty: "No alerts" in `text_faint`, centered, 80 high. (c)
 
 ## Pictures in the agent window

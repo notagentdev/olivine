@@ -114,3 +114,50 @@ fn layout_clear_requires_confirmation_and_additions_follow_the_selected_menu(cx:
     toolbar_click(cx, "delete-None-0");
     assert_eq!(saved(&setup)["editing_toolbar"]["layout"], json!([items[1]]));
 }
+
+#[gpui::test]
+fn the_icon_picker_offers_every_icon(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[], &[]);
+    open_settings(cx, &setup);
+    section(cx, "editing-toolbar");
+    for key in ["Layout", "copy-Clear", "copy-Clear"] {
+        toolbar_click(cx, key);
+    }
+    toolbar_input(cx, "Search", "file:new-note");
+    for key in ["add-file:new-note", "item-None-0"] {
+        toolbar_click(cx, key);
+    }
+    toolbar_click(cx, "Icon");
+    press(cx, "secondary-a backspace");
+    repaint(cx);
+    let last = olivin_ui::IconName::ALL.last().unwrap().path();
+    toolbar_click(cx, last);
+    toolbar_click(cx, "rename");
+    assert_eq!(saved(&setup)["editing_toolbar"]["layout"][0]["icon"], last);
+}
+
+#[gpui::test]
+fn every_command_can_be_added_to_the_toolbar(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[], &[]);
+    open_settings(cx, &setup);
+    section(cx, "editing-toolbar");
+    toolbar_click(cx, "Layout");
+    for command in crate::commands::all() {
+        bounds(cx, &format!("settings-toolbar-add-{}", command.id));
+    }
+}
+
+#[gpui::test]
+fn the_example_of_the_bar_shows_every_button(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[], &[]);
+    open_settings(cx, &setup);
+    section(cx, "editing-toolbar");
+    for key in ["Layout", "copy-Clear", "copy-Clear"] {
+        toolbar_click(cx, key);
+    }
+    for _ in 0..12 {
+        toolbar_click(cx, "divider");
+    }
+    toolbar_click(cx, "Appearance");
+    bounds(cx, "settings-toolbar-example-11");
+}

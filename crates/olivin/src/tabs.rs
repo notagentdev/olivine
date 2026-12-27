@@ -16,8 +16,6 @@ use crate::{chrome_icon_button, named};
 
 /// The height of a tab, on the bottom edge of the window header.
 const HEIGHT: f32 = 32.;
-/// No tab is wider than this; a longer title is cut with an ellipsis.
-pub(crate) const MAX_WIDTH: f32 = 200.;
 /// No tab is narrower than this.
 pub(crate) const MIN_WIDTH: f32 = 80.;
 const PADDING_LEFT: f32 = 12.;
@@ -249,7 +247,6 @@ impl TabBar {
                 .h(px(HEIGHT))
                 .relative()
                 .min_w(px(MIN_WIDTH))
-                .max_w(px(MAX_WIDTH))
                 .pl(px(PADDING_LEFT))
                 .pr(px(PADDING_RIGHT))
                 .cursor_pointer(),

@@ -4,8 +4,8 @@
 use std::{ops::Range, rc::Rc};
 
 use gpui::{
-    AnyElement, Context, Div, EventEmitter, FontWeight, IntoElement, Render, ScrollStrategy, SharedString, Stateful,
-    UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px, uniform_list,
+    AnyElement, Context, Div, EventEmitter, FontWeight, IntoElement, Pixels, Render, ScrollStrategy, SharedString,
+    Stateful, UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px, uniform_list,
 };
 use olivin_core::VaultPath;
 use olivin_index::{LineHit, SearchResult};
@@ -384,12 +384,14 @@ impl LinksPanel {
             }
             UnlinkedState::Ready { rows, .. } => {
                 let (rows, panel, theme) = (rows.clone(), panel.clone(), theme.clone());
+                let place = self.unlinked_scroll.clone();
                 div()
                     .relative()
                     .flex_1()
                     .overflow_hidden()
                     .child(
-                        uniform_list("unlinked-rows", rows.len(), move |range: Range<usize>, _, _| {
+                        uniform_list("unlinked-rows", rows.len(), move |range: Range<usize>, window, _| {
+                            let width = search_panel::drawn_width(&place, window);
                             range
                                 .filter_map(|index| {
                                     Some(match rows.get(index)? {
@@ -397,7 +399,7 @@ impl LinksPanel {
                                             file_row(row, "unlinked-note", index, &panel, &theme).into_any_element()
                                         }
                                         UnlinkedRow::Line(path, hit) => {
-                                            unlinked_line(path, hit, index, &panel, &theme).into_any_element()
+                                            unlinked_line(path, hit, index, width, &panel, &theme).into_any_element()
                                         }
                                     })
                                 })
@@ -417,6 +419,7 @@ fn unlinked_line(
     path: &VaultPath,
     hit: &Rc<LineHit>,
     index: usize,
+    width: Pixels,
     panel: &WeakEntity<LinksPanel>,
     theme: &Theme,
 ) -> Div {
@@ -425,6 +428,7 @@ fn unlinked_line(
         LinksPanelEvent::LinkUnlinked(path.clone(), hit.clone()),
     );
     let (open_panel, link_panel) = (panel.clone(), panel.clone());
+    let parts = search_panel::parts(&hit.text, &hit.matches);
     div()
         .flex()
         .items_center()
@@ -438,9 +442,10 @@ fn unlinked_line(
                 format!("unlinked-line-{index}"),
             )
             .hover(|style| style.bg(theme.surface_hover))
-            .children(search_panel::parts(&hit.text, &hit.matches).iter().map(|(text, marked)| {
+            .children(search_panel::in_view(&parts, width).iter().map(|(text, marked)| {
                 search_panel::part(text, *marked, theme).when(*marked, |part| part.font_weight(FontWeight::SEMIBOLD))
             }))
+            .when_some(search_panel::whole_line(&parts, width), |row, line| row.tooltip(line))
             .on_click(move |_, _, cx| {
                 open_panel.update(cx, |_, cx| cx.emit(open.clone())).ok();
             }),
