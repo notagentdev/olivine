@@ -345,7 +345,6 @@ impl Ranked {
     }
 
     pub(super) fn variants(&self, lower: &str) -> Vec<Variant> {
-        const MAX_VARIANTS: usize = 32;
         let length = lower.chars().count();
         let limit = match length {
             0..=5 => return Vec::new(),
@@ -366,10 +365,8 @@ impl Ranked {
                 (notes > 0).then_some((distance, Reverse(notes), word))
             })
             .collect();
-        if variants.len() > MAX_VARIANTS {
-            variants.select_nth_unstable(MAX_VARIANTS);
-            variants.truncate(MAX_VARIANTS);
-        }
+        // Every spelling within the distance is kept: distance first, then the
+        // more frequent word, so the ranking never depends on a cap.
         variants.sort_unstable();
         variants.into_iter().map(|(distance, _, word)| Variant { word: word.clone(), distance }).collect()
     }

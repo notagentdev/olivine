@@ -492,7 +492,7 @@ fn typo_rank_weights_occurrences_before_bm25f_saturation() {
 }
 
 #[test]
-fn typos_keep_only_the_32_nearest_then_most_frequent_variants() {
+fn typos_rank_all_spellings_beyond_32_by_distance_and_frequency() {
     let mut index = SearchIndex::new();
     for (i, c) in ('a'..='z').chain('0'..='9').enumerate() {
         index.set(path(&format!("{i}.md")), &format!("{c}bcdefghijklmno"));
@@ -504,14 +504,25 @@ fn typos_keep_only_the_32_nearest_then_most_frequent_variants() {
     }
     let variants = index.data.ranked.variants("abcdefghijklｍno");
     // The fullwidth m is another substitution, so z deserves first place by frequency.
-    assert_eq!(variants.len(), 32);
+    assert_eq!(variants.len(), 36);
     assert_eq!(variants[0].word.as_ref(), "abcdefghijklmno");
     assert_eq!(variants[1].word.as_ref(), "zbcdefghijklmno");
     let variants = index.data.ranked.variants("abcdefghijklmno");
-    assert_eq!(variants.len(), 32);
+    assert_eq!(variants.len(), 36);
     assert_eq!(variants[0].word.as_ref(), "zbcdefghijklmno");
-    assert!(variants.iter().all(|variant| variant.distance == 1));
-    assert_eq!(typo_search(&index, "abcdefghijklmno").len(), 34);
+    assert!(variants.iter().take(35).all(|variant| variant.distance == 1));
+    assert_eq!(variants[35].word.as_ref(), "zzcdefghijklmno");
+    assert_eq!(variants[35].distance, 2);
+
+    let results = typo_search(&index, "abcdefghijklmno");
+    assert_eq!(results.len(), 40);
+    assert_eq!(results[0].path, path("0.md"));
+    assert_eq!(results[37].path, path("popular-0.md"));
+    assert_eq!(results[39].path, path("popular-2.md"));
+    for result in results {
+        assert_eq!(result.count, 1);
+        assert_eq!(result.lines[0].matches, std::iter::once(0..15).collect::<Vec<_>>());
+    }
 }
 
 fn timed<T>(run: impl FnOnce() -> T) -> (T, Duration) {

@@ -153,6 +153,38 @@ fn terms_in_parentheses_are_one_term() {
 }
 
 #[test]
+fn deeply_nested_groups_preserve_operators_and_alternatives() {
+    let depth = 100_000;
+    let text = format!("{}line:(match-case:Harbor -closed OR /open/){}", "(".repeat(depth), ")".repeat(depth));
+    let query = Query::parse(&text);
+    assert!(query.has_expression());
+    assert_eq!(query, query.clone());
+    let path = vault_path("Harbor.md");
+    let hits = |text| query.matches(&FileFacts { path: &path, text: Some(text), tags: &[] });
+    assert!(hits("closed\nHarbor"));
+    assert!(hits("harbor\nOPEN"));
+    assert!(!hits("harbor\nHarbor closed"));
+}
+
+#[test]
+fn deeply_nested_property_terms_keep_their_explanation_and_match_one_value() {
+    let depth = 1024;
+    let text = format!("[status:{}draft ready{}]", "(".repeat(depth), ")".repeat(depth));
+    assert_eq!(Query::parse(&text).explain(), [text.clone()]);
+    assert!(property_matches(&text, "status", &["other", "ready draft"]));
+    assert!(!property_matches(&text, "status", &["draft", "ready"]));
+}
+
+#[test]
+fn deeply_nested_malformed_groups_fall_back_to_words() {
+    let token = format!("line:{}harbor", "(".repeat(100_000));
+    let text = format!("{token} (open OR closed)");
+    assert_eq!(Query::parse(&text).explain(), [token.as_str(), "group", "  open", "  or", "  closed"]);
+    assert!(query_hits(&text, &format!("{token} open")));
+    assert!(!query_hits(&text, "harbor open"));
+}
+
+#[test]
 fn a_negated_group_matches_what_the_group_does_not() {
     assert!(query_hits("-(work meetup)", "only work here"));
     assert!(!query_hits("-(work meetup)", "work and meetup"));
