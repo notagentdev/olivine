@@ -93,3 +93,17 @@ fn task_note_fields_save_without_overwriting_task_search(cx: &mut TestAppContext
     );
     assert_eq!(saved(&setup)["tasks"]["filter"], "#keep");
 }
+
+#[gpui::test]
+fn time_blocks_are_switched_on_and_their_first_visibility_off(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[], &[]);
+    open_settings(cx, &setup);
+    scroll_settings(cx, "settings-sections", -400.);
+    section(cx, "task-notes");
+    for (key, default) in [("timeblocks", false), ("timeblocks_shown", true)] {
+        let id = format!("tasks-{key}");
+        reveal(cx, &id);
+        click_on(cx, &id);
+        assert_eq!(saved(&setup)["task_notes"][key], !default, "{key}");
+    }
+}

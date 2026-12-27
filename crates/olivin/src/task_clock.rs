@@ -1,4 +1,4 @@
-use super::Workspace;
+use super::{Workspace, api::PomodoroAction};
 use chrono::{NaiveDate, Utc};
 use gpui::{Context, WeakEntity, Window, div, prelude::*, px};
 use olivin_tasks::time::Phase;
@@ -48,23 +48,14 @@ impl Render for Clock {
                     .child(label)
                     .on_click(move |_, _, cx| {
                         let _ = ws.update(cx, |ws, cx| {
-                            let p = &mut ws.tasks.pomodoro;
-                            let now = Utc::now();
-                            match label {
-                                "Start" => {
-                                    p.start(now, None);
-                                }
-                                "Pause" => {
-                                    p.pause(now, None);
-                                }
-                                "Stop" => {
-                                    if let Some(session) = p.stop(now, None) {
-                                        ws.tasks.history.save(session, true);
-                                    }
-                                }
-                                _ => p.reset(now, None),
-                            }
-                            ws.refresh_clocks(cx);
+                            let result = match label {
+                                "Start" => ws.pomodoro(PomodoroAction::Start(None, None), cx),
+                                "Pause" => ws.pomodoro(PomodoroAction::Pause, cx),
+                                "Stop" => ws.pomodoro(PomodoroAction::Stop, cx),
+                                _ => ws.pomodoro(PomodoroAction::Reset, cx),
+                            };
+                            // A button that does not apply does nothing.
+                            drop(result);
                         });
                     }),
             );

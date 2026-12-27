@@ -10,6 +10,9 @@ use olivin_tasks::line;
 
 use super::{TabKind, Workspace, task_tab::index::Index};
 
+/// One change of time blocks: each note with its text before and after, and whether the change made the note.
+pub(super) type Step = Vec<(olivin_core::VaultPath, String, String, bool)>;
+
 /// Everything of tasks the workspace keeps. Declared; the worker fills it.
 #[derive(Default)]
 pub(crate) struct TaskState {
@@ -28,6 +31,17 @@ pub(crate) struct TaskState {
     pub(super) last_caldav: Option<DateTime<Utc>>,
     pub(super) caldav_running: bool,
     pub(super) zone: chrono_tz::Tz,
+    pub(super) blocks: std::collections::BTreeMap<olivin_core::VaultPath, Vec<olivin_tasks::time::TimeBlock>>,
+    pub(super) block_undo: Vec<Step>,
+    pub(super) block_redo: Vec<Step>,
+    /// The task note the Pomodoro tracks time on, and the lengths to take back after a session of its own length.
+    pub(super) pomodoro_task: Option<olivin_core::VaultPath>,
+    pub(super) pomodoro_usual: Option<olivin_tasks::time::Intervals>,
+    pub(super) webhooks: super::task_tab::webhooks::Webhooks,
+    pub(super) calendars: super::task_tab::calendars::CalendarState,
+    pub(super) http: Option<super::task_tab::http::Host>,
+    /// The port the server could not take, so it is not tried every second.
+    pub(super) http_failed: Option<u16>,
 }
 
 impl TaskState {

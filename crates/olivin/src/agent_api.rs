@@ -289,6 +289,7 @@ impl Workspace {
             "widgets.errors" => self.api_widgets_errors(call),
             "settings.get" => self.api_settings_get(cx),
             "settings.set" => self.api_settings_set(call, window, cx),
+            name if name.starts_with("tasks.") => self.api_task(call, window, cx),
             other => Err(ApiError::new(ErrorCode::MethodNotFound, format!("unknown method: {other}"))),
         }
     }

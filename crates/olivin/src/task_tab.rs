@@ -7,7 +7,7 @@ use gpui::{AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, Window
 use olivin_task_view::{
     ColorBy, TaskEvent,
     board::{Field, Layout, TaskBoard},
-    calendar::{Mode, TaskCalendar},
+    calendar::{Layer, Mode, TaskCalendar},
     matrix::Matrix,
     results::ResultsView,
 };
@@ -35,15 +35,25 @@ mod subscriptions;
 mod task_index_tests;
 use crate::commands::Command;
 
+#[path = "agent_api_tasks.rs"]
+pub(super) mod api;
 #[path = "task_archive.rs"]
 mod archive;
+#[path = "task_blocks.rs"]
+mod blocks;
+#[path = "task_calendars.rs"]
+pub(crate) mod calendars;
 #[path = "task_commands.rs"]
 mod commands;
+#[path = "task_http.rs"]
+pub(crate) mod http;
 #[path = "task_search.rs"]
 pub(super) mod search;
+#[path = "task_webhooks.rs"]
+pub(crate) mod webhooks;
 use commands::Operation;
 use olivin_tasks::{Priority, line::DateField};
-mod actions {
+pub(crate) mod actions {
     #[derive(Debug, Clone, PartialEq, gpui::Action)]
     #[action(namespace = olivin, no_json)]
     pub struct TaskCommand(pub(super) super::Operation);
@@ -59,7 +69,12 @@ mod actions {
             OpenPomodoro,
             OpenTaskStats,
             SyncCalDav,
-            SetCalDavPassword
+            SetCalDavPassword,
+            ShowCalendarAccounts,
+            SendTasksToCalendar,
+            ShowWebhooks,
+            CopyApiToken,
+            NewApiToken
         ]
     );
 }
@@ -139,6 +154,10 @@ pub(crate) static COMMANDS: &[Command] = &[
     task_command!("quick-search","Quick search",Operation::Search),
     Command { id: "tasks:sync-caldav", title: "Tasks: Sync with CalDAV", key: None, action: || Box::new(actions::SyncCalDav) },
     Command { id: "tasks:set-caldav-password", title: "Tasks: Set CalDAV password", key: None, action: || Box::new(actions::SetCalDavPassword) },
+    Command { id: "tasks:calendar-accounts", title: "Tasks: Calendar accounts", key: None, action: || Box::new(actions::ShowCalendarAccounts) },
+    Command { id: "tasks:send-to-calendar", title: "Tasks: Send tasks to calendar", key: None, action: || Box::new(actions::SendTasksToCalendar) },
+    Command { id: "tasks:webhooks", title: "Tasks: Webhooks", key: None, action: || Box::new(actions::ShowWebhooks) },
+    Command { id: "tasks:copy-api-token", title: "Tasks: Copy task API token", key: None, action: || Box::new(actions::CopyApiToken) },
     task_command!("export-ics","Export ICS now",Operation::Export),
     task_command!("refresh-ics","Refresh calendar subscriptions",Operation::Refresh),
     task_command!("timer","Start or stop task timer",Operation::Timer),
@@ -212,6 +231,13 @@ impl Workspace {
         )
         .on_action(cx.listener(|this, _: &actions::SyncCalDav, _, cx| this.sync_caldav(true, cx)))
         .on_action(cx.listener(|this, _: &actions::SetCalDavPassword, window, cx| this.caldav_password(window, cx)))
+        .on_action(
+            cx.listener(|this, _: &actions::ShowCalendarAccounts, window, cx| this.show_calendar_accounts(window, cx)),
+        )
+        .on_action(cx.listener(|this, _: &actions::SendTasksToCalendar, _, cx| this.export_to_calendar(cx)))
+        .on_action(cx.listener(|this, _: &actions::ShowWebhooks, window, cx| this.show_webhooks(window, cx)))
+        .on_action(cx.listener(|this, _: &actions::CopyApiToken, _, cx| this.copy_http_token(false, cx)))
+        .on_action(cx.listener(|this, _: &actions::NewApiToken, _, cx| this.copy_http_token(true, cx)))
         .on_action(cx.listener(|this, _: &actions::OpenTasks, window, cx| this.open_task_view(Kind::Tasks, window, cx)))
         .on_action(cx.listener(|this, _: &actions::OpenTaskCalendar, window, cx| {
             this.open_task_view(Kind::Calendar, window, cx)
@@ -273,13 +299,9 @@ impl Workspace {
             now,
             &mut state.seen,
         );
-        let finished = state.pomodoro.tick(now, None);
-        let completed = finished.is_some();
-        if let Some(session) = finished {
-            let phase = session.phase;
-            state.history.save(session, true);
-            self.report(format!("{phase:?} complete"), cx);
-        } else if let Some(notice) = delivery.notices.first() {
+        let completed = self.pomodoro_tick(now, cx);
+        self.announce_reminders(&delivery, now, cx);
+        if !completed && let Some(notice) = delivery.notices.first() {
             self.report(
                 if delivery.grouped {
                     format!("{} task reminders", delivery.notices.len())
@@ -289,6 +311,8 @@ impl Workspace {
                 cx,
             );
         }
+        self.sync_http(cx);
+        self.calendar_tick(cx);
         self.export_tasks(false, cx);
         self.sync_caldav(false, cx);
         if self.tasks.status().is_some() || completed {
@@ -317,8 +341,10 @@ impl Workspace {
                 system_zone().and_then(|name| name.parse().ok()).unwrap_or_default(),
             );
         }
+        let mut before = Vec::new();
         let paths = if rescan {
             state.index = index::Index::default();
+            state.blocks.clear();
             if let Some((_, settings)) = &self.settings {
                 let lines = &settings.tasks;
                 let notes = &settings.task_notes;
@@ -348,18 +374,23 @@ impl Workspace {
                         )
                     };
             }
-            self.session.file_paths()
+            self.session.file_paths().to_vec()
         } else {
             let removed: std::collections::HashSet<_> = paths.iter().collect();
+            before = paths.iter().map(|p| (p.clone(), state.index.notes.get(p).cloned())).collect();
             state.index.items.retain(|i| !removed.contains(&i.path));
             state.index.notes.retain(|p, _| !removed.contains(p));
-            paths
+            paths.to_vec()
         };
         for path in paths.iter().filter(|p| p.kind() == olivin_core::FileKind::Note) {
-            if let Some(text) = self.task_source(path, cx) {
+            let text = self.task_source(path, cx);
+            self.index_blocks(path, text.as_deref());
+            if let Some(text) = text {
                 self.tasks.index.add(path, &text);
             }
         }
+        self.tasks.calendars.changed = true;
+        self.announce_task_changes(before, cx);
         self.tasks.statuses.add_unknown(self.tasks.index.items.iter().map(|i| i.task.status));
         self.refresh_task_tabs(cx);
         if rescan {
@@ -443,8 +474,16 @@ impl Workspace {
                     calendar.options.color_by = self.task_color_by();
                     calendar.options.hour_height = self.task_size("hour_height", calendar.options.hour_height);
                     calendar.options.custom_days = self.task_size("custom_days", calendar.options.custom_days);
-                    let feeds = if embed.is_some() { vec![] } else { self.tasks.feeds.clone() };
-                    calendar.set(filtered_notes(), feeds, vec![], cx);
+                    let feeds = if embed.is_some() { vec![] } else { self.calendar_feeds() };
+                    if embed.is_none() {
+                        let (calendars, events) = self.remote_editing();
+                        calendar.set_remote(calendars, events, cx);
+                    }
+                    if !self.blocks_shown() {
+                        calendar.options.hidden.insert(Layer::Blocks);
+                    }
+                    let blocks = if embed.is_some() { vec![] } else { self.time_blocks() };
+                    calendar.set(filtered_notes(), feeds, blocks, cx);
                     calendar
                 });
                 focus = calendar.focus_handle(cx);
@@ -494,6 +533,13 @@ impl Workspace {
         self.tasks.index.notes.iter().map(|(p, n)| (p.clone(), n.clone())).collect()
     }
 
+    /// The subscriptions and the events of the connected calendars.
+    fn calendar_feeds(&self) -> Vec<olivin_tasks::ics::Event> {
+        let mut feeds = self.tasks.feeds.clone();
+        feeds.extend(self.remote_feeds());
+        feeds
+    }
+
     fn refresh_clocks(&self, cx: &mut Context<Self>) {
         for tab in &self.tabs {
             if let TabKind::Tasks(TaskTab { view: View::Clock(clock), .. }) = &tab.kind {
@@ -521,7 +567,9 @@ impl Workspace {
                     c.options.color_by = self.task_color_by();
                     c.options.hour_height =
                         self.task_size("hour_height", olivin_task_view::calendar::Options::default().hour_height);
-                    c.set(self.task_notes(), self.tasks.feeds.clone(), vec![], cx)
+                    let (calendars, events) = self.remote_editing();
+                    c.set_remote(calendars, events, cx);
+                    c.set(self.task_notes(), self.calendar_feeds(), self.time_blocks(), cx)
                 }),
                 View::Results(view, source) => view.update(cx, |v, cx| {
                     let defaults = olivin_tasks::query::Defaults { today, ..self.tasks.defaults.clone() };

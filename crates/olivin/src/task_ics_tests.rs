@@ -17,26 +17,6 @@ fn unreadable_calendar_reports_the_path_without_overwriting_it(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn calendar_blocks_report_unsupported_instead_of_creating_a_note(cx: &mut TestAppContext) {
-    let f = Fixture::new(&[]);
-    let (root, cx) = start(cx, &f, opening(&f));
-    let ws = workspace(cx, &root);
-    let block = olivin_tasks::time::TimeBlock {
-        title: "Work".into(),
-        tasks: vec![],
-        start: "2024-02-29T12:00:00Z".parse().unwrap(),
-        end: "2024-02-29T13:00:00Z".parse().unwrap(),
-    };
-    cx.update(|window, app| {
-        ws.update(app, |w, cx| {
-            w.calendar_event(&CalendarEvent::Block { previous: None, block }, window, cx);
-            assert_eq!(w.status.as_deref(), Some("Daily time blocks are not supported yet"));
-            assert!(w.active_note().is_none());
-        })
-    });
-}
-
-#[gpui::test]
 fn invalid_export_paths_report_only_on_manual_export(cx: &mut TestAppContext) {
     let f = Fixture::new(&[("a.md", "keep")]);
     let (root, cx) = start(cx, &f, opening(&f));

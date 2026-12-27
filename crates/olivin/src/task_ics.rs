@@ -220,7 +220,13 @@ impl Workspace {
                     Err(e) => self.report(format!("Cannot create meeting note: {e}"), cx),
                 }
             }
-            CalendarEvent::Block { .. } => self.report("Daily time blocks are not supported yet", cx),
+            CalendarEvent::Block { previous, block } => {
+                if let Err(e) = self.write_block(previous.as_ref(), block.clone(), cx) {
+                    self.report(e, cx)
+                }
+            }
+            CalendarEvent::Undo { redo } => self.undo_blocks(*redo, cx),
+            CalendarEvent::Remote(change) => self.remote_change(change, cx),
         }
     }
 }

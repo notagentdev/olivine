@@ -249,7 +249,27 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn create_task_note(&mut self, mut task: TaskNote, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn create_task_note(&mut self, task: TaskNote, window: &mut Window, cx: &mut Context<Self>) {
+        let details = self
+            .tasks
+            .dialog
+            .as_ref()
+            .and_then(|d| d.clone().downcast::<TaskNoteDialog>().ok())
+            .map(|d| d.read(cx).details().to_owned())
+            .unwrap_or_default();
+        match self.new_task_note(task, &details, cx) {
+            Ok(path) => self.open_path(&path, window, cx),
+            Err(error) => self.report(error, cx),
+        }
+    }
+
+    /// Writes a new task note into the folder of the setting.
+    pub(super) fn new_task_note(
+        &mut self,
+        mut task: TaskNote,
+        details: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<VaultPath, String> {
         match &self.tasks.index.identifier {
             notes::Identifier::Tag(tag) => {
                 if !task.tags.contains(tag) {
@@ -269,21 +289,14 @@ impl Workspace {
         let title = task.title.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "-");
         let stem = if title.trim().is_empty() { "Task" } else { title.trim() };
         let yaml = notes::write(&task, &self.tasks.index.fields, "");
-        let details = self
-            .tasks
-            .dialog
-            .as_ref()
-            .and_then(|d| d.clone().downcast::<TaskNoteDialog>().ok())
-            .map(|d| d.read(cx).details().to_owned())
-            .unwrap_or_default();
         let text = format!("---\n{yaml}---\n{details}");
-        match self.session.create_numbered(folder.as_ref(), stem, "md", &text) {
-            Ok((path, change)) => {
-                self.wrote_file(&path, &text, cx);
-                self.changed(change, cx);
-                self.open_path(&path, window, cx);
-            }
-            Err(error) => self.report(format!("Cannot create task note: {error}"), cx),
-        }
+        let (path, change) = self
+            .session
+            .create_numbered(folder.as_ref(), stem, "md", &text)
+            .map_err(|error| format!("Cannot create task note: {error}"))?;
+        self.wrote_file(&path, &text, cx);
+        self.changed(change, cx);
+        self.tasks_changed(std::slice::from_ref(&path), false, cx);
+        Ok(path)
     }
 }

@@ -1,6 +1,7 @@
 //! Task preferences are kept separately from the contents of a vault.
-use super::{Item, SettingsView};
+use super::{Item, SettingsEvent, SettingsView};
 use crate::settings::{Feature, Features};
+use crate::workspace::task_tab::actions;
 use gpui::{Context, Entity, Window, div, prelude::*, px};
 use olivin_editor::{Editor, EditorEvent};
 
@@ -33,6 +34,8 @@ impl Page {
             (Feature::TaskNotes, "caldav_url", "CalDAV calendar URL", "HTTPS collection URL"),
             (Feature::TaskNotes, "caldav_user", "CalDAV user", "Username"),
             (Feature::TaskNotes, "caldav_minutes", "Sync CalDAV every (minutes)", "Manual only"),
+            (Feature::TaskNotes, "http_port", "Port of the task API", "8080"),
+            (Feature::TaskNotes, "http_origins", "Other origins the task API answers", "https://example.com"),
             (Feature::TaskNotes, "subscriptions", "ICS URLs or vault files", "Separate with semicolons"),
             (Feature::TaskNotes, "meeting_folder", "Meeting folder", "Vault root"),
             (Feature::TaskNotes, "meeting_name", "Meeting filename", "{{icsEventTitle}}"),
@@ -108,22 +111,90 @@ impl SettingsView {
             ("remove_scheduled", "Remove scheduled date on completion", false),
             ("fuzzy", "Fuzzy quick search", true),
         ] {
-            let on = self.feature(Feature::Tasks).get(key).and_then(|v| v.as_bool()).unwrap_or(default);
-            items.push(Item::row(
-                key,
-                title,
-                "",
-                self.switch(
-                    &format!("tasks-{key}"),
-                    on,
-                    move |this, _, cx| this.set_feature(Feature::Tasks, key, (!on).into(), cx),
-                    cx,
-                ),
-            ));
+            items.push(self.task_switch(Feature::Tasks, key, title, default, cx));
         }
         items
     }
     pub(super) fn task_notes_items(&self, _: &Window, cx: &mut Context<Self>) -> Vec<Item> {
-        self.task_fields(Feature::TaskNotes, cx)
+        let mut items = self.task_fields(Feature::TaskNotes, cx);
+        for (key, title, default) in [
+            ("timeblocks", "Time blocks in daily notes", false),
+            ("timeblocks_shown", "Show time blocks when a calendar opens", true),
+            ("http_api", "Local task API (TaskNotes compatible)", false),
+        ] {
+            items.push(self.task_switch(Feature::TaskNotes, key, title, default, cx));
+        }
+        items.push(self.task_dialog(
+            "copy-token",
+            "Token of the task API on this device",
+            "Copy",
+            &actions::CopyApiToken,
+            cx,
+        ));
+        items.push(self.task_dialog(
+            "new-token",
+            "New token; the old one stops working",
+            "Renew",
+            &actions::NewApiToken,
+            cx,
+        ));
+        items.push(self.task_dialog(
+            "calendars",
+            "Google and Microsoft calendars",
+            "Accounts…",
+            &actions::ShowCalendarAccounts,
+            cx,
+        ));
+        items.push(self.task_dialog("webhooks", "Webhooks", "Edit…", &actions::ShowWebhooks, cx));
+        items
+    }
+
+    /// A row whose button leaves the settings and runs `action` in the window.
+    fn task_dialog(
+        &self,
+        key: &'static str,
+        title: &'static str,
+        label: &'static str,
+        action: &dyn gpui::Action,
+        cx: &mut Context<Self>,
+    ) -> Item {
+        let action = action.boxed_clone();
+        Item::row(
+            key,
+            title,
+            "",
+            self.button(
+                &format!("tasks-{key}"),
+                label,
+                false,
+                move |_, window, cx| {
+                    cx.emit(SettingsEvent::Close);
+                    window.dispatch_action(action.boxed_clone(), cx);
+                },
+                cx,
+            ),
+        )
+    }
+
+    fn task_switch(
+        &self,
+        feature: Feature,
+        key: &'static str,
+        title: &'static str,
+        default: bool,
+        cx: &mut Context<Self>,
+    ) -> Item {
+        let on = self.feature(feature).get(key).and_then(|v| v.as_bool()).unwrap_or(default);
+        Item::row(
+            key,
+            title,
+            "",
+            self.switch(
+                &format!("tasks-{key}"),
+                on,
+                move |this, _, cx| this.set_feature(feature, key, (!on).into(), cx),
+                cx,
+            ),
+        )
     }
 }

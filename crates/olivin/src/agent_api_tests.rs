@@ -1,4 +1,4 @@
-//! Headless tests of the agent API host: all 42 methods, access rules,
+//! Headless tests of the agent API host: method dispatch, access rules,
 //! current text, exact paths, lifecycle and the real TCP server.
 
 #[cfg(test)]
@@ -123,7 +123,27 @@ fn every_host_method_in_methods_list_has_an_answer(cx: &mut TestAppContext) {
             res
         );
     }
-    assert_eq!(host_methods, 44);
+    assert_eq!(host_methods, 75);
+}
+
+#[gpui::test]
+fn task_methods_reach_the_host_through_the_authorized_dispatcher(cx: &mut TestAppContext) {
+    let source = "---\ntitle: Plan\nstatus: open\ntags:\n  - task\n---\nBody\n";
+    let fixture = Fixture::new(&[("Plan.md", source)]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let ws = workspace(cx, &root);
+    setup_settings(cx, &ws, &fixture);
+    ws.update(cx, |ws, cx| ws.tasks_changed(&[], true, cx));
+    repaint(cx);
+
+    let reader = Profile { allow: vec!["@read".to_owned()], ..full_profile() };
+    let args = params(&[("path", json!("Plan.md"))]);
+    let task = call_host(cx, &ws, &reader, "tasks.get", args.clone()).unwrap();
+    assert_eq!(task["title"], "Plan");
+    assert_eq!(task["details"], "Body\n");
+    let denied = call_host(cx, &ws, &reader, "tasks.delete", args).unwrap_err();
+    assert_eq!(denied.code, ErrorCode::PermissionDenied);
+    assert_eq!(disk(&fixture, "Plan.md"), source);
 }
 
 #[gpui::test]
