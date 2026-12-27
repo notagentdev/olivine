@@ -201,6 +201,9 @@ use pins::Many;
 
 #[path = "close_question.rs"]
 mod close_question;
+mod conflict;
+#[cfg(test)]
+mod conflict_tests;
 #[path = "file_actions.rs"]
 pub(crate) mod file_actions;
 #[path = "folds.rs"]
@@ -439,6 +442,10 @@ enum TabWrite {
     Unchanged,
     Written,
     Protected,
+    /// Both the note and its file changed, and the two merged without a clash: the file holds both.
+    Merged(String),
+    /// Both changed in the same lines: the note's text is on disk and the file's version is kept.
+    Conflicted(conflict::Version),
 }
 
 impl SaveState {
@@ -655,6 +662,8 @@ pub struct Workspace {
     toolbar: toolbar::State,
     git: git::State,
     recovery: recovery::Recovery,
+    /// The clashes between a note and its file that the user has not settled yet.
+    conflict: conflict::Conflict,
     slides: Option<slides::Slides>,
     /// The folds of the notes, kept with the vault.
     folds: folds::Folds,
@@ -806,6 +815,7 @@ impl Workspace {
         let mut workspace = Self {
             title_bar,
             recovery: recovery::Recovery::new(session.vault().root(), cx),
+            conflict: conflict::Conflict::default(),
             agents: agent_window::Agents::new(session.vault().root()),
             widgets: widgets::Widgets::default(),
             alerts: widget_alerts::Alerts::default(),
@@ -1318,7 +1328,13 @@ impl Workspace {
             None => return Ok(()),
         };
         let target = Target::File(path.clone());
-        let result = match self.write_tab(&path, tab.save.base.as_deref(), &text, cx) {
+        let notes = matches!(tab.kind, TabKind::Note(_));
+        let written = if notes {
+            self.write_note(&path, tab.save.base.as_deref(), &text, cx)
+        } else {
+            self.write_tab(&path, tab.save.base.as_deref(), &text, cx)
+        };
+        let result = match written {
             Ok(result) => result,
             Err(error) => {
                 self.update_save_state(&target, |save| save.saved(false));
@@ -1329,6 +1345,17 @@ impl Workspace {
         if path.kind() == FileKind::Note && !matches!(result, TabWrite::Unchanged) {
             self.note_writes += 1;
         }
+        let (text, result) = match result {
+            TabWrite::Merged(merged) => {
+                self.reload_note_copies(&path, &merged, cx);
+                (merged, TabWrite::Written)
+            }
+            TabWrite::Conflicted(version) => {
+                self.queue_conflict(version, cx);
+                (text, TabWrite::Protected)
+            }
+            other => (text, other),
+        };
         self.set_save_base(&target, text.as_str());
         self.update_save_state(&target, |save| save.saved(card.is_ok()));
         self.saved_document(path, text, result, cx);
@@ -4642,6 +4669,7 @@ impl Workspace {
         .children(tab_menu)
         .children(self.task_overlay(window, cx))
         .children(self.toolbar_menu(cx))
+        .children(self.conflict_element(window, cx))
         .children(self.settings_view.clone())
         .children(self.recovery.view.clone())
         .children(self.about.clone())
