@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,6 +24,11 @@ use olivin_ui::{FONT_UI_SMALLER, IconName, RADIUS_S, Theme, icon, theme, tooltip
 
 use crate::named;
 use crate::workspace::note_menu::{MENU_ITEM_HEIGHT, MENU_PADDING, menu_surface};
+
+mod history;
+
+use history::History;
+
 /// The height of every row, in pixels.
 const ROW_HEIGHT: f32 = 26.0;
 /// The height of the field.
@@ -44,10 +50,16 @@ const SEARCHING_AFTER: Duration = Duration::from_millis(200);
 const PLACEHOLDER: &str = "Search the vault…";
 const SEARCHING: &str = "Searching…";
 const CUT_SHORT: &str = "The search took too long: some notes may be missing.";
+/// What the history says before a search of the vault is kept.
+const NO_SEARCHES: &str = "No searches yet";
+/// What the button of a search of the history says.
+const REMOVE_SEARCH: &str = "Remove this search";
+/// The row under the searches of the history.
+const CLEAR_HISTORY: &str = "Clear search history";
 /// The key context the panel registers, and every key below asks for.
 const CONTEXT: &str = "SearchPanel";
 
-actions!(search_panel, [MoveDown, MoveUp, Activate, Dismiss]);
+actions!(search_panel, [MoveDown, MoveUp, Activate, Dismiss, RemoveQuery]);
 
 /// Binds the panel's keys. Call once at startup.
 pub fn init(cx: &mut App) {
@@ -56,6 +68,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("up", MoveUp, Some(CONTEXT)),
         KeyBinding::new("enter", Activate, Some(CONTEXT)),
         KeyBinding::new("escape", Dismiss, Some(CONTEXT)),
+        // A plain backspace belongs to the field of the panel.
+        KeyBinding::new("secondary-backspace", RemoveQuery, Some(CONTEXT)),
     ]);
 }
 
@@ -197,6 +211,13 @@ pub struct SearchPanel {
     cut_short: bool,
     /// The open menu of the options row.
     menu: Option<Menu>,
+    /// The searches kept for this vault, newest first.
+    history: History,
+    /// Whether the list shows the history instead of the results.
+    history_open: bool,
+    /// The search of the history the keys move and `enter` recalls.
+    history_marked: Option<usize>,
+    history_scroll: UniformListScrollHandle,
     scroll: UniformListScrollHandle,
     /// Kept so the field's changes reach the panel.
     _changed: Subscription,
@@ -246,6 +267,10 @@ impl SearchPanel {
             slow: false,
             cut_short: false,
             menu: None,
+            history: History::new(None),
+            history_open: false,
+            history_marked: None,
+            history_scroll: UniformListScrollHandle::new(),
             scroll: UniformListScrollHandle::new(),
             _changed: changed,
             #[cfg(test)]
@@ -298,11 +323,41 @@ impl SearchPanel {
         }
     }
 
-    /// Sets the query as if it had been typed into the field.
+    /// Sets the query as if it had been typed into the field, and hides the history.
     pub fn set_query(&mut self, text: String, cx: &mut Context<Self>) {
         self.field.update(cx, |field, cx| field.set_text(text.clone(), cx));
         self.text = text;
+        self.history_open = false;
+        self.history_marked = None;
         self.request(cx);
+    }
+
+    /// Points the history at the searches kept for the vault at `root`. A test
+    /// keeps them in memory only, so nothing of the user's is written.
+    pub(crate) fn set_vault(&mut self, root: &Path, cx: &mut Context<Self>) {
+        self.set_history_file(if cfg!(test) { None } else { history::file(root) }, cx);
+    }
+
+    pub(crate) fn set_history_file(&mut self, file: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.history.set_file(file);
+        self.clamp_history_mark();
+        cx.notify();
+    }
+
+    /// Keeps the mark inside the history, and on none of it while it is empty.
+    fn clamp_history_mark(&mut self) {
+        self.history_marked =
+            self.history.entries().len().checked_sub(1).map(|last| self.history_marked.unwrap_or(0).min(last));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn history_for_test(&self) -> Vec<String> {
+        self.history.entries().to_vec()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn history_file_for_test(&self) -> Option<&Path> {
+        self.history.file()
     }
 
     /// Shows an answer at once, as a search of the index would have.
@@ -449,6 +504,7 @@ impl SearchPanel {
         let Some(row) = self.visible.get(index).and_then(|row| self.rows.get(*row)) else { return };
         let (path, offset) = (row.path.clone(), row.offset);
         let note = matches!(row.kind, RowKind::Note { .. });
+        self.keep_query();
         cx.emit(SearchPanelEvent::Open { path: path.clone(), offset });
         if note {
             if !self.folded.remove(&path) {
@@ -533,21 +589,140 @@ impl SearchPanel {
     }
 
     fn down(&mut self, _: &MoveDown, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_mark(1, cx);
+        if self.history_open {
+            self.move_history(1, cx);
+        } else {
+            self.move_mark(1, cx);
+        }
     }
 
     fn up(&mut self, _: &MoveUp, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_mark(-1, cx);
+        if self.history_open {
+            self.move_history(-1, cx);
+        } else {
+            self.move_mark(-1, cx);
+        }
     }
 
     fn activate(&mut self, _: &Activate, _: &mut Window, cx: &mut Context<Self>) {
+        if self.history_open {
+            if let Some(index) = self.history_marked {
+                self.recall(index, cx);
+            }
+            return;
+        }
+        self.keep_query();
         if let Some(index) = self.marked {
             self.open(index, cx);
         }
     }
 
     fn dismiss(&mut self, _: &Dismiss, _: &mut Window, cx: &mut Context<Self>) {
+        if self.history_open {
+            self.history_open = false;
+            self.history_marked = None;
+            cx.notify();
+            return;
+        }
         cx.emit(SearchPanelEvent::Dismiss);
+    }
+
+    fn remove_query(&mut self, _: &RemoveQuery, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.history_open {
+            cx.propagate();
+            return;
+        }
+        if let Some(index) = self.history_marked {
+            self.remove_history(index, cx);
+        }
+    }
+
+    /// Shows the history in place of the results, or the results again.
+    fn toggle_history(&mut self, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.history_open = !self.history_open;
+        if self.history_open {
+            self.clamp_history_mark();
+            self.history_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        }
+        cx.notify();
+    }
+
+    /// Moves the mark `delta` searches, stopping at either end.
+    fn move_history(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(last) = self.history.entries().len().checked_sub(1) else { return };
+        let current = self.history_marked.unwrap_or(0).min(last);
+        let next = if delta < 0 {
+            current.saturating_sub(delta.unsigned_abs())
+        } else {
+            current.saturating_add(delta.unsigned_abs()).min(last)
+        };
+        self.history_marked = Some(next);
+        self.history_scroll.scroll_to_item(next, ScrollStrategy::Center);
+        cx.notify();
+    }
+
+    /// Puts a search of the history into the field, where it can be edited and
+    /// run again.
+    fn recall(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(query) = self.history.entries().get(index).cloned() else { return };
+        self.set_query(query, cx);
+    }
+
+    /// Keeps the query of the field, if it is not blank and not already newest.
+    fn keep_query(&mut self) {
+        self.history.record(&self.text);
+    }
+
+    fn remove_history(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.history.remove(index) {
+            return;
+        }
+        self.clamp_history_mark();
+        cx.notify();
+    }
+
+    fn clear_history(&mut self, cx: &mut Context<Self>) {
+        if !self.history.clear() {
+            return;
+        }
+        self.history_marked = None;
+        cx.notify();
+    }
+
+    /// "Search history": a button whose icon is in `accent` while the history is open.
+    fn history_button(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        div().relative().flex_none().child(
+            option_button("search-history", IconName::History, self.history_open, theme, "Search history")
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_history(cx))),
+        )
+    }
+
+    /// The searches kept for the vault, newest first, and the row that clears them.
+    fn history_view(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let entries = Rc::new(self.history.entries().to_vec());
+        if entries.is_empty() {
+            return named(
+                div().h_full().p(px(PADDING)).text_size(FONT_UI_SMALLER).text_color(theme.text_muted),
+                "search-history-empty",
+            )
+            .child(NO_SEARCHES)
+            .into_any_element();
+        }
+        let marked = self.history_marked;
+        let entity = cx.entity().downgrade();
+        let row_theme = theme.to_owned();
+        let scroll = self.history_scroll.clone();
+        div()
+            .h_full()
+            .child(
+                uniform_list("search-history-rows", entries.len() + 1, move |range: Range<usize>, _, _| {
+                    range.map(|index| history_row(&entries, index, marked, &entity, &row_theme)).collect()
+                })
+                .track_scroll(scroll)
+                .h_full(),
+            )
+            .into_any_element()
     }
 
     /// "Match case": a button whose icon is in `accent` while the switch is on.
@@ -643,7 +818,8 @@ impl Render for SearchPanel {
         let (surface, border, text, muted) = (theme.surface, theme.border, theme.text, theme.text_muted);
         let field_border = if self.field.read(cx).focus_handle(cx).is_focused(window) { theme.accent } else { border };
         let count = count_line(&self.text, self.notes, self.searching());
-        let explanation = if self.preferences.explain { self.explanation.clone() } else { Vec::new() };
+        let explanation =
+            if self.preferences.explain && !self.history_open { self.explanation.clone() } else { Vec::new() };
         let rows = self.rows.clone();
         let visible = self.visible.clone();
         let folded = self.folded.clone();
@@ -723,6 +899,7 @@ impl Render for SearchPanel {
             .on_action(cx.listener(Self::up))
             .on_action(cx.listener(Self::activate))
             .on_action(cx.listener(Self::dismiss))
+            .on_action(cx.listener(Self::remove_query))
             .child(
                 div().p(px(PADDING)).child(
                     named(div(), "search-field")
@@ -754,6 +931,7 @@ impl Render for SearchPanel {
                             .children(count),
                     )
                     .child(div().flex().flex_none().items_center().gap_1().children([
+                        self.history_button(&theme, cx),
                         self.match_case_button(&theme, cx),
                         self.sort_button(&theme, cx),
                         self.more_button(&theme, cx),
@@ -785,7 +963,16 @@ impl Render for SearchPanel {
                 )
                 .child(line)
             }))
-            .child(results)
+            .child(if self.history_open {
+                div()
+                    .relative()
+                    .flex_1()
+                    .overflow_hidden()
+                    .child(self.history_view(&theme, cx))
+                    .child(olivin_ui::scrollbar("search-history-bar", gpui::Axis::Vertical, &self.history_scroll))
+            } else {
+                results
+            })
     }
 }
 
@@ -1086,6 +1273,55 @@ fn rows_in_range<'a>(
             element
         })
         .collect()
+}
+
+/// One row of the history: the search at `index`, or the row that clears them
+/// when `index` is past the last of them.
+fn history_row(
+    entries: &[String],
+    index: usize,
+    marked: Option<usize>,
+    panel: &WeakEntity<SearchPanel>,
+    theme: &Theme,
+) -> Stateful<Div> {
+    let entry = entries.get(index);
+    let selector = match entry {
+        Some(_) => format!("search-history-{index}"),
+        None => "search-history-clear".to_owned(),
+    };
+    let row = named(
+        div().flex().items_center().h(px(ROW_HEIGHT)).w_full().pr(px(PADDING)).overflow_hidden().cursor_pointer(),
+        selector,
+    )
+    .when(marked == Some(index), |this| this.bg(theme.surface_hover));
+    let Some(query) = entry else {
+        let clear = panel.clone();
+        return row.pl(px(PADDING)).text_color(theme.text_muted).child(CLEAR_HISTORY).on_click(move |_, _, cx| {
+            clear.update(cx, |panel, cx| panel.clear_history(cx)).ok();
+        });
+    };
+    let recall = panel.clone();
+    let remove = panel.clone();
+    row.pl(px(PADDING))
+        .gap_1()
+        .child(div().flex_1().truncate().text_color(theme.text).child(query.clone()))
+        .on_click(move |_, _, cx| {
+            recall.update(cx, |panel, cx| panel.recall(index, cx)).ok();
+        })
+        .child(
+            crate::chrome_icon_button(
+                format!("search-history-remove-{index}"),
+                IconName::Close,
+                theme,
+                theme.text_faint,
+                theme.text,
+            )
+            .tooltip(tooltip(REMOVE_SEARCH))
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                remove.update(cx, |panel, cx| panel.remove_history(index, cx)).ok();
+            }),
+        )
 }
 
 #[test]

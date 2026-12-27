@@ -3429,6 +3429,7 @@ impl Workspace {
         })
         .detach();
         panel.update(cx, |panel, cx| panel.set_index(self.session.visible_search_index(), cx));
+        panel.update(cx, |panel, cx| panel.set_vault(self.vault_root(), cx));
         self.search = Some(panel.clone());
         panel
     }

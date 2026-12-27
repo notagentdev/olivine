@@ -660,3 +660,310 @@ fn a_slow_expression_is_searched_to_its_end(cx: &mut TestAppContext) {
     assert_eq!(first_note(&panel, cx), "z");
     assert!(!drawn(cx, "search-cut-short"));
 }
+
+/// A panel whose searches are kept in `folder`, drawn once.
+fn open_with_history<'a>(
+    cx: &'a mut TestAppContext,
+    folder: &std::path::Path,
+) -> (Entity<SearchPanel>, &'a mut VisualTestContext) {
+    let (panel, cx) = open(cx);
+    let file = folder.join("history.json");
+    panel.update(cx, |panel, cx| panel.set_history_file(Some(file), cx));
+    draw(&panel, cx);
+    (panel, cx)
+}
+
+/// The searches the panel keeps, newest first.
+fn history(panel: &Entity<SearchPanel>, cx: &TestAppContext) -> Vec<String> {
+    panel.read_with(cx, |panel, _| panel.history_for_test())
+}
+
+fn history_is_open(panel: &Entity<SearchPanel>, cx: &TestAppContext) -> bool {
+    panel.read_with(cx, |panel, _| panel.history_open)
+}
+
+fn history_mark(panel: &Entity<SearchPanel>, cx: &TestAppContext) -> Option<usize> {
+    panel.read_with(cx, |panel, _| panel.history_marked)
+}
+
+/// Types `text` into the field, the way a user does.
+fn type_query(panel: &Entity<SearchPanel>, cx: &mut VisualTestContext, text: &str) {
+    focus(panel, cx);
+    cx.simulate_input(text);
+    repaint(cx);
+}
+
+/// Runs the search of the field, which keeps it.
+fn run_query(panel: &Entity<SearchPanel>, cx: &mut VisualTestContext) {
+    focus(panel, cx);
+    cx.simulate_keystrokes("enter");
+    repaint(cx);
+}
+
+/// Puts `queries` into the history, oldest first, as running them would.
+fn record(panel: &Entity<SearchPanel>, cx: &mut VisualTestContext, queries: &[&str]) {
+    for query in queries {
+        panel.update(cx, |panel, cx| panel.set_query((*query).to_owned(), cx));
+        draw(panel, cx);
+        run_query(panel, cx);
+    }
+}
+
+/// Opens the history with its button and draws it.
+fn show_history(panel: &Entity<SearchPanel>, cx: &mut VisualTestContext) {
+    draw(panel, cx);
+    click(cx, "search-history");
+    draw(panel, cx);
+}
+
+#[gpui::test]
+fn a_search_that_is_run_is_kept_and_the_newest_comes_first(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    let (panel, cx) = open_with_history(cx, folder.path());
+
+    type_query(&panel, cx, "harbor");
+    run_query(&panel, cx);
+    assert_eq!(history(&panel, cx), ["harbor"], "a typed search is kept when it is run");
+
+    record(&panel, cx, &["alpha", "open ocean"]);
+    assert_eq!(history(&panel, cx), ["open ocean", "alpha", "harbor"], "the newest search comes first");
+
+    record(&panel, cx, &["harbor"]);
+    assert_eq!(history(&panel, cx), ["harbor", "open ocean", "alpha"], "a search kept again moves to the front");
+}
+
+#[gpui::test]
+fn a_search_is_written_only_when_it_is_run(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    let (panel, cx) = open_with_history(cx, folder.path());
+
+    // A search of the index again, as a note saved on disk asks for, keeps nothing.
+    panel.update(cx, |panel, cx| panel.set_index(indexed(&[("a.md", "harbor")]), cx));
+    panel.update(cx, |panel, cx| panel.set_query("harbor".to_owned(), cx));
+    repaint(cx);
+    assert_eq!(count(&panel, cx).as_deref(), Some("1 note"), "the search ran");
+    panel.update(cx, |panel, cx| panel.set_index(indexed(&[("a.md", "harbor"), ("b.md", "harbor")]), cx));
+    repaint(cx);
+    assert_eq!(count(&panel, cx).as_deref(), Some("2 notes"), "the saved note is searched again");
+    assert!(history(&panel, cx).is_empty(), "a search that is not run is not kept");
+
+    // A keystroke is no search either.
+    type_query(&panel, cx, " more");
+    assert!(history(&panel, cx).is_empty(), "typing alone keeps nothing");
+}
+
+#[gpui::test]
+fn a_blank_search_is_not_kept(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    let (panel, cx) = open_with_history(cx, folder.path());
+
+    run_query(&panel, cx);
+    type_query(&panel, cx, "   ");
+    run_query(&panel, cx);
+    assert!(history(&panel, cx).is_empty(), "no search of nothing is kept");
+}
+
+#[gpui::test]
+fn opening_a_result_keeps_the_search_that_found_it(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    let (panel, cx) = open_with_history(cx, folder.path());
+    panel.update(cx, |panel, cx| panel.set_index(indexed(&[("a.md", "harbor")]), cx));
+    panel.update(cx, |panel, cx| panel.set_query("harbor".to_owned(), cx));
+    repaint(cx);
+    draw(&panel, cx);
+
+    click(cx, "search-row-0");
+    assert_eq!(history(&panel, cx), ["harbor"], "a result opened from a search keeps it");
+}
+
+#[gpui::test]
+fn the_button_shows_the_history_and_a_search_of_it_is_recalled(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    let (panel, cx) = open_with_history(cx, folder.path());
+    record(&panel, cx, &["alpha", "harbor"]);
+
+    show_history(&panel, cx);
+    assert!(history_is_open(&panel, cx), "the button opens the history");
+    assert!(drawn(cx, "search-history-0"), "the newest search is the first row");
+    assert!(drawn(cx, "search-history-1"));
+    assert!(drawn(cx, "search-history-clear"), "the last row clears the history");
+    assert!(!drawn(cx, "search-history-2"), "no row is drawn past the list");
+    assert!(!drawn(cx, "search-row-0"), "the results give way to the history");
+
+    click(cx, "search-history-1");
+    draw(&panel, cx);
+    assert_eq!(panel.read_with(cx, |panel, _| panel.query().to_owned()), "alpha", "the search is back in the field");
+    assert!(!history_is_open(&panel, cx), "recalling a search closes the history");
+    assert_eq!(history(&panel, cx), ["harbor", "alpha"], "recalling a search keeps the order until it is run");
+}
+
+#[gpui::test]
+fn the_keys_move_through_the_history_and_enter_recalls_the_marked_one(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    let (panel, cx) = open_with_history(cx, folder.path());
+    record(&panel, cx, &["alpha", "harbor", "open ocean"]);
+    show_history(&panel, cx);
+
+    assert_eq!(history_mark(&panel, cx), Some(0), "the newest search is marked");
+    cx.simulate_keystrokes("down");
+    assert_eq!(history_mark(&panel, cx), Some(1));
+    cx.simulate_keystrokes("up up");
+    assert_eq!(history_mark(&panel, cx), Some(0), "the mark stops at the newest search");
+    cx.simulate_keystrokes("down down down");
+    assert_eq!(history_mark(&panel, cx), Some(2), "the mark stops at the oldest search");
+
+    cx.simulate_keystrokes("enter");
+    repaint(cx);
+    draw(&panel, cx);
+    assert_eq!(panel.read_with(cx, |panel, _| panel.query().to_owned()), "alpha");
+    assert!(!history_is_open(&panel, cx));
+    assert_eq!(history(&panel, cx), ["open ocean", "harbor", "alpha"], "a recalled search is not written again");
+}
+
+#[gpui::test]
+fn escape_closes_the_history_before_it_dismisses_the_panel(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    let (panel, cx) = open_with_history(cx, folder.path());
+    record(&panel, cx, &["alpha"]);
+    let events = events(&panel, cx);
+    show_history(&panel, cx);
+    focus(&panel, cx);
+
+    cx.simulate_keystrokes("escape");
+    repaint(cx);
+    assert!(!history_is_open(&panel, cx), "escape closes the history first");
+    assert!(events.borrow().is_empty(), "the panel stays");
+
+    cx.simulate_keystrokes("escape");
+    repaint(cx);
+    assert_eq!(events.borrow().last(), Some(&SearchPanelEvent::Dismiss), "escape then asks for the panel to go");
+}
+
+#[gpui::test]
+fn a_search_of_the_history_can_be_removed_with_its_button_and_with_the_keys(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    let (panel, cx) = open_with_history(cx, folder.path());
+    record(&panel, cx, &["alpha", "harbor", "open ocean"]);
+    show_history(&panel, cx);
+
+    click(cx, "search-history-remove-1");
+    draw(&panel, cx);
+    assert_eq!(history(&panel, cx), ["open ocean", "alpha"], "the button forgets its row");
+    assert!(drawn(cx, "search-history-1"), "the row below moves up");
+    // GPUI retains old selector bounds. The clear row must move up to
+    // directly follow the second search after the other entry disappears.
+    let second = cx.debug_bounds("search-history-1").unwrap();
+    let clear = cx.debug_bounds("search-history-clear").unwrap();
+    assert_eq!(clear.top(), second.bottom());
+
+    panel.update(cx, |panel, _| panel.history_marked = Some(1));
+    draw(&panel, cx);
+    focus(&panel, cx);
+    cx.simulate_keystrokes("secondary-backspace");
+    repaint(cx);
+    assert_eq!(history(&panel, cx), ["open ocean"], "the key forgets the marked search");
+
+    cx.simulate_keystrokes("secondary-backspace");
+    repaint(cx);
+    draw(&panel, cx);
+    assert!(history(&panel, cx).is_empty());
+    assert!(drawn(cx, "search-history-empty"), "an empty history says so");
+}
+
+#[gpui::test]
+fn the_row_of_the_history_clears_it(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    let (panel, cx) = open_with_history(cx, folder.path());
+    record(&panel, cx, &["alpha", "harbor"]);
+    show_history(&panel, cx);
+
+    click(cx, "search-history-clear");
+    draw(&panel, cx);
+    assert!(history(&panel, cx).is_empty(), "the row clears every search");
+    assert_eq!(history_mark(&panel, cx), None, "there is nothing left to mark");
+    assert!(drawn(cx, "search-history-empty"));
+    let saved: Vec<String> = serde_json::from_slice(
+        &std::fs::read(panel.read_with(cx, |panel, _| panel.history_file_for_test().unwrap().to_path_buf())).unwrap(),
+    )
+    .unwrap();
+    assert!(saved.is_empty(), "clearing the list also clears the history on disk");
+    assert!(panel.read_with(cx, |panel, _| panel.history_open));
+}
+
+#[gpui::test]
+fn the_history_goes_on_across_panels_and_keeps_every_search(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    let queries: Vec<String> = (0..40).map(|number| format!("query {number}")).collect();
+    {
+        let (panel, cx) = open_with_history(cx, folder.path());
+        for query in &queries {
+            panel.update(cx, |panel, cx| panel.set_query(query.clone(), cx));
+            draw(&panel, cx);
+            run_query(&panel, cx);
+        }
+        assert_eq!(history(&panel, cx).len(), 40, "every search is kept, however many");
+        assert_eq!(history(&panel, cx).first(), queries.last(), "the newest comes first");
+    }
+
+    // A panel of the same vault, a launch later.
+    let (panel, cx) = open(cx);
+    let file = folder.path().join("history.json");
+    panel.update(cx, |panel, cx| panel.set_history_file(Some(file.clone()), cx));
+    draw(&panel, cx);
+    assert_eq!(history(&panel, cx).len(), 40, "the searches are read back from their file");
+    assert_eq!(history(&panel, cx).first(), queries.last());
+    assert_eq!(panel.read_with(cx, |panel, _| panel.history_file_for_test().map(|f| f.to_path_buf())), Some(file));
+}
+
+#[gpui::test]
+fn another_vault_shows_another_history(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    let (panel, cx) = open_with_history(cx, folder.path());
+    record(&panel, cx, &["mine"]);
+
+    let other = folder.path().join("other.json");
+    panel.update(cx, |panel, cx| panel.set_history_file(Some(other.clone()), cx));
+    draw(&panel, cx);
+    assert!(history(&panel, cx).is_empty(), "the history of another vault is empty");
+    record(&panel, cx, &["theirs"]);
+
+    panel.update(cx, |panel, cx| panel.set_history_file(Some(folder.path().join("history.json")), cx));
+    assert_eq!(history(&panel, cx), ["mine"], "each vault keeps its own searches");
+}
+
+#[gpui::test]
+fn a_test_panel_never_reaches_the_searches_of_the_user(cx: &mut TestAppContext) {
+    let (panel, cx) = open(cx);
+    panel.update(cx, |panel, cx| panel.set_vault(std::path::Path::new("/vaults/one"), cx));
+    draw(&panel, cx);
+    assert!(
+        !panel.read_with(cx, |panel, _| panel.history_file_for_test().is_some()),
+        "a test panel names no file, so nothing of the user's is written"
+    );
+
+    type_query(&panel, cx, "harbor");
+    run_query(&panel, cx);
+    assert_eq!(history(&panel, cx), ["harbor"], "the searches are kept in memory");
+}
+
+#[gpui::test]
+fn the_history_takes_the_place_of_the_explanation_and_of_the_results(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    let (panel, cx) = open_with(cx, SearchPreferences { explain: true, ..Default::default() });
+    let file = folder.path().join("history.json");
+    panel.update(cx, |panel, cx| panel.set_history_file(Some(file), cx));
+    panel.update(cx, |panel, cx| panel.set_query("alpha beta".to_owned(), cx));
+    draw(&panel, cx);
+    assert!(drawn(cx, "search-explain-0"), "the terms are explained under the options");
+    record(&panel, cx, &["alpha beta"]);
+    show_history(&panel, cx);
+    // History starts where the explanation used to be. A selector from
+    // a previous frame can still have bounds even when no longer rendered.
+    let history = cx.debug_bounds("search-history-0").unwrap();
+    let explanation = cx.debug_bounds("search-explain-0").unwrap();
+    assert_eq!(history.top(), explanation.top(), "history replaces the explanation");
+
+    click(cx, "search-history-0");
+    draw(&panel, cx);
+    assert!(drawn(cx, "search-explain-0"), "recalling the search explains it again");
+}
