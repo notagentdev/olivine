@@ -69,17 +69,41 @@ impl Render for Clock {
                     }),
             );
         }
+        let history: Vec<_> =
+            state.history.recent().into_iter().map(|session| (session.start, session.phase, session.elapsed)).collect();
+        let zone = state.zone;
+        let muted = t.text_muted;
         panel
             .child(phase)
             .child(div().text_size(px(40.)).child(format!("{:02}:{:02}", seconds / 60, seconds % 60)))
             .child(controls)
-            .children(state.history.recent().into_iter().map(|session| {
-                div().text_color(t.text_muted).child(format!(
-                    "{} · {:?} · {} min",
-                    session.start.with_timezone(&state.zone).format("%H:%M"),
-                    session.phase,
-                    session.elapsed.num_minutes()
-                ))
-            }))
+            .when(!history.is_empty(), |panel| {
+                let height = px(26. * history.len() as f32);
+                panel.child(
+                    crate::named(div().w_full().h(height).max_h(gpui::relative(0.5)).min_h_0(), "pomodoro-history")
+                        .child(
+                            gpui::uniform_list("pomodoro-sessions", history.len(), move |range, _, _| {
+                                range
+                                    .filter_map(|index| {
+                                        let (start, phase, elapsed) = history.get(index)?;
+                                        Some(
+                                            crate::named(
+                                                div().h(px(26.)).text_center().text_color(muted),
+                                                format!("pomodoro-session-{index}"),
+                                            )
+                                            .child(format!(
+                                                "{} · {:?} · {} min",
+                                                start.with_timezone(&zone).format("%Y-%m-%d %H:%M"),
+                                                phase,
+                                                elapsed.num_minutes()
+                                            )),
+                                        )
+                                    })
+                                    .collect()
+                            })
+                            .size_full(),
+                        ),
+                )
+            })
     }
 }
