@@ -597,4 +597,8 @@ fn code_in_a_line_and_code_in_a_list_item_end_where_they_end() {
     assert_eq!(targets("1. ~~~\n   [[no]]\n\n   [[no]]\n   ~~~\n[[a]]"), ["a"]);
     // The code ends with its list item, also without a closing fence.
     assert_eq!(targets("- ```\n  [[no]]\n[[a]]"), ["a"]);
+    // A tab is as wide as the marker and more.
+    assert_eq!(targets("- ```\n\t[[no]]\n\t```\n[[a]]"), ["a"]);
+    assert_eq!(targets("1. ```\n\t[[no]]\n\t```\n[[a]]"), ["a"]);
+    assert_eq!(targets("-\t```\n    [[no]]\n    ```\n[[a]]"), ["a"]);
 }

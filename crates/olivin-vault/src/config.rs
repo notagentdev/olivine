@@ -1,7 +1,7 @@
 //! What a vault keeps about itself, in `<vault>/.olivin/config.json`.
 
 use olivin_core::VaultPath;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::error::VaultError;
 use crate::vault::{Vault, atomic_write};
@@ -124,10 +124,26 @@ impl VaultConfig {
     /// Reads the file. A missing or broken file, or a broken value in it, is the
     /// default for what is missing or broken.
     pub fn load(vault: &Vault) -> Self {
-        let json = std::fs::read(file(vault)).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-        let Some(json) = json.filter(Value::is_object) else {
-            return Self::default();
+        Self::read(vault).ok().flatten().unwrap_or_default()
+    }
+
+    /// Reads the file: `None` when there is none or it is empty, an error when it is no JSON object.
+    pub fn read(vault: &Vault) -> Result<Option<Self>, VaultError> {
+        let bytes = match std::fs::read(file(vault)) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
         };
+        if bytes.trim_ascii().is_empty() {
+            return Ok(None);
+        }
+        match serde_json::from_slice::<Value>(&bytes) {
+            Ok(json) if json.is_object() => Ok(Some(Self::from_json(json))),
+            _ => Err(std::io::Error::other(".olivin/config.json is not valid JSON").into()),
+        }
+    }
+
+    fn from_json(json: Value) -> Self {
         let section = |name: &str| json.get(name).cloned().unwrap_or_default();
         let (attachments, new_notes, daily, templates) =
             (section("attachments"), section("new_notes"), section("daily"), section("templates"));
@@ -183,6 +199,30 @@ impl VaultConfig {
 
     /// Writes the file whole (creating `.olivin/`), with the unknown keys it was read with.
     pub fn save(&self, vault: &Vault) -> Result<(), VaultError> {
+        write(&self.to_json(), vault)
+    }
+
+    /// Writes only what differs from `before` into the file as it is now, and gives the result: Git or a sync service
+    /// may have brought other settings since `before` was read. A broken file is not written over.
+    pub fn save_changes(&self, before: &Self, vault: &Vault) -> Result<Self, VaultError> {
+        let (old, new) = (before.to_json(), self.to_json());
+        let mut json = Self::read(vault)?.map_or_else(|| old.clone(), |config| config.to_json());
+        for name in old.keys().chain(new.keys()) {
+            match (old.get(name), new.get(name), json.get_mut(name)) {
+                (Some(Value::Object(old)), Some(Value::Object(new)), Some(Value::Object(json))) => {
+                    for key in old.keys().chain(new.keys()) {
+                        put_change(old, new, json, key);
+                    }
+                }
+                _ => put_change(&old, &new, &mut json, name),
+            }
+        }
+        write(&json, vault)?;
+        Ok(Self::from_json(Value::Object(json)))
+    }
+
+    /// The file: what this struct knows, and the unknown keys it was read with.
+    fn to_json(&self) -> Map<String, Value> {
         let mut json = self.rest.as_object().cloned().unwrap_or_default();
         let mut set = |section: &str, values: Vec<(&str, Option<Value>)>| {
             let mut object = json.get(section).and_then(Value::as_object).cloned().unwrap_or_default();
@@ -255,8 +295,7 @@ impl VaultConfig {
         } else {
             json.insert("excluded".into(), json!(self.excluded));
         }
-        let bytes = serde_json::to_vec_pretty(&Value::Object(json)).map_err(std::io::Error::other)?;
-        Ok(atomic_write(&file(vault), &bytes)?)
+        json
     }
 
     /// Whether `path` is one of the entries of `excluded` or lies below one.
@@ -267,6 +306,24 @@ impl VaultConfig {
             path.strip_prefix(entry.as_str()).is_some_and(|below| below.starts_with('/') || below.is_empty())
         })
     }
+}
+
+/// Gives `json` the value `key` has in `new`, or takes it away, when it is another one than in `old`.
+fn put_change(old: &Map<String, Value>, new: &Map<String, Value>, json: &mut Map<String, Value>, key: &str) {
+    match new.get(key) {
+        now if now == old.get(key) => {}
+        Some(value) => {
+            json.insert(key.to_owned(), value.clone());
+        }
+        None => {
+            json.remove(key);
+        }
+    }
+}
+
+fn write(json: &Map<String, Value>, vault: &Vault) -> Result<(), VaultError> {
+    let bytes = serde_json::to_vec_pretty(json).map_err(std::io::Error::other)?;
+    Ok(atomic_write(&file(vault), &bytes)?)
 }
 
 fn file(vault: &Vault) -> std::path::PathBuf {

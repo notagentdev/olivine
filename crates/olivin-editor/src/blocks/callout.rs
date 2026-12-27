@@ -194,8 +194,8 @@ struct Boxed {
 
 /// What `enter`, `shift-enter`, `tab`, `shift-tab`, `backspace` and `delete` do
 /// on a line of this kind: `enter` starts the next line of the quote.
-pub fn keys(text: &str, line: &Line, _state: &mut State, _selection: Option<&Range<usize>>) -> Keys {
-    quote::next_line(text, line)
+pub fn keys(text: &str, line: &Line, _state: &mut State, offset: usize, selection: Option<&Range<usize>>) -> Keys {
+    quote::next_line(text, line, offset, selection)
 }
 
 /// What typed or pasted text does in place of the selection: the editor's own,
@@ -354,6 +354,7 @@ pub fn paint(line: &Line, state: &mut State, stage: Stage, painted: &mut Painted
     if stage != Stage::Before || !crate::reading::formats(painted.mode) {
         return;
     }
+    state.ticked.settle(line);
     if let Some(boxes) = state.boxes.get(&line.range.start) {
         for boxed in boxes {
             boxed.paint(painted);

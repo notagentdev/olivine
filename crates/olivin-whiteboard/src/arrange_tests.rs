@@ -939,3 +939,60 @@ fn setting_the_same_settings_asks_for_no_frame(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| view.set_settings(BoardSettings { snap_to_grid: false, ..current }, cx));
     assert_eq!(frames.get(), 1, "settings that changed ask for one");
 }
+
+/// A group with one card in it, and a card beside it.
+fn grouped() -> CanvasDoc {
+    let mut doc = CanvasDoc::default();
+    doc.nodes.push(group("frame", r(0.0, 0.0, 200.0, 100.0), "frame"));
+    doc.nodes.push(card("inside", r(10.0, 10.0, 50.0, 50.0), "inside"));
+    doc.nodes.push(card("other", r(250.0, 10.0, 50.0, 50.0), "other"));
+    doc
+}
+
+#[test]
+fn a_card_arranged_with_its_group_moves_once() {
+    let mut doc = grouped();
+    let ids = ["frame", "inside", "other"].map(str::to_owned);
+    assert!(arrange::apply(&mut doc, &ids, Arrange::AlignRight));
+    assert_eq!(rect_of_doc(&doc, "frame"), r(100.0, 0.0, 200.0, 100.0));
+    assert_eq!(rect_of_doc(&doc, "inside"), r(110.0, 10.0, 50.0, 50.0));
+    assert_eq!(rect_of_doc(&doc, "other"), r(250.0, 10.0, 50.0, 50.0));
+    assert!(!arrange::apply(&mut grouped(), &ids[..2], Arrange::AlignRight), "a group and its card are one thing");
+}
+
+#[gpui::test]
+fn a_dragged_group_does_not_collect_the_cards_it_passes(cx: &mut TestAppContext) {
+    let (view, cx) = open(grouped(), cx);
+    place(&view, cx, camera());
+    set(&view, cx, plain());
+    let start = at(camera(), Vec2::new(150.0, 80.0));
+    let (over, end) = (at(camera(), Vec2::new(300.0, 80.0)), at(camera(), Vec2::new(150.0, 100.0)));
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(over, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+    paint(&view, cx);
+    assert_eq!(rect_of(&view, cx, "frame"), r(0.0, 20.0, 200.0, 100.0));
+    assert_eq!(rect_of(&view, cx, "inside"), r(10.0, 30.0, 50.0, 50.0));
+    assert_eq!(rect_of(&view, cx, "other"), r(250.0, 10.0, 50.0, 50.0), "it was only passed");
+}
+
+#[gpui::test]
+fn alt_dragging_a_group_copies_the_cards_in_it(cx: &mut TestAppContext) {
+    let (view, cx) = open(grouped(), cx);
+    place(&view, cx, camera());
+    set(&view, cx, plain());
+    alt_drag(&view, cx, at(camera(), Vec2::new(150.0, 80.0)), at(camera(), Vec2::new(150.0, 100.0)));
+    let after = board_of(&view, cx);
+    assert_eq!(after.nodes.len(), 5, "the group and its card have copies");
+    assert_eq!(rect_of(&view, cx, "frame"), r(0.0, 0.0, 200.0, 100.0));
+    assert_eq!(rect_of(&view, cx, "inside"), r(10.0, 10.0, 50.0, 50.0));
+    let copies: Vec<Rect> = after
+        .nodes
+        .iter()
+        .filter(|node| !["frame", "inside", "other"].contains(&node.id.as_str()))
+        .map(Node::rect)
+        .collect();
+    assert!(copies.contains(&r(0.0, 20.0, 200.0, 100.0)) && copies.contains(&r(10.0, 30.0, 50.0, 50.0)));
+    assert_eq!(selected(&view, cx).len(), 1, "the copy of the group is selected");
+}

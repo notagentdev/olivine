@@ -100,6 +100,15 @@ fn clock(s: &str) -> Option<NaiveTime> {
         }
     }
 }
+/// Whether a word that can be a day is more often an ordinary one ("we", "may", "sat"). Then only a word before it, such
+/// as "due", makes it a day.
+fn ordinary(word: &str, field: Option<&str>) -> bool {
+    match word {
+        "sat" | "sun" | "wed" => field.is_none(),
+        "td" | "tm" | "yd" | "tw" | "nw" | "we" => matches!(field, None | Some("on" | "am")),
+        _ => word.parse::<chrono::Month>().is_ok() && matches!(field, None | Some("on" | "am")),
+    }
+}
 fn phrase(s: &str, today: NaiveDate, scheduled: bool) -> Option<(String, String, usize)> {
     static PATTERN: OnceLock<Option<Regex>> = OnceLock::new();
     let re=PATTERN.get_or_init(||Regex::new(concat!(r"(?ix)^(",
@@ -145,7 +154,11 @@ fn phrase(s: &str, today: NaiveDate, scheduled: bool) -> Option<(String, String,
             _ if scheduled => "scheduled",
             _ => "due",
         };
-        (field, day(&get("day")?, today)?.to_string())
+        let word = get("day")?;
+        if ordinary(&word, get("field").as_deref()) {
+            return None;
+        }
+        (field, day(&word, today)?.to_string())
     };
     Some((field.into(), value, len))
 }

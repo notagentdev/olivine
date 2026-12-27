@@ -282,3 +282,59 @@ fn the_caret_stays_behind_the_marker_when_a_new_item_is_indented(cx: &mut TestAp
     press(&view, cx, "b");
     assert_eq!(text(&view, cx), "- a\n  - b");
 }
+
+#[gpui::test]
+fn the_caret_never_stands_in_front_of_a_drawn_box(cx: &mut TestAppContext) {
+    let (view, cx) = open("a\n- [ ] open", cx);
+    focus(&view, cx);
+    move_caret(&view, cx, 10);
+    press(&view, cx, "home");
+    assert_eq!(caret(&view, cx), 8, "the text begins after the box");
+    press(&view, cx, "left");
+    assert_eq!(caret(&view, cx), 1, "one step back is the line above");
+    press(&view, cx, "right");
+    assert_eq!(caret(&view, cx), 8);
+    cx.simulate_input("x");
+    assert_eq!(text(&view, cx), "a\n- [ ] xopen");
+}
+
+#[gpui::test]
+fn a_box_on_the_first_line_stops_the_caret_and_source_mode_does_not(cx: &mut TestAppContext) {
+    let (view, cx) = open("- [ ] open", cx);
+    focus(&view, cx);
+    move_caret(&view, cx, 7);
+    press(&view, cx, "left left left");
+    assert_eq!(caret(&view, cx), 6);
+    view.update(cx, |view, cx| view.set_mode(crate::Mode::Source, cx));
+    press(&view, cx, "left");
+    assert_eq!(caret(&view, cx), 5);
+}
+
+#[gpui::test]
+fn enter_in_front_of_a_marker_puts_an_empty_line_above(cx: &mut TestAppContext) {
+    for (source, at, want, caret_at) in
+        [("- a", 0, "\n- a", 1), ("> a", 0, "\n> a", 1), ("> - a", 2, "> \n> - a", 5), ("- a", 2, "- \n- a", 5)]
+    {
+        let (view, cx) = open(source, cx);
+        focus(&view, cx);
+        move_caret(&view, cx, at);
+        press(&view, cx, "enter");
+        assert_eq!(text(&view, cx), want);
+        assert_eq!(caret(&view, cx), caret_at, "{source}");
+    }
+}
+
+#[gpui::test]
+fn a_box_ticks_again_after_an_undo(cx: &mut TestAppContext) {
+    for (source, x) in [("- [ ] one\n\nx", box_middle()), ("> - [ ] one\n\nx", px(24.))] {
+        let (view, cx) = open(source, cx);
+        focus(&view, cx);
+        for _ in 0..2 {
+            click_at(&view, cx, 0, x, px(8.));
+            paint(&view, cx);
+            assert_eq!(text(&view, cx), source.replace("[ ]", "[x]"));
+            press(&view, cx, "secondary-z");
+            assert_eq!(text(&view, cx), source);
+        }
+    }
+}

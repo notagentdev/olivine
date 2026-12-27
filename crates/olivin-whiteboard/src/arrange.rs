@@ -3,6 +3,8 @@
 //!
 //! No window and no gpui here, so every rule below is tested directly.
 
+use std::collections::HashSet;
+
 use olivin_canvas::CanvasDoc;
 use olivin_core::{Rect, Vec2};
 
@@ -41,8 +43,20 @@ impl Arrange {
 /// from is the bounds of the selection before the change. False when it left
 /// the document alone.
 pub fn apply(doc: &mut CanvasDoc, ids: &[String], how: Arrange) -> bool {
-    let rects: Vec<(String, Rect)> =
-        ids.iter().filter_map(|id| doc.node(id).map(|node| (id.clone(), node.rect()))).collect();
+    // Each card with what goes along with it, as the board is before the first move.
+    let held: Vec<(&String, Vec<String>)> = ids.iter().map(|id| (id, doc.with_held(&[id]))).collect();
+    // What lies in a selected group goes with the group. Of two groups that hold each other the first one counts.
+    let goes_along = |at: usize, id: &String, own: &[String]| {
+        held.iter()
+            .enumerate()
+            .any(|(other, (group, holds))| other != at && holds.contains(id) && (other < at || !own.contains(*group)))
+    };
+    let rects: Vec<(String, Rect)> = held
+        .iter()
+        .enumerate()
+        .filter(|(at, (id, own))| !goes_along(*at, id, own))
+        .filter_map(|(_, (id, _))| doc.node(id).map(|node| ((*id).clone(), node.rect())))
+        .collect();
     if rects.len() < how.least() {
         return false;
     }
@@ -50,14 +64,16 @@ pub fn apply(doc: &mut CanvasDoc, ids: &[String], how: Arrange) -> bool {
         return false;
     };
     let mut changed = false;
+    let mut moved: HashSet<&String> = HashSet::new();
     for (id, to) in targets(&rects, box_, how) {
         let Some(from) = rects.iter().find(|(other, _)| *other == id).map(|(_, rect)| *rect) else {
             continue;
         };
         let delta = to.min - from.min;
         if delta != Vec2::ZERO {
-            // `move_nodes` takes whatever a group holds with it.
-            doc.move_nodes(&[&id], delta);
+            let along = held.iter().find(|(other, _)| **other == id).map(|(_, along)| along.as_slice());
+            let along: Vec<String> = along.unwrap_or_default().iter().filter(|id| moved.insert(*id)).cloned().collect();
+            doc.shift_nodes(&along, delta);
             changed = true;
         }
         if to.size() != from.size() && doc.resize_node(&id, to) {

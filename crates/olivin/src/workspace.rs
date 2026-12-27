@@ -284,6 +284,14 @@ impl Target {
             | Self::Empty => None,
         }
     }
+
+    /// Whether a layout keeps this tab: `Layout::encode` leaves the others out.
+    fn saved(&self) -> bool {
+        match self {
+            Self::File(_) | Self::Graph | Self::Web(_) | Self::Panel(_) => true,
+            Self::Terminal(_) | Self::Agent(_) | Self::Tasks(_) | Self::Empty => false,
+        }
+    }
 }
 
 /// Where to put a file that has no tab yet.
@@ -3166,17 +3174,39 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let previous = self.session.config();
+        let previous = self.session.config().clone();
+        if let Err(error) = self.session.set_config(config) {
+            if let Some(view) = &self.settings_view {
+                view.update(cx, |view, cx| view.sync_git_enabled(self.git_enabled(), cx));
+            }
+            self.report(format!("cannot save the vault settings: {error}"), cx);
+            return false;
+        }
+        self.vault_config_changed(&previous, window, cx);
+        true
+    }
+
+    /// Reads the settings of the vault again: Git may have brought other ones.
+    fn reload_vault_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let previous = self.session.config().clone();
+        if self.session.reload_config() {
+            self.vault_config_changed(&previous, window, cx);
+        }
+    }
+
+    /// Does what the difference between `previous` and the settings of the vault asks for.
+    fn vault_config_changed(
+        &mut self,
+        previous: &olivin_vault::VaultConfig,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let config = self.session.config();
         let excluded_changed = config.excluded != previous.excluded;
         let git_changed = config.git.on != previous.git.on;
         let interval_changed = config.git.auto_minutes != previous.git.auto_minutes;
-        let saved = self.session.set_config(config);
         if let Some(view) = &self.settings_view {
-            view.update(cx, |view, cx| view.sync_git_enabled(self.git_enabled(), cx));
-        }
-        if let Err(error) = saved {
-            self.report(format!("cannot save the vault settings: {error}"), cx);
-            return false;
+            view.update(cx, |view, cx| view.sync_config(config, cx));
         }
         if excluded_changed {
             self.set_graph(cx);
@@ -3203,7 +3233,6 @@ impl Workspace {
             self.schedule_git(cx);
         }
         self.refresh_git(cx);
-        true
     }
 
     fn toggle_git(&mut self, window: &mut Window, cx: &mut Context<Self>) {

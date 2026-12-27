@@ -394,3 +394,17 @@ fn the_field_of_a_link_holds_the_whole_link(cx: &mut TestAppContext) {
     assert!(cx.update(|_, cx| base.read(cx).table.edit.is_none()));
     assert!(log.borrow().is_empty(), "nothing was changed, so nothing is written");
 }
+
+#[gpui::test]
+fn a_copied_link_is_pasted_as_a_link(cx: &mut TestAppContext) {
+    let link =
+        |target: &str| Value::Link(LinkValue { target: target.into(), heading: None, path: None, display: None });
+    let rows =
+        vec![row("A.md", vec![link("Plan")]), row("B.md", vec![Value::List(vec![link("One"), link("Two")].into())])];
+    let (base, cx) = open(View::default(), result(&["plan"], rows), cx);
+    click(&base, cx, "base-cell-0-0", Modifiers::none());
+    click(&base, cx, "base-cell-1-0", Modifiers { shift: true, ..Modifiers::none() });
+    key(&base, cx, "secondary-c");
+    let copied = cx.update(|_, app| app.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some("[[Plan]]\n[[One]], [[Two]]"));
+}

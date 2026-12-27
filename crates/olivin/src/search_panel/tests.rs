@@ -572,3 +572,36 @@ fn thousands_of_rows_scroll_and_stay_marked(cx: &mut TestAppContext) {
     let selector: &'static str = Box::leak(last.to_string().into_boxed_str());
     assert!(cx.debug_bounds(selector).is_some(), "the last row is drawn after scrolling to it");
 }
+
+#[gpui::test]
+fn a_saved_note_keeps_the_place_in_the_results(cx: &mut TestAppContext) {
+    let (panel, cx) = open(cx);
+    let notes = |extra: &str| indexed(&[("a.md", "word one\nword two"), ("b.md", "word"), ("c.md", extra)]);
+    panel.update(cx, |panel, cx| panel.set_index(notes("x"), cx));
+    focus(&panel, cx);
+    cx.simulate_input("word");
+    repaint(cx);
+    let at = rows(&panel, cx).iter().position(|row| row.path == path("a.md")).unwrap();
+    panel.update(cx, |panel, cx| {
+        panel.folded.insert(path("a.md"));
+        panel.rebuild_visible();
+        panel.marked = panel.visible.iter().position(|row| *row == at);
+        cx.notify();
+    });
+    let marked_path = |panel: &Entity<SearchPanel>, cx: &TestAppContext| {
+        panel.read_with(cx, |panel, _| {
+            panel.marked.and_then(|at| panel.rows.get(*panel.visible.get(at)?)).map(|row| row.path.clone())
+        })
+    };
+    let before = shown(&panel, cx);
+    panel.update(cx, |panel, cx| panel.set_index(notes("a word more"), cx));
+    repaint(cx);
+    assert!(rows(&panel, cx).iter().any(|row| row.path == path("c.md")), "the new match is in the list");
+    assert_eq!(shown(&panel, cx), before + 2, "the folded note stays folded");
+    assert_eq!(marked_path(&panel, cx), Some(path("a.md")));
+
+    panel.update(cx, |panel, cx| panel.set_query("one".to_owned(), cx));
+    repaint(cx);
+    assert_eq!(marked(&panel, cx), Some(0));
+    assert_eq!(shown(&panel, cx), 2, "a new query shows every line");
+}

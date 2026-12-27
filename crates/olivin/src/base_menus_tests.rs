@@ -86,3 +86,17 @@ fn sorting_from_a_header_promotes_the_column_without_duplicate_sorts(cx: &mut Te
         [("file.name", Direction::Desc), ("file.size", Direction::Asc)]
     );
 }
+
+#[gpui::test]
+fn open_from_file_menu_shows_a_whiteboard_that_is_already_open(cx: &mut TestAppContext) {
+    let f = Fixture::new(&[("board.canvas", ""), ("Report.base", "views: [{type: table}]")]);
+    for new_tab in ["true", "false"] {
+        let (ws, cx) = open(cx, &f, &["board.canvas", "Report.base"]);
+        let view = ws.read_with(cx, |w, _| active_base(w).view.clone());
+        let menu = BaseMenu::Files(vec![path("board.canvas")]);
+        emit(cx, &view, BaseViewEvent::Menu { menu, position: point(px(420.), px(130.)) });
+        click(cx, &format!("base-file-open-0-{new_tab}"));
+        assert_eq!(titles(cx, &ws).len(), 2, "no second copy: two copies would save over each other");
+        assert_eq!(crate::ui_tests::active_path(cx, &ws).as_deref(), Some("board.canvas"));
+    }
+}

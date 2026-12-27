@@ -806,7 +806,9 @@ pub struct Templates { pub folder: Option<VaultPath>, pub date_format: String, p
 pub struct VaultConfig { pub attachments: AttachmentPlace, pub new_notes: NewNotePlace, pub daily: DailyNotes, pub templates: Templates }
 impl VaultConfig {
     pub fn load(vault: &Vault) -> Self;
+    pub fn read(vault: &Vault) -> Result<Option<Self>, VaultError>;   // None: no file or an empty one; an error: no JSON
     pub fn save(&self, vault: &Vault) -> Result<(), VaultError>;
+    pub fn save_changes(&self, before: &Self, vault: &Vault) -> Result<Self, VaultError>;
 }
 
 impl Vault {
@@ -839,6 +841,9 @@ pub fn fill(template: &str, title: &str, now: &Moment, templates: &Templates) ->
   `YYYY-MM-DD` in the vault root without a template, `date_format` `YYYY-MM-DD`, `time_format` `HH:mm`. A missing
   or broken file, or a broken value in it, means the default for what is missing or broken. `save` writes the
   file whole and creates `.olivin/`. Keys of the file that this version does not know are kept by `save`.
+  `save_changes` reads the file again, puts in only what differs between `before` and `self`, and gives the result:
+  what Git or a sync service brought in the meantime stays. It is an error when the file is no JSON; then nothing
+  is written.
 - `write_bytes` is atomic as `write` is. `attachment_path`: the free place for a new attachment of `note` named
   `name` (a file name with its extension): in the folder `place` means; when the name is taken, `name 1.ext`,
   `name 2.ext`, … It creates nothing. `import_file` copies a file from anywhere on the disk to that place and

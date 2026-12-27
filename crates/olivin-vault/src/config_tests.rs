@@ -225,3 +225,46 @@ fn unique_notes_default_round_trip_and_unknown_keys() {
     assert_eq!(json["unique"]["folder"], "Zettel");
     assert_eq!(VaultConfig::load(&vault), config);
 }
+
+#[test]
+fn a_change_keeps_what_the_file_got_since_it_was_read() {
+    let (_dir, vault) = new_vault();
+    let mut before = VaultConfig::default();
+    before.excluded = vec!["Old".into()];
+    before.save(&vault).unwrap();
+    // Git brings another daily format, another list and a key of a later version.
+    let mut pulled = before.clone();
+    pulled.daily.format = "DD.MM.YYYY".into();
+    pulled.excluded = vec!["Archive".into()];
+    pulled.save(&vault).unwrap();
+    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(config_file(&vault)).unwrap()).unwrap();
+    json["future"] = serde_json::json!(1);
+    fs::write(config_file(&vault), json.to_string()).unwrap();
+
+    let mut changed = before.clone();
+    changed.daily.open_at_start = true;
+    let merged = changed.save_changes(&before, &vault).unwrap();
+    assert!(merged.daily.open_at_start);
+    assert_eq!(merged.daily.format, "DD.MM.YYYY");
+    assert_eq!(merged.excluded, ["Archive"]);
+    assert_eq!(VaultConfig::load(&vault), merged);
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(config_file(&vault)).unwrap()).unwrap();
+    assert_eq!(json["future"], 1);
+
+    // The last entry goes: the key goes too.
+    let mut cleared = merged.clone();
+    cleared.excluded.clear();
+    assert!(cleared.save_changes(&merged, &vault).unwrap().excluded.is_empty());
+}
+
+#[test]
+fn a_change_does_not_write_over_a_file_with_conflict_marks() {
+    let (_dir, vault) = new_vault();
+    fs::create_dir_all(vault.root().join(".olivin")).unwrap();
+    let broken = "<<<<<<< HEAD\n{}\n=======\n{}\n>>>>>>> theirs\n";
+    fs::write(config_file(&vault), broken).unwrap();
+    let mut changed = VaultConfig::default();
+    changed.git.on = true;
+    assert!(changed.save_changes(&VaultConfig::default(), &vault).is_err());
+    assert_eq!(fs::read_to_string(config_file(&vault)).unwrap(), broken);
+}

@@ -122,7 +122,7 @@ impl Rule {
 
 fn reanchor(text: &str, new: NaiveDateTime, clock: bool) -> String {
     let Some((head, tail)) = text.strip_prefix("DTSTART").and_then(|s| s.split_once(':')) else {
-        return format!("DTSTART:{}\n{text}", new.format("%Y%m%d"));
+        return format!("DTSTART:{}\n{text}", new.format(if clock { "%Y%m%dT%H%M%SZ" } else { "%Y%m%d" }));
     };
     let end = tail.find([';', '\r', '\n']).unwrap_or(tail.len());
     let (old, rest) = tail.split_at(end);
@@ -149,7 +149,7 @@ pub fn reschedule(t: &mut TaskNote, value: &str, keep_offset: bool) -> Result<()
     let new = datetime(value).ok_or("Invalid schedule")?;
     let day = new.date().to_string();
     if t.recurrence_anchor.as_deref() == Some("completion") {
-        t.recurrence = t.recurrence.as_ref().map(|r| reanchor(r, new, false));
+        t.recurrence = t.recurrence.as_ref().map(|r| reanchor(r, new, value.contains('T')));
         t.complete_instances.retain(|d| d < &day);
         t.skipped_instances.retain(|d| d < &day);
         t.extra.shift_remove("recurrence_original_date");
@@ -204,12 +204,17 @@ pub fn record(
     };
     reconcile(&mut changed, id, action);
     if completion && action == Action::Complete {
-        changed.recurrence = t.recurrence.as_ref().map(|r| reanchor(r, day.and_time(rule.start.time()), false));
+        // A rule without a start took its time from the schedule.
+        let anchor = |r: &String| reanchor(r, day.and_time(rule.start.time()), rule.timed && !r.starts_with("DTSTART"));
+        changed.recurrence = t.recurrence.as_ref().map(anchor);
     }
     let done = statuses.iter().find(|s| s.completed);
     if let Some(next) = Rule::from_task(&changed)?.next(&changed) {
         if original(t).is_none_or(|d| d == id) {
             changed.extra.shift_remove("recurrence_original_date");
+            // A rule that names only days keeps the time of the task.
+            let time = t.scheduled.as_deref().and_then(|s| s.split_once('T')).filter(|_| !next.contains('T'));
+            let next = time.map_or_else(|| next.clone(), |(_, time)| format!("{next}T{time}"));
             place(&mut changed, next, keep_offset);
         }
         if (reset || changed.completed_date.is_some())

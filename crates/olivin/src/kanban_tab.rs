@@ -277,6 +277,28 @@ impl Workspace {
         self.note_changed(index, &source, cx);
     }
 
+    /// Makes an edit from outside of the board, such as one in an embed, in the note `path` that a tab shows as a
+    /// board. `None` without such a tab; false when its text is not `expected`.
+    pub(super) fn edit_kanban_source(
+        &mut self,
+        path: &VaultPath,
+        expected: &str,
+        edit: &Edit,
+        cx: &mut Context<Self>,
+    ) -> Option<bool> {
+        let (index, source) = self.tabs.iter().enumerate().find_map(|(index, tab)| {
+            let source = tab.kanban_source.as_ref().filter(|_| tab.path() == Some(path))?;
+            Some((index, source.clone()))
+        })?;
+        if source.read(cx).text() != expected || !source.update(cx, |editor, cx| editor.edit(edit, cx)) {
+            return Some(false);
+        }
+        let text = source.read(cx).text().to_owned();
+        self.sync_kanban_copies(path, &text, cx);
+        self.note_changed(index, &source, cx);
+        Some(true)
+    }
+
     /// The global Kanban settings changed or were read (`Settings::kanban`).
     pub(super) fn kanban_settings_changed(&mut self, cx: &mut Context<Self>) {
         let global = self.kanban_defaults();
@@ -307,7 +329,8 @@ impl Workspace {
         let global = self.kanban_defaults();
         for tab in self.tabs.iter_mut().filter(|tab| tab.path() == Some(path)) {
             if let TabKind::Kanban(view) = &tab.kind {
-                if let Some(source) = &tab.kanban_source {
+                // The same text again would drop the undo steps.
+                if let Some(source) = tab.kanban_source.as_ref().filter(|source| source.read(cx).text() != text) {
                     source.update(cx, |editor, cx| editor.set_text(text.to_owned(), cx));
                 }
                 if let Ok(board) = &parsed {

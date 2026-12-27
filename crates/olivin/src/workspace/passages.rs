@@ -231,8 +231,12 @@ impl Workspace {
             }
             // Some callers save immediately, before the editor's queued Changed event.
             self.note_changed_before_event(index, &view, cx);
-        } else {
-            self.queue_passage_save(path, &source, edit, cx);
+        } else if let Some(changed) = self.edit_kanban_source(path, &source, edit, cx) {
+            if !changed {
+                return None;
+            }
+        } else if !self.queue_passage_save(path, &source, edit, cx) {
+            return None;
         }
         // A result started before this edit must not echo the previous text into a child.
         self.passages.mention_job += 1;
@@ -258,7 +262,11 @@ impl Workspace {
         Some(source)
     }
 
-    fn queue_passage_save(&mut self, path: &VaultPath, source: &str, edit: &Edit, cx: &mut Context<Self>) {
+    /// False when the pending text is not `source`, for which `edit` was made.
+    fn queue_passage_save(&mut self, path: &VaultPath, source: &str, edit: &Edit, cx: &mut Context<Self>) -> bool {
+        if self.passages.pending.get(path).is_some_and(|pending| pending.text != source) {
+            return false;
+        }
         self.passages.sequence += 1;
         let token = self.passages.sequence;
         let pending = self.passages.pending.entry(path.clone()).or_insert_with(|| Pending {
@@ -281,6 +289,7 @@ impl Workspace {
             .ok();
         })
         .detach();
+        true
     }
 
     pub(super) fn check_passage_source(&mut self, path: &VaultPath, cx: &mut Context<Self>) -> bool {
@@ -540,13 +549,8 @@ impl Workspace {
         let Some((text, edit)) = written else {
             return self.report("The link has no block yet: the note changed", cx);
         };
-        match self.open_editor(&path).cloned() {
-            Some(view) => {
-                if !view.update(cx, |view, cx| view.edit(&edit, cx)) {
-                    self.report("The link has no block yet: the note changed", cx);
-                }
-            }
-            None => self.queue_passage_save(&path, &text, &edit, cx),
+        if self.edit_passage(&path, text, &edit, cx).is_none() {
+            self.report("The link has no block yet: the note changed", cx);
         }
     }
 

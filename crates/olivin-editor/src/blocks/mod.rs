@@ -557,11 +557,11 @@ pub fn keys(
     let owner = owner_of(syntax, line);
     let owner = if owner == Owner::Embed && !line.prefix.is_empty() { container_owner(line) } else { owner };
     match owner {
-        Owner::Callout => callout::keys(text, line, &mut state.callout, selection),
+        Owner::Callout => callout::keys(text, line, &mut state.callout, offset, selection),
         Owner::Code => code::keys(line, &mut state.code, selection),
         Owner::Embed => embed::keys(line, &mut state.embed, selection),
         Owner::List => list::keys(syntax, text, line, &mut state.list, offset, selection),
-        Owner::Quote => quote::keys(text, line, &mut state.quote, selection),
+        Owner::Quote => quote::keys(text, line, &mut state.quote, offset, selection),
         Owner::Rule => rule::keys(line, &mut state.rule, selection),
         Owner::Table if crate::reading::formats(mode) => {
             table::keys(syntax, text, line, &mut state.table, offset, selection)

@@ -179,12 +179,21 @@ impl Workspace {
         if !self.session.read_note(source).is_ok_and(|text| text == source_text) {
             return report(self, "moving the source to the trash", format!("{source} changed on disk"), cx);
         }
+        let (boards, failed) = self.session.retarget_boards(source, target);
+        for path in &boards.paths {
+            self.disk_event(path, cx);
+        }
+        self.changed(boards, cx);
         match self.session.delete(source) {
             Ok(change) => {
                 self.close_path_tabs(source, window, cx);
                 self.bookmarks_forget(source, cx);
                 self.changed(change, cx);
                 self.open_path(target, window, cx);
+                if let Some((board, reason)) = failed.first() {
+                    let count = failed.len();
+                    self.report(format!("{count} whiteboards could not be updated: {board}: {reason}"), cx);
+                }
             }
             Err(error) => report(self, "moving the source to the trash", error.to_string(), cx),
         }

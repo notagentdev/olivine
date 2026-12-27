@@ -18,7 +18,7 @@ fn query_board_opens_a_line_and_drag_changes_only_its_status_in_one_step(cx: &mu
     click(cx, card);
     assert_eq!(active_path(cx, &ws).as_deref(), Some("Tasks.md"));
     let editor = cx.read(|app| ws.read(app).open_editor(&path("Tasks.md")).unwrap().clone());
-    cx.read(|app| assert_eq!(editor.read(app).selection().start, "Title\n".len()));
+    cx.read(|app| assert_eq!(editor.read(app).selection().start, "Title\n- [ ] ".len()));
     cx.update(|window, app| ws.update(app, |ws, cx| ws.open_path(&path("Host.md"), window, cx)));
     repaint(cx);
     let from = bounds(cx, card).center();
@@ -118,4 +118,26 @@ fn whole_board_is_live_but_sections_stay_markdown(cx: &mut TestAppContext) {
     let text = disk(&fixture, "Work.md");
     assert!(text.contains("Second"));
     assert!(olivin_kanban::ops::collapsed(&codec::parse(&text).unwrap(), 0).unwrap());
+}
+
+#[gpui::test]
+fn typing_in_an_embed_of_an_open_board_edits_the_board(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Work.md", BOARD), ("Host.md", "![[Work#^first]]\n")]);
+    let (ws, cx) = open(cx, &fixture);
+    for name in ["Work.md", "Host.md"] {
+        ws.update_in(cx, |ws, window, cx| ws.open_path(&path(name), window, cx));
+        repaint(cx);
+    }
+    let host = cx.read(|app| ws.read(app).open_editor(&path("Host.md")).unwrap().clone());
+    let link = cx.read(|app| host.read(app).embeds().remove(0));
+    for typed in ["- [ ] Firsta", "- [ ] Firstab", "- [ ] Fi"] {
+        host.update(cx, |_, cx| {
+            cx.emit(olivin_editor::EditorEvent::EmbedEdited { link: link.clone(), text: typed.into() })
+        });
+        repaint(cx);
+        let memory = cx.read(|app| ws.read(app).note_memory(&path("Work.md"), app).unwrap().to_owned());
+        assert_eq!(memory, BOARD.replace("- [ ] First", typed));
+    }
+    cx.update(|_, app| ws.update(app, |ws, cx| ws.save_all(cx)));
+    assert_eq!(disk(&fixture, "Work.md"), BOARD.replace("- [ ] First", "- [ ] Fi"));
 }

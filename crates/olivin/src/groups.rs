@@ -403,8 +403,8 @@ impl Workspace {
     pub(super) fn group_layout(&self) -> (Vec<GroupLayout>, usize) {
         let groups = self.groups.ordered.iter().map(|group| {
             let tabs: Vec<_> = self.tabs.iter().filter(|tab| tab.group == group.id).collect();
-            // Empty and terminal tabs are not saved; indexes count only saved tabs.
-            let saved = |target: &Target| !matches!(target, Target::Empty | Target::Terminal(_));
+            // Indexes count only the tabs that are saved.
+            let saved = Target::saved;
             let real: Vec<_> = tabs.iter().filter(|tab| saved(&tab.target)).collect();
             let before = |local: usize| tabs.iter().take(local).filter(|tab| saved(&tab.target)).count();
             GroupLayout {
