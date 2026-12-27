@@ -18,7 +18,7 @@ use olivin_core::VaultPath;
 use olivin_editor::{Editor, EditorEvent};
 #[cfg(test)]
 use olivin_index::SearchOutcome;
-use olivin_index::{FieldWeights, Query, SearchIndex, SearchOptions, SearchResult, SearchSort};
+use olivin_index::{FieldWeights, Query, SearchIndex, SearchOptions, SearchResult, SearchSort, Stop};
 use olivin_ui::{FONT_UI_SMALLER, IconName, RADIUS_S, Theme, icon, theme, tooltip};
 
 use crate::named;
@@ -187,6 +187,8 @@ pub struct SearchPanel {
     shown: Option<(String, bool, SearchSort)>,
     /// The request the panel is waiting for: an older answer is dropped.
     asked: u64,
+    /// Ends the search that runs, when a newer request takes its place.
+    stop: Stop,
     /// Whether an answer is still on its way.
     waiting: bool,
     /// Whether an answer took so long that the count line says so.
@@ -238,6 +240,7 @@ impl SearchPanel {
             explanation: Vec::new(),
             shown: None,
             asked: 0,
+            stop: Stop::default(),
             waiting: false,
             slow: false,
             cut_short: false,
@@ -319,6 +322,8 @@ impl SearchPanel {
     fn request(&mut self, cx: &mut Context<Self>) {
         self.asked += 1;
         let asked = self.asked;
+        std::mem::take(&mut self.stop).stop();
+        let stop = self.stop.clone();
         self.explanation = explanation(&self.text, self.preferences.match_case);
         let text = self.text.trim().to_owned();
         let Some(index) = self.index.clone().filter(|_| !text.is_empty()) else {
@@ -354,8 +359,10 @@ impl SearchPanel {
             if !delay.is_zero() {
                 cx.background_executor().timer(delay).await;
             }
-            let outcome =
-                cx.background_executor().spawn(async move { index.search_with(&text, options, usize::MAX) }).await;
+            let outcome = cx
+                .background_executor()
+                .spawn(async move { index.search_until(&text, options, usize::MAX, &stop) })
+                .await;
             this.update(cx, |panel, cx| {
                 if panel.asked != asked {
                     return;

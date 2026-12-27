@@ -42,7 +42,8 @@ fn call_host(
 ) -> Result<Value, ApiError> {
     let (call, answered) = local_call(profile, method, args)?;
     ws.update_in(cx, |ws, window, cx| ws.handle_agent_call(call, window, cx));
-    answered.take().expect("host must answer synchronously")
+    cx.run_until_parked();
+    answered.take().expect("the host must answer")
 }
 
 fn setup_settings(cx: &mut VisualTestContext, ws: &Entity<Workspace>, fixture: &Fixture) -> PathBuf {

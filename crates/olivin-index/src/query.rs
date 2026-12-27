@@ -6,6 +6,8 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::ops::Range;
 use std::str::CharIndices;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use fancy_regex::{Regex, RegexBuilder};
@@ -49,6 +51,16 @@ impl Query {
     /// Whether the query has no term at all, and so matches nothing.
     pub fn is_empty(&self) -> bool {
         self.groups.is_empty()
+    }
+
+    /// Whether a regular expression is part of the query: matching it can take
+    /// long, so it belongs off the main thread.
+    pub fn has_expression(&self) -> bool {
+        self.groups.iter().flatten().any(|term| match &term.kind {
+            Kind::Pattern(pattern) => matches!(pattern, Pattern::Regex { .. }),
+            Kind::Group(query) | Kind::Scope(_, query) | Kind::Case(_, query) => query.has_expression(),
+            Kind::Property(_) | Kind::Tag(_) => false,
+        })
     }
 
     /// Whether `file` matches the query.
@@ -582,19 +594,45 @@ impl<'a> Viewed<'a> {
     }
 }
 
-/// How long the regular expressions of one search have together.
+/// Ends a search that runs on another thread: its regular expressions match
+/// nothing any more, so it comes to its end soon.
+#[derive(Clone, Debug, Default)]
+pub struct Stop(Arc<AtomicBool>);
+
+impl Stop {
+    pub fn stop(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// How long the regular expressions of one search without a [`Stop`] have together.
 const EXPRESSION_TIME: Duration = Duration::from_millis(300);
 
 /// The time the regular expressions of one call of `search_with`, `search` or
 /// `matching` have together. A query without an expression never reads the clock.
+/// With a [`Stop`] they have the time they need, until it is stopped.
 pub(crate) struct Budget {
+    stop: Option<Stop>,
     deadline: Cell<Option<Instant>>,
     cut_short: Cell<bool>,
 }
 
 impl Budget {
     pub(crate) fn new() -> Self {
-        Self { deadline: Cell::new(None), cut_short: Cell::new(false) }
+        Self { stop: None, deadline: Cell::new(None), cut_short: Cell::new(false) }
+    }
+
+    pub(crate) fn until(stop: &Stop) -> Self {
+        Self { stop: Some(stop.clone()), ..Self::new() }
+    }
+
+    /// A budget of the same kind whose time has not begun.
+    pub(crate) fn fresh(&self) -> Self {
+        Self { stop: self.stop.clone(), ..Self::new() }
     }
 
     /// Whether an expression may run now. The first call starts the clock; a
@@ -602,6 +640,10 @@ impl Budget {
     pub(crate) fn allows(&self) -> bool {
         if self.cut_short.get() {
             return false;
+        }
+        if let Some(stop) = &self.stop {
+            self.cut_short.set(stop.is_stopped());
+            return !self.cut_short.get();
         }
         let now = Instant::now();
         match self.deadline.get() {

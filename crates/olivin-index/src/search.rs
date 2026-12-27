@@ -10,7 +10,7 @@ use std::time::SystemTime;
 use olivin_core::VaultPath;
 
 use crate::properties::{IndexedProperty, PropertyIndex, aliases};
-use crate::query::{Budget, Query, TextTerm, Viewed, fold, lines};
+use crate::query::{Budget, Query, Stop, TextTerm, Viewed, fold, lines};
 
 mod boost;
 mod ranking;
@@ -275,9 +275,18 @@ impl SearchIndex {
 
     /// Every note `query` matches, sorted by path.
     pub fn matching(&self, query: &Query) -> Vec<VaultPath> {
-        let budget = Budget::new();
+        self.matching_within(query, &Budget::new())
+    }
+
+    /// As [`SearchIndex::matching`], for another thread than the main one: a
+    /// regular expression has the time it needs, until `stop` ends the call.
+    pub fn matching_until(&self, query: &Query, stop: &Stop) -> Vec<VaultPath> {
+        self.matching_within(query, &Budget::until(stop))
+    }
+
+    fn matching_within(&self, query: &Query, budget: &Budget) -> Vec<VaultPath> {
         self.candidates(query, &mut VocabularyMatches::default())
-            .filter(|(path, note)| query.matches_viewed(&self.viewed(path, note, &budget)))
+            .filter(|(path, note)| query.matches_viewed(&self.viewed(path, note, budget)))
             .map(|(path, _)| path.clone())
             .collect()
     }
@@ -292,6 +301,16 @@ impl SearchIndex {
 
     /// As [`SearchIndex::search`], comparing and ordering with `options`.
     pub fn search_with(&self, query: &str, options: SearchOptions, limit: usize) -> SearchOutcome {
+        self.search_within(query, options, limit, &Budget::new())
+    }
+
+    /// As [`SearchIndex::search_with`], for another thread than the main one: a
+    /// regular expression has the time it needs, until `stop` ends the search.
+    pub fn search_until(&self, query: &str, options: SearchOptions, limit: usize, stop: &Stop) -> SearchOutcome {
+        self.search_within(query, options, limit, &Budget::until(stop))
+    }
+
+    fn search_within(&self, query: &str, options: SearchOptions, limit: usize, budget: &Budget) -> SearchOutcome {
         let mut query = Query::parse_with(query, options.match_case);
         if query.is_empty() || limit == 0 {
             return SearchOutcome::default();
@@ -299,7 +318,6 @@ impl SearchIndex {
         if options.typos {
             query.expand_typos(&|word| self.data.ranked.variants(word));
         }
-        let budget = Budget::new();
         // Only the terms that can be shown in a note's text give lines and a
         // count; a note that matches by `path:`, `file:` or `tag:` only has none.
         let terms = query.text_terms();
@@ -309,16 +327,16 @@ impl SearchIndex {
         let mut vocabulary = VocabularyMatches::default();
         let mut candidates = self.candidates(&query, &mut vocabulary).peekable();
         let scoring = (relevance && candidates.peek().is_some() && ranking::has_index_counts(&terms))
-            .then(|| self.data.ranked.scores(&terms, &mut vocabulary, &[], &self.data, options.weights));
+            .then(|| self.data.ranked.scores(&terms, &mut vocabulary, &[], &self.data, options.weights, budget));
 
         // A candidate instead of a whole result: the lines are only worth
         // building for the notes that are returned.
         let mut found: Vec<Candidate<'_>> = Vec::new();
         for (path, note) in candidates {
-            if !query.matches_viewed(&self.viewed(path, note, &budget)) {
+            if !query.matches_viewed(&self.viewed(path, note, budget)) {
                 continue;
             }
-            let name_match = terms.iter().all(|term| term.in_path(path.as_str(), &note.lower_path, &budget));
+            let name_match = terms.iter().all(|term| term.in_path(path.as_str(), &note.lower_path, budget));
             let count = scoring
                 .as_ref()
                 .and_then(|scoring| scoring.counts.as_ref())
@@ -327,7 +345,7 @@ impl SearchIndex {
                 .unwrap_or_else(|| {
                     terms
                         .iter()
-                        .fold(0u32, |count, term| count.saturating_add(term.count(&note.text, &note.lower, &budget)))
+                        .fold(0u32, |count, term| count.saturating_add(term.count(&note.text, &note.lower, budget)))
                 });
             let name = if by_name { fold(name_of(path.as_str())) } else { String::new() };
             let times = self.data.times.get(path).copied().unwrap_or_default();
@@ -338,7 +356,7 @@ impl SearchIndex {
             budget.pause(|| {
                 let scores = scoring
                     .unwrap_or_else(|| {
-                        self.data.ranked.scores(&terms, &mut vocabulary, &found, &self.data, options.weights)
+                        self.data.ranked.scores(&terms, &mut vocabulary, &found, &self.data, options.weights, budget)
                     })
                     .scores;
                 let literals: Vec<_> = terms
@@ -372,7 +390,7 @@ impl SearchIndex {
                 path: candidate.path.clone(),
                 name_match: candidate.name_match,
                 count: candidate.count,
-                lines: hits(candidate.note, &terms, &budget),
+                lines: hits(candidate.note, &terms, budget),
             })
             .collect();
         SearchOutcome { results, cut_short: budget.cut_short() }

@@ -2030,6 +2030,9 @@ pub struct SearchOutcome {
   expressions of one call of `search_with`, `search` or `matching` have 300 ms together (c). When that time
   is used up, the expressions of the query match nothing in the notes that are left, and `search_with` says
   so with `cut_short`. A call without an expression, or one that stays in its time, has `cut_short` false.
+  These three are for the main thread. `search_until` and `matching_until` take a `Stop` and are for another thread:
+  the expressions have the time they need, and `Stop::stop` ends the call. The search panel, the search of the
+  graph, the groups of the graph (`Query::has_expression`) and `search.query` of the agent API use them.
 - **Speed.** A query with none of the new forms costs what it cost before: the ignored benchmarks of the crate,
   run once before the first change and once after the last, stay within 10 %. The text of a note is cut into
   lines, blocks, sections or tasks only for a query that has such a term. An expression is compiled once for a

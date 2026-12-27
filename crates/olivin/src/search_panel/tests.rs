@@ -618,3 +618,18 @@ fn every_note_with_a_match_is_listed_and_counted(cx: &mut TestAppContext) {
     let listed = rows(&panel, cx).iter().filter(|row| matches!(row.kind, RowKind::Note { .. })).count();
     assert_eq!(listed, 230);
 }
+
+#[gpui::test]
+fn a_slow_expression_is_searched_to_its_end(cx: &mut TestAppContext) {
+    let (panel, cx) = open(cx);
+    let slow = format!("{}b\n", "a".repeat(1990));
+    let names: Vec<String> = (0..60).map(|i| format!("n{i:02}.md")).collect();
+    let mut notes: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), slow.as_str())).collect();
+    notes.push(("z.md", "harbor"));
+    panel.update(cx, |panel, cx| panel.set_index(indexed(&notes), cx));
+    panel.update(cx, |panel, cx| panel.set_query(r"/((a+)\2?)+$|harbor/".to_owned(), cx));
+    repaint(cx);
+    assert_eq!(count(&panel, cx).as_deref(), Some("1 note"));
+    assert_eq!(first_note(&panel, cx), "z");
+    assert!(!drawn(cx, "search-cut-short"));
+}

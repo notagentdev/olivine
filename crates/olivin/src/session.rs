@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use olivin_canvas::{CanvasDoc, NodeType};
 use olivin_core::{FileKind, GraphData, ParsedNote, VaultPath};
-use olivin_index::{FileFacts, FileTimes, GraphOptions, LinkEdit, LinkIndex, Query, SearchIndex, match_names};
+use olivin_index::{FileFacts, FileTimes, GraphOptions, LinkEdit, LinkIndex, Query, SearchIndex, Stop, match_names};
 use olivin_markdown::parse;
 use olivin_vault::{Entry, Trash, Vault, VaultConfig, VaultError, VaultEvent};
 
@@ -90,6 +90,22 @@ pub struct Session {
     /// Whether [`Session::rename`] rewrites the links to what it moves.
     update_links: bool,
     pub(crate) all_file_types: bool,
+}
+
+/// As [`Session::matching`], for another thread: a regular expression of `query`
+/// has the time it needs, until `stop` ends the call.
+pub(crate) fn matching_until(index: &SearchIndex, files: &[VaultPath], query: &Query, stop: &Stop) -> Vec<VaultPath> {
+    with_other_files(index.matching_until(query, stop), files, query)
+}
+
+/// The notes of `found` and the files that are no notes and match `query`, sorted by path.
+fn with_other_files(mut found: Vec<VaultPath>, files: &[VaultPath], query: &Query) -> Vec<VaultPath> {
+    // Notes are searched with their text and tags by the search index.
+    let others = files.iter().filter(|file| file.kind() != FileKind::Note);
+    found.extend(others.filter(|file| query.matches(&FileFacts { path: file, text: None, tags: &[] })).cloned());
+    found.sort();
+    found.dedup();
+    found
 }
 
 impl Session {
@@ -264,19 +280,7 @@ impl Session {
         if query.is_empty() {
             return Vec::new();
         }
-        let mut found = self.texts.matching(query);
-        for file in &self.files {
-            // Notes are searched with their text and tags by the search index.
-            if file.kind() == FileKind::Note {
-                continue;
-            }
-            if query.matches(&FileFacts { path: file, text: None, tags: &[] }) {
-                found.push(file.clone());
-            }
-        }
-        found.sort();
-        found.dedup();
-        found
+        with_other_files(self.texts.matching(query), &self.files, query)
     }
 
     /// The files whose path matches typing `query`, best first, at most `limit`:

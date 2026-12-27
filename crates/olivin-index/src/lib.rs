@@ -27,7 +27,7 @@ mod tags;
 pub use edits::{LinkEdit, LinkFormat, LinkStyle, NewLink};
 pub use names::{NameMatch, match_names};
 pub use properties::{PropertyCount, PropertyFact, PropertyKind};
-pub use query::{FileFacts, Query};
+pub use query::{FileFacts, Query, Stop};
 pub use search::{
     Boosts, FieldWeights, FileTimes, LineHit, Recency, SearchIndex, SearchOptions, SearchOutcome, SearchResult,
     SearchSort,
