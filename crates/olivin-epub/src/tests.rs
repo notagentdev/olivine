@@ -66,11 +66,60 @@ fn excessive_chapter_nesting_is_rejected_before_conversion() {
     ));
 }
 
+/// The same archive with the directory of a ZIP64 file that names `count` files.
+fn zip64(data: &[u8], count: Option<u64>) -> Vec<u8> {
+    let end = data.len() - 22;
+    let number = |at: usize, len: usize| {
+        data[end + at..end + at + len].iter().rev().fold(0, |sum, byte| sum << 8 | u64::from(*byte))
+    };
+    let (files, size, offset) = (number(10, 2), number(12, 4), number(16, 4));
+    let mut out = data[..end].to_vec();
+    out.extend(b"PK\x06\x06");
+    out.extend(44_u64.to_le_bytes());
+    out.extend([45, 0, 45, 0]);
+    out.extend([0; 8]);
+    for value in [count.unwrap_or(files), count.unwrap_or(files), size, offset] {
+        out.extend(value.to_le_bytes());
+    }
+    out.extend(b"PK\x06\x07");
+    out.extend([0; 4]);
+    out.extend((end as u64).to_le_bytes());
+    out.extend(1_u32.to_le_bytes());
+    out.extend(b"PK\x05\x06");
+    out.extend([0; 4]);
+    out.extend([0xff; 12]);
+    out.extend([0; 2]);
+    out
+}
+
 #[test]
-fn zip64_is_rejected_before_unpacking() {
-    let mut data = archive("", &[]);
-    data.extend_from_slice(b"PK\x06\x07");
-    assert!(matches!(Book::open(&data), Err(EpubError::Invalid("ZIP64 archives are not supported"))));
+fn a_zip64_book_opens_and_one_that_claims_too_many_files_does_not() {
+    let data = archive("", &[]);
+    let book = Book::open(&zip64(&data, None)).unwrap();
+    assert_eq!((&*book.title, book.chapters().len()), ("Book", 2));
+    assert!(Book::open(&zip64(&data, Some(1 << 60))).is_err(), "no room is reserved for files that are not there");
+}
+
+#[test]
+fn a_book_of_more_than_256_megabytes_opens() {
+    let picture = vec![7; 257 * 1024 * 1024];
+    let mut writer = ZipFileWriter::new(Vec::new());
+    let opf =
+        r#"<package><manifest><item id="a" href="one.xhtml"/></manifest><spine><itemref idref="a"/></spine></package>"#;
+    let container = r#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#;
+    let data = block_on(async {
+        for (name, data) in [
+            ("META-INF/container.xml", container.as_bytes()),
+            ("book.opf", opf.as_bytes()),
+            ("one.xhtml", b"<html><body><p>One</p></body></html>"),
+            ("big.png", &picture),
+        ] {
+            let entry = ZipEntryBuilder::new(name.into(), Compression::Stored);
+            writer.write_entry_whole(entry, data).await.unwrap();
+        }
+        writer.close().await.unwrap()
+    });
+    assert_eq!(Book::open(&data).unwrap().resource("big.png").map(<[u8]>::len), Some(picture.len()));
 }
 
 #[test]

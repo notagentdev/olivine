@@ -831,6 +831,35 @@ fn a_command_gives_its_output_while_it_runs_and_the_whole_at_the_end() {
 }
 
 #[test]
+fn a_long_output_is_whole_also_without_the_whole_at_the_end() {
+    let mut codex = ready();
+    let command =
+        r#"{"item":{"type":"commandExecution","id":"c","command":"make","commandActions":[],"status":"inProgress"}}"#;
+    note(&mut codex, "item/started", command);
+    let mut whole = String::new();
+    let mut last = None;
+    let mut sent = 0;
+    let mut keep = |events: Vec<Event>| {
+        for event in events {
+            if let Event::Output { text, .. } = event {
+                sent += text.len();
+                last = Some(text);
+            }
+        }
+    };
+    for n in 0..3_000 {
+        let line = format!("line {n} {}", "x".repeat(100));
+        whole.push_str(&line);
+        whole.push('\n');
+        keep(note(&mut codex, "item/commandExecution/outputDelta", &format!(r#"{{"itemId":"c","delta":"{line}\n"}}"#)));
+    }
+    let completed = r#"{"item":{"type":"commandExecution","id":"c","command":"make","status":"completed"}}"#;
+    keep(note(&mut codex, "item/completed", completed));
+    assert_eq!(last, Some(whole.clone()));
+    assert!(sent < 100 * whole.len(), "the work grows with the output, not with its square: {sent}");
+}
+
+#[test]
 fn compaction_and_warnings() {
     let mut codex = ready();
     let item = r#"{"item":{"type":"contextCompaction","id":"k"}}"#;
@@ -1084,7 +1113,7 @@ fn pictures_of_items_come_before_the_step_is_done() {
     assert_eq!(completed(&dynamic), vec![picture_bytes("d"), done("d")]);
     let many: Vec<Value> = (0..11).map(|_| json!({"type": "image", "data": png_base64()})).collect();
     let events = completed(&json!({"type": "mcpToolCall", "id": "m", "result": {"content": many}}));
-    assert_eq!(events.len(), 11, "ten pictures and the end of the step");
+    assert_eq!(events.len(), 12, "every picture and the end of the step");
     let text = json!([{"type": "image", "data": "aGVsbG8="}]);
     assert_eq!(completed(&json!({"type": "mcpToolCall", "id": "m", "result": {"content": text}})), vec![done("m")]);
 }

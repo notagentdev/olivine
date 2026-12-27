@@ -7,9 +7,8 @@ mod office;
 pub use ocr::Ocr;
 
 use std::fmt::Display;
-use std::fs::{self, File};
-use std::io::{self, Read};
 use std::path::Path;
+use std::{fs, io};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -33,8 +32,6 @@ pub fn kind_of(path: &Path) -> Option<Kind> {
 pub enum ExtractError {
     #[error(transparent)]
     Io(#[from] io::Error),
-    #[error("file is too large ({0} bytes)")]
-    TooLarge(u64),
     #[error("cannot read text: {0}")]
     Unreadable(String),
     #[error("text recognition models are missing")]
@@ -43,25 +40,15 @@ pub enum ExtractError {
     Download(String),
 }
 
-pub const MAX_BYTES: u64 = 50 * 1024 * 1024;
-
 pub fn extract(path: &Path, kind: Kind, ocr: Option<&Ocr>) -> Result<String, ExtractError> {
-    let metadata = fs::metadata(path)?;
-    if metadata.len() > MAX_BYTES {
-        return Err(ExtractError::TooLarge(metadata.len()));
-    }
-    if !metadata.is_file() {
+    if !fs::metadata(path)?.is_file() {
         return Err(io::Error::other("not a regular file").into());
     }
     if kind == Kind::Image && ocr.is_none() {
         return Err(ExtractError::NoModels);
     }
 
-    let mut bytes = Vec::new();
-    let len = File::open(path)?.take(MAX_BYTES + 1).read_to_end(&mut bytes)? as u64;
-    if len > MAX_BYTES {
-        return Err(ExtractError::TooLarge(len));
-    }
+    let bytes = fs::read(path)?;
     match kind {
         Kind::Pdf => pdf(&bytes),
         Kind::Docx => office::docx(&bytes),

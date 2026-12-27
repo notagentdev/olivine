@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use crate::{AgentKind, Change, Command, Doing, Event, Model, Picture, Request, Rights, StepKind, TurnEnd};
 
 /// The longest error that goes along, in characters.
-const ERROR_MAX: usize = 500;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Attached {
@@ -338,7 +337,7 @@ impl Conversation {
 
     fn begin(&mut self, message: String, attached: Vec<Attached>) -> String {
         if self.title.is_empty() {
-            self.title = message.lines().next().unwrap_or_default().trim().chars().take(60).collect();
+            self.title = message.lines().next().unwrap_or_default().trim().to_owned();
         }
         let attached = self.sent_with(&message, &attached);
         let text = compose(&message, &attached);
@@ -404,12 +403,11 @@ fn compose(message: &str, attached: &[Attached]) -> String {
     text
 }
 
-/// One error as one line of at most 500 characters. A widget may be a stranger's: its text cannot end the block.
+/// One error as one line. A widget may be a stranger's: its text cannot end the block.
 fn one_line(error: &str) -> String {
     error
         .replace("olivine-context", "olivine context")
         .chars()
-        .take(ERROR_MAX)
         .map(|character| if character == '\n' || character == '\r' { ' ' } else { character })
         .collect()
 }

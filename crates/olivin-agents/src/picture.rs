@@ -10,11 +10,6 @@ use sha2::{Digest, Sha256};
 
 use crate::{Event, Picture};
 
-/// The most a picture has, in bytes.
-pub(crate) const MAX_BYTES: usize = 10 * 1024 * 1024;
-/// The most pictures one step has.
-pub(crate) const MAX_PER_STEP: usize = 10;
-
 /// The kind of a picture by its first bytes, as file extension and type; `None`: no picture of PNG, JPEG, GIF, WebP.
 pub(crate) fn kind(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -30,19 +25,16 @@ pub(crate) fn kind(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
     }
 }
 
-/// `Event::Picture` of a step for each base64 text (or `data:` address) that is a picture; at most 10, and a text
-/// that is none, is wrong or is over 10 MB is left out.
+/// `Event::Picture` of a step for each base64 text (or `data:` address) that is a picture; a text that is none or is
+/// wrong is left out.
 pub(crate) fn events<'a>(id: &str, datas: impl IntoIterator<Item = &'a str>) -> Vec<Event> {
     let found = datas.into_iter().filter_map(|data| {
         let data = data.split_once(";base64,").map_or(data, |(_, data)| data).trim();
-        if data.len() > MAX_BYTES / 3 * 4 + 4 {
-            return None;
-        }
         let bytes = base64::engine::general_purpose::STANDARD.decode(data).ok()?;
-        let (_, mime) = kind(&bytes).filter(|_| bytes.len() <= MAX_BYTES)?;
+        let (_, mime) = kind(&bytes)?;
         Some(Picture::Bytes { mime: mime.to_owned(), bytes })
     });
-    found.take(MAX_PER_STEP).map(|picture| Event::Picture { id: id.to_owned(), picture }).collect()
+    found.map(|picture| Event::Picture { id: id.to_owned(), picture }).collect()
 }
 
 /// The `data` of the blocks of the type `image` in `content`, the form of MCP and of notagent-lite.
@@ -55,7 +47,7 @@ pub(crate) fn blocks(content: Option<&Value>) -> impl Iterator<Item = &str> {
 
 /// `Event::Picture` of a step for each file.
 pub(crate) fn files(id: &str, paths: impl IntoIterator<Item = PathBuf>) -> Vec<Event> {
-    let found = paths.into_iter().map(Picture::File).take(MAX_PER_STEP);
+    let found = paths.into_iter().map(Picture::File);
     found.map(|picture| Event::Picture { id: id.to_owned(), picture }).collect()
 }
 
@@ -79,7 +71,7 @@ impl Home {
 
     /// Below `data/pictures`, named by the hash of the bytes; a file that is there is not written again.
     fn write(&self, bytes: &[u8]) -> Option<PathBuf> {
-        let (extension, _) = kind(bytes).filter(|_| bytes.len() <= MAX_BYTES)?;
+        let (extension, _) = kind(bytes)?;
         let mut name = String::with_capacity(70);
         for byte in Sha256::digest(bytes) {
             let _ = write!(&mut name, "{byte:02x}");
@@ -96,12 +88,11 @@ impl Home {
         Some(path)
     }
 
-    /// A file that is a picture of 10 MB at most.
+    /// A file that is a picture.
     fn checked(&self, path: &Path) -> Option<PathBuf> {
         let path = self.folder.join(path);
         let file = std::fs::File::open(&path).ok()?;
-        let meta = file.metadata().ok()?;
-        if !meta.is_file() || meta.len() > MAX_BYTES as u64 {
+        if !file.metadata().ok()?.is_file() {
             return None;
         }
         let mut start = Vec::new();
@@ -153,16 +144,18 @@ mod tests {
     }
 
     #[test]
-    fn ten_pictures_at_most_and_none_over_10_mb() {
+    fn every_picture_of_a_step_and_of_any_size() {
         let one = b64(PNG);
-        assert_eq!(events("s", std::iter::repeat_n(one.as_str(), 11)).len(), MAX_PER_STEP);
+        assert_eq!(events("s", std::iter::repeat_n(one.as_str(), 25)).len(), 25);
+        assert_eq!(files("s", (0..25).map(|at| PathBuf::from(format!("{at}.png")))).len(), 25);
         let mut big = PNG.to_vec();
-        big.resize(MAX_BYTES + 1, 0);
-        let big = b64(&big);
-        assert!(events("s", [big.as_str()]).is_empty());
-        let mut limit = PNG.to_vec();
-        limit.resize(MAX_BYTES, 0);
-        assert_eq!(events("s", [b64(&limit).as_str()]).len(), 1);
+        big.resize(10 * 1024 * 1024 + 1, 0);
+        assert_eq!(events("s", [b64(&big).as_str()]).len(), 1);
+        let dir = tempfile::tempdir().expect("dir");
+        let home = Home { folder: dir.path().to_owned(), data: dir.path().join("data") };
+        std::fs::write(dir.path().join("big.png"), &big).expect("write");
+        assert!(home.checked(Path::new("big.png")).is_some());
+        assert!(home.write(&big).is_some());
     }
 
     #[test]

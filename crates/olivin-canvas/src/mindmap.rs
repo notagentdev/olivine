@@ -17,6 +17,8 @@ const BRANCH: &str = "olivinBranch";
 const ROOT: &str = "olivinMindMap";
 /// On a card whose branch is folded away.
 const FOLDED: &str = "olivinFolded";
+/// The user gave the card its width.
+const WIDTH: &str = "olivinWidth";
 
 /// From the side of a card to the side of the cards under it.
 pub const MIND_GAP_X: f32 = 60.0;
@@ -26,7 +28,7 @@ pub const MIND_GAP_Y: f32 = 16.0;
 pub const MIND_ROOT_GAP_Y: f32 = 28.0;
 /// The smallest card of a mind map, and the size of a new one before its text is measured.
 pub const MIND_MIN: Vec2 = Vec2::new(80.0, 40.0);
-/// A card of a mind map wraps its text at this width.
+/// A card of a mind map wraps its text at this width while the user gave it no width of its own.
 pub const MIND_MAX_WIDTH: f32 = 280.0;
 
 impl Edge {
@@ -49,6 +51,11 @@ impl Node {
     /// The cards under this one are folded away.
     pub fn mind_folded(&self) -> bool {
         flag(&self.extra, FOLDED)
+    }
+
+    /// The width the user gave the card, which its text does not change.
+    pub fn own_mind_width(&self) -> Option<f32> {
+        flag(&self.extra, WIDTH).then_some(self.width as f32)
     }
 }
 
@@ -158,6 +165,15 @@ impl CanvasDoc {
         set_flag(&mut node.extra, ROOT, root);
         if root {
             self.set_shape(id, Shape::Pill);
+        }
+    }
+
+    /// The card of a mind map keeps the width it has now: the user made it so.
+    pub fn keep_mind_width(&mut self, id: &str) {
+        if self.in_mind_map(id)
+            && let Some(node) = self.nodes.iter_mut().find(|node| node.id == id)
+        {
+            set_flag(&mut node.extra, WIDTH, true);
         }
     }
 

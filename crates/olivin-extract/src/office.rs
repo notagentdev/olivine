@@ -5,14 +5,11 @@ use calamine::{Reader, Xlsx};
 use quick_xml::{NsReader, escape::resolve_xml_entity, events::Event, name::ResolveResult};
 use zip::ZipArchive;
 
-use crate::{ExtractError, MAX_BYTES, unreadable};
+use crate::{ExtractError, unreadable};
 
 pub(crate) fn docx(bytes: &[u8]) -> Result<String, ExtractError> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(unreadable)?;
     let xml = archive.by_name("word/document.xml").map_err(unreadable)?;
-    if xml.size() > MAX_BYTES {
-        return Err(unreadable("word/document.xml is too large when decompressed"));
-    }
     let mut reader = NsReader::from_reader(BufReader::new(xml));
     reader.config_mut().expand_empty_elements = true;
     let mut buffer = Vec::new();

@@ -21,11 +21,6 @@ use ranking::{ALIASES, Fields, Ranked, TAGS, VocabularyMatches};
 #[cfg(test)]
 mod ranked_tests;
 
-/// How many bytes of a line a [`LineHit`] keeps, from the first match onwards
-/// and before it.
-const CUT_AFTER: usize = 200;
-const CUT_BEFORE: usize = 60;
-
 /// The order the notes of a search come in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SearchSort {
@@ -94,7 +89,7 @@ pub struct LineHit {
     pub line: u32,
     /// The byte offset of the line's start in the note.
     pub offset: usize,
-    /// The line without its line break, cut to about 200 bytes around the first match.
+    /// The whole line without its line break.
     pub text: String,
     /// The term occurrences in `text`, as byte ranges.
     pub matches: Vec<Range<usize>>,
@@ -469,7 +464,7 @@ fn hits(note: &Note, terms: &[TextTerm], budget: &Budget) -> Vec<LineHit> {
         for term in terms {
             term.push_ranges(text, lower, &mut ranges, budget);
         }
-        let Some(hit) = line_hit_from(u32::try_from(index).unwrap_or(u32::MAX), offset, text, lower, ranges) else {
+        let Some(hit) = line_hit_from(u32::try_from(index).unwrap_or(u32::MAX), offset, text, ranges) else {
             continue;
         };
         hits.push(hit);
@@ -478,40 +473,12 @@ fn hits(note: &Note, terms: &[TextTerm], budget: &Budget) -> Vec<LineHit> {
 }
 
 /// [`line_hit`] for byte ranges that are already found in `lower`.
-pub(crate) fn line_hit_from(
-    line: u32,
-    offset: usize,
-    text: &str,
-    lower: &str,
-    mut ranges: Vec<Range<usize>>,
-) -> Option<LineHit> {
+pub(crate) fn line_hit_from(line: u32, offset: usize, text: &str, mut ranges: Vec<Range<usize>>) -> Option<LineHit> {
+    if ranges.is_empty() {
+        return None;
+    }
     ranges.sort_by_key(|range| (range.start, range.end));
-    let first = ranges.first()?.start;
-    let from = boundary_down(lower, first.saturating_sub(CUT_BEFORE));
-    let to = boundary_up(lower, first.saturating_add(CUT_AFTER).min(lower.len()));
-    let matches = ranges
-        .iter()
-        .filter(|range| range.start >= from && range.end <= to)
-        .map(|range| (range.start - from)..(range.end - from))
-        .collect();
-    let text = text.get(from..to).unwrap_or_default().to_string();
-    Some(LineHit { line, offset, text, matches })
-}
-
-/// `offset`, moved back to the nearest character boundary of `text`.
-fn boundary_down(text: &str, mut offset: usize) -> usize {
-    while offset > 0 && !text.is_char_boundary(offset) {
-        offset -= 1;
-    }
-    offset
-}
-
-/// `offset`, moved forward to the nearest character boundary of `text`.
-fn boundary_up(text: &str, mut offset: usize) -> usize {
-    while offset < text.len() && !text.is_char_boundary(offset) {
-        offset += 1;
-    }
-    offset
+    Some(LineHit { line, offset, text: text.to_owned(), matches: ranges })
 }
 
 #[cfg(test)]
@@ -635,16 +602,14 @@ mod tests {
     }
 
     #[test]
-    fn long_lines_are_cut_on_a_character_boundary() {
+    fn a_long_line_is_kept_whole_with_all_its_matches() {
         let filler = "ä".repeat(400);
-        let text = format!("{filler} harbor {filler}");
+        let text = format!("{filler} harbor {filler} harbor {filler}");
         let index = index(&[("a.md", &text)]);
         let hit = index.search("harbor", 10).first().and_then(|result| result.lines.first()).cloned().unwrap();
-        assert!(hit.text.len() < text.len());
-        assert!(hit.text.chars().count() > 0);
-        assert!(hit.text.len() <= CUT_BEFORE + CUT_AFTER + 2, "cut to {} bytes", hit.text.len());
-        let range = hit.matches.first().cloned().unwrap();
-        assert_eq!(hit.text.get(range).map(|found| found.to_string()), Some("harbor".to_string()));
+        assert_eq!(hit.text, text);
+        let found: Vec<_> = hit.matches.iter().filter_map(|range| hit.text.get(range.clone())).collect();
+        assert_eq!(found, ["harbor", "harbor"]);
     }
 
     #[test]

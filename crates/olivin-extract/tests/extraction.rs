@@ -5,7 +5,7 @@ use std::io::Write as _;
 use std::path::Path;
 
 use image::{Rgb, RgbImage};
-use olivin_extract::{ExtractError, Kind, MAX_BYTES, Ocr, extract, kind_of};
+use olivin_extract::{ExtractError, Kind, Ocr, extract, kind_of};
 use tempfile::tempdir;
 use zip::write::SimpleFileOptions;
 
@@ -211,14 +211,19 @@ fn word_ignores_text_cdata_and_entities_outside_paragraphs() {
     assert_eq!(extract(&path, Kind::Docx, None).unwrap(), "猫 & 犬");
 }
 
+/// More than the 50 MB a file could have before.
+const LARGE: usize = 50 * 1024 * 1024 + 1;
+
 #[test]
-fn word_rejects_oversized_decompressed_xml() {
+fn word_reads_more_than_50_megabytes_of_xml() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("large.docx");
-    zip_file(&path, &[("word/document.xml", &" ".repeat(MAX_BYTES as usize + 1))]).unwrap();
-    assert!(
-        matches!(extract(&path, Kind::Docx, None), Err(ExtractError::Unreadable(reason)) if reason.contains("too large"))
+    let xml = format!(
+        r#"<w:document xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main">{}<w:p><w:t>found</w:t></w:p></w:document>"#,
+        " ".repeat(LARGE)
     );
+    zip_file(&path, &[("word/document.xml", &xml)]).unwrap();
+    assert_eq!(extract(&path, Kind::Docx, None).unwrap(), "found");
 }
 
 #[test]
@@ -231,12 +236,19 @@ fn truncated_word_paragraph_does_not_return_partial_text() {
 }
 
 #[test]
-fn rejects_sparse_file_over_the_limit() {
+fn reads_a_file_of_more_than_50_megabytes() {
     let dir = tempdir().unwrap();
-    let path = dir.path().join("large.pdf");
-    let size = MAX_BYTES + 1;
-    File::create(&path).unwrap().set_len(size).unwrap();
-    assert!(matches!(extract(&path, Kind::Pdf, None), Err(ExtractError::TooLarge(bytes)) if bytes == size));
+    let path = dir.path().join("large.docx");
+    let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
+    let stored = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    zip.start_file("word/media/film.bin", stored).unwrap();
+    zip.write_all(&vec![0; LARGE]).unwrap();
+    zip.start_file("word/document.xml", stored).unwrap();
+    let xml = r#"<w:p xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main"><w:t>found</w:t></w:p>"#;
+    zip.write_all(xml.as_bytes()).unwrap();
+    zip.finish().unwrap();
+    assert!(fs::metadata(&path).unwrap().len() > LARGE as u64);
+    assert_eq!(extract(&path, Kind::Docx, None).unwrap(), "found");
 }
 
 #[test]

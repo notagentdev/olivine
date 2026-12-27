@@ -14,22 +14,6 @@ pub const EXTENSION: &str = "widget";
 pub const FOLDER: &str = "Widgets";
 /// The state of a widget that is not opened with a name.
 pub const DEFAULT_STATE: &str = "default";
-/// The largest file of a widget that is run, in bytes.
-pub const HTML_MAX: usize = 2 * 1024 * 1024;
-/// The largest state file, in bytes.
-pub const STATE_MAX: usize = 1024 * 1024;
-/// The largest value of `olivine.send`, in bytes of JSON.
-pub const SEND_MAX: usize = 64 * 1024;
-/// The largest body of an answer to `fetch`, in bytes.
-pub const FETCH_MAX: usize = 10 * 1024 * 1024;
-/// The longest line of an error, in characters.
-pub const ERROR_MAX: usize = 2000;
-/// The longest title of an alert, in characters.
-pub const ALERT_TITLE_MAX: usize = 100;
-/// The longest text of an alert, in characters.
-pub const ALERT_TEXT_MAX: usize = 300;
-/// The longest key of an alert, in characters.
-pub const ALERT_KEY_MAX: usize = 100;
 /// How to write a widget, for the agents.
 pub const GUIDE: &str = include_str!("guide.md");
 
@@ -95,9 +79,6 @@ impl States {
         }
         let mut next = self.clone();
         next.0.insert(name.to_owned(), state);
-        if next.to_text().len() > STATE_MAX {
-            return Err("The saved data of the widget would be larger than 1 MB".to_owned());
-        }
         *self = next;
         Ok(())
     }
@@ -211,25 +192,11 @@ pub struct Reply {
     pub body: String,
 }
 
-/// The message in `text`; `None` for anything else or anything too large.
+/// The message in `text`; `None` for anything else.
 pub fn message(text: &str) -> Option<Message> {
-    if text.len() > STATE_MAX + SEND_MAX {
-        return None;
-    }
     match serde_json::from_str(text).ok()? {
-        Message::Send { value, .. } if value.to_string().len() > SEND_MAX => None,
         Message::Wheel { dx, dy } if !dx.is_finite() || !dy.is_finite() => None,
-        Message::Error { text } => Some(Message::Error { text: text.chars().take(ERROR_MAX).collect() }),
         Message::Alert { alert, .. } if alert.text.trim().is_empty() => None,
-        Message::Alert { id, alert } => {
-            let cut = |text: String, max: usize| text.chars().take(max).collect::<String>();
-            let alert = Alert {
-                title: alert.title.map(|title| cut(title, ALERT_TITLE_MAX)),
-                text: cut(alert.text, ALERT_TEXT_MAX),
-                key: alert.key.map(|key| cut(key, ALERT_KEY_MAX)),
-            };
-            Some(Message::Alert { id, alert })
-        }
         message => Some(message),
     }
 }
@@ -293,11 +260,21 @@ mod tests {
     }
 
     #[test]
-    fn a_state_past_the_limit_is_refused_and_changes_nothing() {
+    fn a_state_of_more_than_a_megabyte_is_kept() {
         let mut states = States::default();
-        let op = Op::Set { set: vec!["a".into()], to: Value::String("x".repeat(STATE_MAX)) };
-        assert!(states.change("default", &[op]).is_err());
-        assert_eq!(states, States::default());
+        let long = "x".repeat(2 * 1024 * 1024);
+        let op = Op::Set { set: vec!["a".into()], to: Value::String(long.clone()) };
+        states.change("default", &[op]).unwrap();
+        assert_eq!(states.get("default"), json!({ "a": long }));
+    }
+
+    #[test]
+    fn a_message_of_any_size_is_read() {
+        let long = "x".repeat(2 * 1024 * 1024);
+        let send = json!({"kind": "send", "id": 1, "value": long}).to_string();
+        assert_eq!(message(&send), Some(Message::Send { id: 1, value: Value::String(long.clone()) }));
+        let change = json!({"kind": "change", "id": 2, "ops": [{"set": ["a"], "to": long}]}).to_string();
+        assert!(matches!(message(&change), Some(Message::Change { id: 2, .. })));
     }
 
     #[test]
@@ -327,7 +304,7 @@ mod tests {
     }
 
     #[test]
-    fn an_alert_and_a_background_request_are_read_and_the_texts_cut() {
+    fn an_alert_and_a_background_request_are_read_whole() {
         let alert = r#"{"kind":"alert","id":1,"alert":{"title":"T","text":"Above","key":"k"}}"#;
         let expected = Alert { title: Some("T".into()), text: "Above".into(), key: Some("k".into()) };
         assert_eq!(message(alert), Some(Message::Alert { id: 1, alert: expected }));
@@ -340,11 +317,7 @@ mod tests {
             "é".repeat(500),
             "é".repeat(500)
         );
-        let expected = Alert {
-            title: Some("é".repeat(ALERT_TITLE_MAX)),
-            text: "é".repeat(ALERT_TEXT_MAX),
-            key: Some("é".repeat(ALERT_KEY_MAX)),
-        };
+        let expected = Alert { title: Some("é".repeat(500)), text: "é".repeat(500), key: Some("é".repeat(500)) };
         assert_eq!(message(&long), Some(Message::Alert { id: 3, alert: expected }));
         for text in [
             r#"{"kind":"alert","id":4,"alert":{"text":""}}"#,
@@ -373,6 +346,6 @@ mod tests {
         assert_eq!(message("x"), None);
         assert_eq!(message(r#"{"kind":"wheel","dx":0,"dy":1e300}"#), None);
         let long = format!(r#"{{"kind":"error","text":"{}"}}"#, "x".repeat(5000));
-        assert_eq!(message(&long), Some(Message::Error { text: "x".repeat(ERROR_MAX) }));
+        assert_eq!(message(&long), Some(Message::Error { text: "x".repeat(5000) }));
     }
 }

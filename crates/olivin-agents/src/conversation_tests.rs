@@ -74,8 +74,7 @@ Its state is the file Widgets/Trip.widget.json\n</olivine-context>\n\nFix it"
     );
     conversation.apply(Event::TurnEnded(TurnEnd::Done));
     let text = conversation.ask("Long".into(), vec![widget(&[&long])]).unwrap();
-    assert!(text.contains(&format!("- {}\n", "x".repeat(500))), "cut to 500 characters: {text}");
-    assert!(!text.contains(&"x".repeat(501)));
+    assert!(text.contains(&format!("- {long}\n")), "the whole error: {text}");
 }
 
 #[test]
@@ -123,4 +122,12 @@ fn a_change_by_a_command_joins_the_change_of_the_same_file() {
     conversation.apply(Event::Changed(vec![change("b", "c")]));
     assert_eq!(conversation.turns[0].steps[0].output, "one two");
     assert_eq!(conversation.turns[0].changes, [change("a", "c")]);
+}
+
+#[test]
+fn the_title_is_the_whole_first_line_of_the_first_message() {
+    let mut conversation = Conversation::new(AgentKind::ClaudeCode);
+    let first = "Compare the notes of the last three journeys ".repeat(4);
+    conversation.ask(format!("{first}\nand more"), Vec::new());
+    assert_eq!(conversation.title, first.trim());
 }

@@ -54,6 +54,10 @@ fn dimension(points: f32) -> f32 {
 }
 
 impl Layout {
+    /// The sizes between which places and pictures can still be computed.
+    pub const MIN_SCALE: f32 = 0.01;
+    pub const MAX_SCALE: f32 = 64.0;
+
     /// Fit uses one scale for the document so scrolling never changes the zoom.
     pub fn new(pages: &[PageInfo], viewport: Vec2, spread: Spread, zoom: Zoom) -> Self {
         let cover = usize::from(spread == Spread::EvenLeft && !pages.is_empty());
@@ -70,7 +74,7 @@ impl Layout {
                 if z.is_nan() {
                     1.0
                 } else {
-                    z.clamp(0.25, 5.0)
+                    z.clamp(Self::MIN_SCALE, Self::MAX_SCALE)
                 }
             }
             Zoom::FitWidth | Zoom::FitHeight => rows
@@ -96,11 +100,13 @@ impl Layout {
     }
 
     pub fn zoom_in(&self) -> Zoom {
-        Zoom::Scale(((self.scale * 4.0).floor() + 1.0).clamp(1.0, 20.0) / 4.0)
+        let next = ((self.scale * 4.0).floor() + 1.0) / 4.0;
+        Zoom::Scale(if self.scale < 0.25 { (self.scale * 2.0).min(0.25) } else { next.min(Self::MAX_SCALE) })
     }
 
     pub fn zoom_out(&self) -> Zoom {
-        Zoom::Scale(((self.scale * 4.0).ceil() - 1.0).clamp(1.0, 20.0) / 4.0)
+        let next = ((self.scale * 4.0).ceil() - 1.0) / 4.0;
+        Zoom::Scale(if self.scale <= 0.25 { (self.scale / 2.0).max(Self::MIN_SCALE) } else { next })
     }
 
     pub fn page(&self, index: usize) -> Option<Rect> {
@@ -236,8 +242,14 @@ mod layout_tests {
         assert_eq!(fit.scale, 1.1);
         assert_eq!(fit.zoom_in(), Zoom::Scale(1.25));
         assert_eq!(fit.zoom_out(), Zoom::Scale(1.0));
-        assert_eq!(layout(Zoom::Scale(9.0)).zoom_in(), Zoom::Scale(5.0));
-        assert_eq!(layout(Zoom::Scale(0.0)).zoom_out(), Zoom::Scale(0.25));
+        assert_eq!(layout(Zoom::Scale(9.0)).scale, 9.0);
+        assert_eq!(layout(Zoom::Scale(9.0)).zoom_in(), Zoom::Scale(9.25));
+        assert_eq!(layout(Zoom::Scale(0.1)).scale, 0.1);
+        assert!(layout(Zoom::Scale(0.0)).scale > 0.0);
+        // Below a quarter a step halves or doubles the size.
+        assert_eq!(layout(Zoom::Scale(0.25)).zoom_out(), Zoom::Scale(0.125));
+        assert_eq!(layout(Zoom::Scale(0.1)).zoom_in(), Zoom::Scale(0.2));
+        assert_eq!(layout(Zoom::Scale(0.2)).zoom_in(), Zoom::Scale(0.25));
     }
 
     #[test]

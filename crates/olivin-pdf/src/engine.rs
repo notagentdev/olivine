@@ -17,7 +17,6 @@ use crate::{Annotation, Destination, Glyph, LinkTarget, OutlineItem, PageInfo, P
 pub enum OpenError {
     Encrypted,
     Damaged(String),
-    TooLarge,
 }
 
 #[derive(Debug)]
@@ -38,9 +37,6 @@ pub struct Document {
 
 impl Document {
     pub fn open(bytes: Vec<u8>, password: Option<&str>) -> Result<Self, OpenError> {
-        if bytes.len() > 200 * 1024 * 1024 {
-            return Err(OpenError::TooLarge);
-        }
         let password = password.unwrap_or_default();
         let pdf = Pdf::new_with_password(bytes, password).map_err(|error| match error {
             LoadPdfError::Decryption(_) => OpenError::Encrypted,

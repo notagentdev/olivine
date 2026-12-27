@@ -102,8 +102,11 @@ fn rotated_crop_labels_pixels_and_glyphs_agree() {
 }
 
 #[test]
-fn oversized_documents_are_rejected_before_parsing() {
-    assert!(matches!(Document::open(vec![0; 200 * 1024 * 1024 + 1], None), Err(OpenError::TooLarge)));
+fn a_document_of_more_than_200_megabytes_opens() {
+    let mut pdf = fixture();
+    pdf.add_object(Stream::new(dictionary! {}, vec![b' '; 200 * 1024 * 1024 + 1]));
+    let doc = Document::open(bytes(pdf).unwrap(), None).unwrap();
+    assert_eq!(doc.page_count(), 2);
 }
 
 #[test]

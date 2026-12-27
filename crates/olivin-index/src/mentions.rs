@@ -90,8 +90,7 @@ fn mentions_of(note: &Note, names: &[Vec<String>], ranges: &mut Vec<Range<usize>
             continue;
         }
         count = count.saturating_add(u32::try_from(ranges.len()).unwrap_or(u32::MAX));
-        if let Some(hit) =
-            line_hit_from(u32::try_from(number).unwrap_or(u32::MAX), start, text, lower, std::mem::take(ranges))
+        if let Some(hit) = line_hit_from(u32::try_from(number).unwrap_or(u32::MAX), start, text, std::mem::take(ranges))
         {
             lines.push(hit);
         }
