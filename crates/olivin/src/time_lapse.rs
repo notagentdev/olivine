@@ -329,10 +329,10 @@ impl Workspace {
 
     /// The graph view of the graph tab, if there is one.
     fn graph_tab_view(&self) -> Option<Entity<GraphView>> {
-        self.tabs.iter().find_map(|tab| match &tab.kind {
+        match &self.tabs.get(self.index_of(&super::Target::Graph)?)?.kind {
             TabKind::Graph(view) => Some(view.clone()),
             _ => None,
-        })
+        }
     }
 
     /// Opens the graph when it is not the active tab, and starts the animation.

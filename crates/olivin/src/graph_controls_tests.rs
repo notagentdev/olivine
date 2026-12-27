@@ -677,3 +677,31 @@ fn a_file_without_the_switches_has_them_all_on(cx: &mut TestAppContext) {
     click(cx, "graph-note");
     assert_eq!(ids(cx, &workspace(cx, &root)), ["a.md", "b.md", "c.md"], "a value that is no flag is on");
 }
+
+#[gpui::test]
+fn duplicate_graph_keeps_both_views_in_sync_and_closes_independently(cx: &mut TestAppContext) {
+    let fixture = vault();
+    let (ws, cx) = open(cx, &fixture);
+    let first = graph_of(cx, &ws);
+    crate::ui_tests::right_click(cx, "tab-0-label");
+    let labels = ws.read_with(cx, |ws, _| ws.tab_menu_labels_for_test());
+    let index = labels.iter().position(|label| *label == "Duplicate to the right").unwrap();
+    click(cx, &format!("tab-menu-item-{index}"));
+    repaint(cx);
+    let second = graph_of(cx, &ws);
+    assert_ne!(first, second);
+    assert_eq!(ws.read_with(cx, |ws, _| ws.groups_for_test().1), [vec!["Graph"], vec!["Graph"]]);
+    click(cx, "graph-arrows");
+    repaint(cx);
+    cx.read(|app| {
+        assert!(first.read(app).display().arrows);
+        assert!(second.read(app).display().arrows);
+    });
+    click(cx, "group-0-tab-0-label");
+    repaint(cx);
+    assert_eq!(graph_of(cx, &ws), first);
+    cx.simulate_keystrokes("secondary-w");
+    repaint(cx);
+    assert_eq!(graph_of(cx, &ws), second);
+    assert!(display(cx, &ws).arrows);
+}

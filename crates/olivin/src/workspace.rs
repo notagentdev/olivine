@@ -1105,7 +1105,7 @@ impl Workspace {
 
     /// Shows the graph, or activates it when it is already open.
     pub fn open_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(index) = position(&self.tabs, &Target::Graph) {
+        if let Some(index) = self.tab_of(&Target::Graph) {
             return self.activate(index, window, cx);
         }
         if let Some((kind, save)) = self.build_view(&Target::Graph, false, window, cx) {
@@ -1430,10 +1430,7 @@ impl Workspace {
         let bar = self.graph_bar.clone();
         let (settings, mode, depth) = (self.graph_settings.clone(), self.graph_mode, self.graph_depth);
         bar.update(cx, |bar, cx| bar.set_state(settings, mode, depth, centre, cx));
-        if let Some(index) = self.index_of(&Target::Graph)
-            && let Some(Tab { kind: TabKind::Graph(view), .. }) = self.tabs.get(index)
-        {
-            let view = view.clone();
+        for view in self.graph_views() {
             let id = file.as_ref().map(|path| path.as_str().to_string());
             view.update(cx, |view, cx| view.set_highlighted(id, cx));
         }
@@ -1510,13 +1507,25 @@ impl Workspace {
         self.refresh_unlinked(true, cx);
     }
 
-    /// Rebuilds the graph of the open graph tab, timing it under `OLIVIN_PERF`.
+    fn graph_views(&self) -> impl Iterator<Item = &Entity<GraphView>> {
+        self.tabs.iter().filter_map(|tab| match &tab.kind {
+            TabKind::Graph(view) => Some(view),
+            _ => None,
+        })
+    }
+
+    /// The graph data is shared, but every view owns its simulation and camera.
     fn set_graph(&mut self, cx: &mut Context<Self>) {
-        let Some(index) = self.index_of(&Target::Graph) else { return };
-        let Some(Tab { kind: TabKind::Graph(view), .. }) = self.tabs.get(index) else { return };
-        let view = view.clone();
+        let mut views = self.graph_views().cloned().collect::<Vec<_>>();
+        let Some(first) = views.pop() else { return };
         let graph = self.graph_data();
-        self.set_graph_view(&view, graph, cx);
+        for other in views {
+            other.update(cx, |view, cx| view.set_graph(graph.clone(), cx));
+        }
+        self.set_graph_view(&first, graph, cx);
+        if self.graph_views().nth(1).is_some() {
+            self.show_groups(cx);
+        }
     }
 
     /// Gives the graph view `graph` and remembers what it depends on.
@@ -1572,14 +1581,13 @@ impl Workspace {
 
     /// Gives the display and the forces to the graph view on screen.
     fn apply_graph_look(&mut self, cx: &mut Context<Self>) {
-        let Some(index) = self.index_of(&Target::Graph) else { return };
-        let Some(Tab { kind: TabKind::Graph(view), .. }) = self.tabs.get(index) else { return };
-        let view = view.clone();
         let (display, forces) = (self.graph_settings.display, self.graph_settings.forces);
-        view.update(cx, |view, cx| {
-            view.set_display(display, cx);
-            view.set_forces(forces, cx);
-        });
+        for view in self.graph_views() {
+            view.update(cx, |view, cx| {
+                view.set_display(display, cx);
+                view.set_forces(forces, cx);
+            });
+        }
     }
 
     /// Shows the notes `term` matches, and what they link to, 200 ms after the last
@@ -1795,11 +1803,13 @@ impl Workspace {
 
     /// Gives the graph view the nodes of every group.
     fn show_groups(&mut self, cx: &mut Context<Self>) {
-        let Some(index) = self.index_of(&Target::Graph) else { return };
-        let Some(Tab { kind: TabKind::Graph(view), .. }) = self.tabs.get(index) else { return };
-        let view = view.clone();
+        let mut views = self.graph_views();
+        let Some(first) = views.next() else { return };
         let groups = self.group_nodes(cx);
-        view.update(cx, |view, cx| view.set_groups(groups, cx));
+        for other in views {
+            other.update(cx, |view, cx| view.set_groups(groups.clone(), cx));
+        }
+        first.update(cx, |view, cx| view.set_groups(groups, cx));
     }
 
     /// The nodes of every group, in the group's colour of the theme in use.
@@ -4820,12 +4830,12 @@ impl Workspace {
             .collect()
     }
 
-    /// The graph view, whichever tab it is in.
+    /// Prefer the focused graph when there are two.
     pub(crate) fn graph_for_test(&self) -> Option<&Entity<GraphView>> {
-        self.tabs.iter().find_map(|tab| match &tab.kind {
+        match &self.tabs.get(self.index_of(&Target::Graph)?)?.kind {
             TabKind::Graph(view) => Some(view),
             _ => None,
-        })
+        }
     }
 
     /// The links panel.

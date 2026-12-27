@@ -367,6 +367,7 @@ fn normalize<T>(items: &mut [T], weight: impl Fn(&mut T) -> &mut f32) {
 enum TabMenuAction {
     DuplicateNote,
     LinkScroll,
+    DuplicateGraph,
     Split(Direction),
     Move(Direction),
     Pin,
@@ -470,6 +471,7 @@ impl Workspace {
                     index
                 } else {
                     if !web
+                        && target != Target::Graph
                         && !target.path().is_some_and(|path| path.kind() == FileKind::Note)
                         && position(&self.tabs, &target).is_some()
                     {
@@ -861,7 +863,9 @@ impl Workspace {
                 !std::ptr::eq(peer, tab) && peer.target == tab.target && matches!(&peer.kind, TabKind::Note(_))
             });
         let label = if tab.linked_scroll { "Unlink scrolling" } else { "Link scrolling" };
-        tab_menu_items(&tab.target, tab.pinned).chain(toggle.then_some((label, TabMenuAction::LinkScroll)))
+        tab_menu_items(&tab.target, tab.pinned)
+            .chain(toggle.then_some((label, TabMenuAction::LinkScroll)))
+            .chain((tab.target == Target::Graph).then_some(("Duplicate to the right", TabMenuAction::DuplicateGraph)))
     }
 
     pub(super) fn tab_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -876,6 +880,12 @@ impl Workspace {
                     match action {
                         TabMenuAction::Split(direction) => this.move_to_group(index, direction, true, window, cx),
                         TabMenuAction::Move(direction) => this.move_to_group(index, direction, false, window, cx),
+                        TabMenuAction::DuplicateGraph => {
+                            if let Some((kind, save)) = this.build_view(&Target::Graph, false, window, cx) {
+                                let destination = this.groups.insert(group, Direction::Right, window, cx);
+                                this.push_tab(Target::Graph, kind, save, destination, window, cx);
+                            }
+                        }
                         TabMenuAction::LinkScroll => this.toggle_linked_scroll(index, cx),
                         TabMenuAction::DuplicateNote => this.duplicate_note(index, group, window, cx),
                         TabMenuAction::Present => {
@@ -1074,6 +1084,21 @@ impl Workspace {
         self.scroll_group_row(row, "group-strips")
     }
 
+    fn graph_controls_group(&self) -> Option<GroupId> {
+        self.groups
+            .ordered
+            .iter()
+            .filter(|group| {
+                group
+                    .active
+                    .and_then(|local| self.tab_index(group.id, local))
+                    .and_then(|index| self.tabs.get(index))
+                    .is_some_and(|tab| matches!(tab.kind, TabKind::Graph(_)))
+            })
+            .max_by_key(|group| group.id == self.groups.focused)
+            .map(|group| group.id)
+    }
+
     fn group_document(
         &self,
         group: &Group,
@@ -1100,7 +1125,9 @@ impl Workspace {
             TabKind::File(view) => Some(view.clone().into_any_element()),
             TabKind::Parked => None,
         });
-        let graph = matches!(tab, Some(Tab { kind: TabKind::Graph(_), .. }));
+        // The controls belong to the focused graph when several graphs are visible.
+        let graph =
+            matches!(tab, Some(Tab { kind: TabKind::Graph(_), .. })) && self.graph_controls_group() == Some(group.id);
         let selector = if self.groups.is_split() { format!("group-{index}-document") } else { "document".to_string() };
         let body = self
             .tab_drag
