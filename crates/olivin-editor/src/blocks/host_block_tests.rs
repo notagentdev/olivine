@@ -51,7 +51,7 @@ fn test_box(cx: &mut TestAppContext) -> (HostView, Rc<Probe>) {
     let probe = Rc::new(Probe::default());
     let measured = probe.clone();
     let view = cx.update(|app: &mut App| app.new(|cx| BoxView { probe: measured, focus: cx.focus_handle() }));
-    (HostView { view: view.into(), height: px(HEIGHT) }, probe)
+    (HostView { view: view.into(), height: px(HEIGHT), fit: None }, probe)
 }
 
 fn draw(view: &Entity<Editor>, probe: &Probe, cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
@@ -302,4 +302,48 @@ fn an_embedded_note_keeps_its_blocks_as_code(cx: &mut TestAppContext) {
     });
     assert_eq!(draw(&editor, &probe, cx), None);
     assert_eq!(shown(&child, 2, cx).0.as_deref(), Some("rows"));
+}
+
+/// A box whose content is this high.
+struct Tall(Rc<Cell<f32>>);
+
+impl Render for Tall {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(div().h(px(self.0.get())))
+    }
+}
+
+#[gpui::test]
+fn a_view_that_fits_is_as_high_as_its_content_and_keeps_its_height_for_the_next_answer(cx: &mut TestAppContext) {
+    for (source, fence) in [(EMBED, false), (BLOCK, true)] {
+        let (editor, cx) = open(source, cx);
+        let content = Rc::new(Cell::new(700.));
+        let answer = |cx: &mut VisualTestContext| {
+            let content = content.clone();
+            let view = cx.update(|_, app| app.new(|_| Tall(content)));
+            HostView { view: view.into(), height: px(100.), fit: Some(px(50.)) }
+        };
+        let set = |answer: HostView, cx: &mut VisualTestContext| {
+            if fence { host_block(&editor, answer, cx) } else { embed(&editor, Embed::View(answer), cx) }
+        };
+        let row = editor.read_with(cx, |editor, _| {
+            editor.text().lines().position(|line| line.starts_with("![[") || line.starts_with("```")).unwrap()
+        });
+        let first = answer(cx);
+        set(first, cx);
+        paint(&editor, cx);
+        paint(&editor, cx);
+        assert_eq!(shown(&editor, row, cx).1, px(700.), "{source}");
+        content.set(20.);
+        paint(&editor, cx);
+        paint(&editor, cx);
+        assert_eq!(shown(&editor, row, cx).1, px(50.), "never lower than the least height");
+        content.set(900.);
+        paint(&editor, cx);
+        paint(&editor, cx);
+        let next = answer(cx);
+        set(next, cx);
+        paint(&editor, cx);
+        assert_eq!(shown(&editor, row, cx).1, px(900.), "a new answer does not move the text");
+    }
 }

@@ -268,16 +268,13 @@ fn a_command_another_tool_and_a_failed_step_have_output() {
 }
 
 #[test]
-fn the_output_has_no_control_sequences_and_ends_at_most_output_max() {
+fn the_output_has_no_control_sequences_and_is_whole() {
     assert_eq!(
         claude::output_text("\u{1b}[31mred\u{1b}[0m \u{1b}]0;title\u{7}a\u{1b}]8;;x\u{1b}\\b\u{1b}(Bc\r\n\td\u{8}"),
         "red abc\n\td"
     );
-    // One byte too many falls in the middle of the first "é": the cut moves to the next character.
-    let long = format!("{}!", "é".repeat(OUTPUT_MAX / 2));
-    let text = claude::output_text(&long);
-    assert_eq!(text.len(), OUTPUT_MAX - 1);
-    assert!(text.starts_with('é') && text.ends_with("é!"));
+    let long = format!("{}!", "é".repeat(100_000));
+    assert_eq!(claude::output_text(&long), long);
     assert_eq!(claude::output_text("short"), "short");
 }
 
@@ -518,7 +515,7 @@ fn the_text_that_is_sent_with_attached_lines() {
     assert_eq!(conversation.title, "Which notes back this up?");
     let mut plain = Conversation::new(AgentKind::ClaudeCode);
     assert_eq!(plain.ask("x".repeat(80), Vec::new()), Some("x".repeat(80)));
-    assert_eq!(plain.title.chars().count(), 60);
+    assert_eq!(plain.title.chars().count(), 80);
 }
 
 #[test]
@@ -1034,7 +1031,7 @@ fn claude_pictures_come_before_the_step_is_done() {
 }
 
 #[test]
-fn claude_leaves_out_what_is_no_picture_and_keeps_ten() {
+fn claude_leaves_out_what_is_no_picture_and_keeps_every_other() {
     let mut claude = Claude::default();
     let wrong = json!({"type": "image", "source": {"type": "base64", "data": "no base64!"}});
     let text = json!({"type": "image", "source": {"type": "base64", "data": "aGVsbG8="}});
@@ -1042,14 +1039,14 @@ fn claude_leaves_out_what_is_no_picture_and_keeps_ten() {
     let events = events_of(&mut claude, &picture_line(json!([wrong, text, url])));
     assert_eq!(events, vec![Event::StepDone { id: "t1".into(), ok: true, change: None }]);
     let events = events_of(&mut claude, &picture_line(Value::Array(vec![png_block(); 11])));
-    assert_eq!(events.len(), 11, "ten pictures and the end of the step");
+    assert_eq!(events.len(), 12, "every picture and the end of the step");
     let mut big = crate::picture::TEST_PNG.to_vec();
     big.resize(10 * 1024 * 1024 + 1, 0);
     use base64::Engine;
     let data = base64::engine::general_purpose::STANDARD.encode(&big);
     let big = json!({"type": "image", "source": {"type": "base64", "data": data}});
     let events = events_of(&mut claude, &picture_line(json!([big])));
-    assert_eq!(events.len(), 1, "one over 10 MB is left out");
+    assert_eq!(events.len(), 2, "also one over 10 MB");
 }
 
 #[test]

@@ -1777,9 +1777,9 @@ fn pictures_of_a_tool_come_before_the_step_is_done() {
     let bad = [json!({"type": "image", "data": "no base64!"}), json!({"type": "image", "data": "aGVsbG8="})];
     assert_eq!(lines(&mut driver, &[end(json!(bad))]), done, "no picture, wrong base64");
     let many = vec![json!({"type": "image", "data": png}); 11];
-    assert_eq!(lines(&mut driver, &[end(Value::Array(many))]).len(), 11, "ten pictures and the end");
+    assert_eq!(lines(&mut driver, &[end(Value::Array(many))]).len(), 12, "every picture and the end");
     let mut big = crate::picture::TEST_PNG.to_vec();
     big.resize(10 * 1024 * 1024 + 1, 0);
     let big = base64::engine::general_purpose::STANDARD.encode(&big);
-    assert_eq!(lines(&mut driver, &[end(json!([{"type": "image", "data": big}]))]), done);
+    assert_eq!(lines(&mut driver, &[end(json!([{"type": "image", "data": big}]))]).len(), 2, "also one over 10 MB");
 }

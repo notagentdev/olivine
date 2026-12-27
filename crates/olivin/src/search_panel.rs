@@ -10,15 +10,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding, Render, ScrollStrategy,
-    SharedString, Stateful, Subscription, UniformListScrollHandle, WeakEntity, Window, actions, deferred, div,
-    prelude::*, px, relative, uniform_list,
+    AnyView, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle, KeyBinding,
+    Pixels, Render, ScrollStrategy, SharedString, Stateful, StyledText, Subscription, UniformListScrollHandle,
+    WeakEntity, Window, actions, deferred, div, prelude::*, px, relative, uniform_list,
 };
 use olivin_core::VaultPath;
 use olivin_editor::{Editor, EditorEvent};
 #[cfg(test)]
 use olivin_index::SearchOutcome;
-use olivin_index::{FieldWeights, Query, SearchIndex, SearchOptions, SearchResult, SearchSort};
+use olivin_index::{FieldWeights, Query, SearchIndex, SearchOptions, SearchResult, SearchSort, Stop};
 use olivin_ui::{FONT_UI_SMALLER, IconName, RADIUS_S, Theme, icon, theme, tooltip};
 
 use crate::named;
@@ -39,10 +39,6 @@ const ICON: f32 = 14.0;
 const CHECK: f32 = 14.0;
 /// How far a line of the explanation goes in for every two spaces it begins with.
 const EXPLAIN_INDENT: f32 = 8.0;
-/// How many bytes of a line of context are kept.
-const CONTEXT_BYTES: usize = 200;
-/// How much a search finds at most.
-const LIMIT: usize = 200;
 /// How long a search may take before the count line says it is still running.
 const SEARCHING_AFTER: Duration = Duration::from_millis(200);
 const PLACEHOLDER: &str = "Search the vault…";
@@ -189,6 +185,8 @@ pub struct SearchPanel {
     shown: Option<(String, bool, SearchSort)>,
     /// The request the panel is waiting for: an older answer is dropped.
     asked: u64,
+    /// Ends the search that runs, when a newer request takes its place.
+    stop: Stop,
     /// Whether an answer is still on its way.
     waiting: bool,
     /// Whether an answer took so long that the count line says so.
@@ -240,6 +238,7 @@ impl SearchPanel {
             explanation: Vec::new(),
             shown: None,
             asked: 0,
+            stop: Stop::default(),
             waiting: false,
             slow: false,
             cut_short: false,
@@ -321,6 +320,8 @@ impl SearchPanel {
     fn request(&mut self, cx: &mut Context<Self>) {
         self.asked += 1;
         let asked = self.asked;
+        std::mem::take(&mut self.stop).stop();
+        let stop = self.stop.clone();
         self.explanation = explanation(&self.text, self.preferences.match_case);
         let text = self.text.trim().to_owned();
         let Some(index) = self.index.clone().filter(|_| !text.is_empty()) else {
@@ -356,7 +357,10 @@ impl SearchPanel {
             if !delay.is_zero() {
                 cx.background_executor().timer(delay).await;
             }
-            let outcome = cx.background_executor().spawn(async move { index.search_with(&text, options, LIMIT) }).await;
+            let outcome = cx
+                .background_executor()
+                .spawn(async move { index.search_until(&text, options, usize::MAX, &stop) })
+                .await;
             this.update(cx, |panel, cx| {
                 if panel.asked != asked {
                     return;
@@ -618,6 +622,7 @@ impl Render for SearchPanel {
         let folded = self.folded.clone();
         let marked = self.marked;
         let scroll = self.scroll.clone();
+        let place = self.scroll.clone();
         let entity = cx.entity().downgrade();
         let row_theme = theme.clone();
 
@@ -706,8 +711,10 @@ impl Render for SearchPanel {
                     .child(
                         // The list draws no rows without a height of its own: it is
                         // not a flex item, so nothing else gives it one.
-                        uniform_list("search-rows", visible.len(), move |range: Range<usize>, _, _| {
-                            rows_in_range(&rows, &visible, range, marked, &folded, &entity, &row_theme)
+                        uniform_list("search-rows", visible.len(), move |range: Range<usize>, window, _| {
+                            let width = drawn_width(&place, window);
+                            let shown = range.filter_map(|index| Some((index, rows.get(*visible.get(index)?)?)));
+                            rows_in_range(shown, marked, &folded, &entity, width, &row_theme)
                         })
                         .track_scroll(scroll)
                         .h_full(),
@@ -768,24 +775,83 @@ fn build_rows(results: &[SearchResult], context: bool, index: Option<&SearchInde
     (rows, notes)
 }
 
-/// The line `step` lines from `line` of `text`, cut short, unless there is none
-/// or it is blank.
+/// The whole line `step` lines from `line` of `text`, unless there is none or it is blank.
 fn around(text: &str, line: u32, step: i64) -> Option<String> {
     let wanted = usize::try_from(i64::from(line) + step).ok()?;
     let line = text.lines().nth(wanted)?;
-    (!line.trim().is_empty()).then(|| cut(line).to_owned())
+    (!line.trim().is_empty()).then(|| line.to_owned())
 }
 
-/// `line`, cut to `CONTEXT_BYTES` at a character boundary.
-fn cut(line: &str) -> &str {
-    if line.len() <= CONTEXT_BYTES {
-        return line;
+/// What a row of this width draws of a line: from its start, or from a little before the first match when that would
+/// be out of view, to past the end of the row. No row draws a line of a megabyte.
+pub(crate) fn in_view(parts: &[(SharedString, bool)], width: Pixels) -> Vec<(SharedString, bool)> {
+    let width = f32::from(width).max(0.);
+    // A character is about 7 wide, and none is under 2.
+    let (fits, most) = ((width / 7.) as usize, (width / 2.) as usize);
+    let mut shown = Vec::new();
+    let mut drawn = 0;
+    for (index, (text, marked)) in parts.iter().enumerate() {
+        if drawn >= most {
+            break;
+        }
+        let mut text = text.as_ref();
+        if index == 0
+            && !marked
+            && parts.len() > 1
+            && text.chars().nth(fits * 2 / 3).is_some()
+            && let Some((at, _)) = text.char_indices().rev().nth(fits / 3)
+        {
+            shown.push(("…".into(), false));
+            text = text.get(at..).unwrap_or_default();
+        }
+        let end = text.char_indices().nth(most - drawn).map_or(text.len(), |(at, _)| at);
+        let text = text.get(..end).unwrap_or_default();
+        drawn += text.chars().count();
+        shown.push((text.to_owned().into(), *marked));
     }
-    let mut end = CONTEXT_BYTES;
-    while end > 0 && !line.is_char_boundary(end) {
-        end -= 1;
+    shown
+}
+
+/// The whole line of a row that is too narrow for it, wrapped in a box beside the pointer.
+pub(crate) fn whole_line(
+    parts: &[(SharedString, bool)],
+    width: Pixels,
+) -> Option<impl Fn(&mut Window, &mut App) -> AnyView + 'static> {
+    let long =
+        parts.iter().map(|(text, _)| text.chars().take(4096).count()).sum::<usize>() as f32 * 5. > f32::from(width);
+    let parts = parts.to_vec();
+    long.then_some(move |_: &mut Window, cx: &mut App| AnyView::from(cx.new(|_| WholeLine(parts.clone()))))
+}
+
+struct WholeLine(Vec<(SharedString, bool)>);
+
+impl Render for WholeLine {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = theme(cx);
+        let window = window.viewport_size();
+        // More than the window can show is not shaped: a character takes at least 30 square points.
+        let mut room = (f32::from(window.width) * f32::from(window.height) / 30.) as usize;
+        let (mut text, mut marks) = (String::new(), Vec::new());
+        let mark = HighlightStyle { background_color: Some(theme.highlight), ..Default::default() };
+        for (part, marked) in &self.0 {
+            let start = text.len();
+            text.extend(part.chars().take(room));
+            room -= part.chars().take(room).count();
+            if *marked {
+                marks.push((start..text.len(), mark));
+            }
+        }
+        named(div(), "search-whole-line")
+            .max_w((window.width * 0.6).min(px(640.)))
+            .p(px(PADDING))
+            .rounded(RADIUS_S)
+            .bg(theme.surface)
+            .border_1()
+            .border_color(theme.border)
+            .text_size(FONT_UI_SMALLER)
+            .text_color(theme.text)
+            .child(StyledText::new(text).with_highlights(marks))
     }
-    line.get(..end).unwrap_or_default()
 }
 
 /// One row of an options menu: its label, and a check in `accent` while it is on.
@@ -887,19 +953,23 @@ pub(crate) fn part(text: &SharedString, marked: bool, theme: &Theme) -> Div {
         .child(text.clone())
 }
 
-/// The elements for `range` of the list: only what the list shows.
-fn rows_in_range(
-    rows: &Rc<Vec<Row>>,
-    visible: &Rc<Vec<usize>>,
-    range: Range<usize>,
+/// The width of the rows of a list: the one it was drawn with, before that the whole window.
+pub(crate) fn drawn_width(scroll: &UniformListScrollHandle, window: &Window) -> Pixels {
+    let width = scroll.0.borrow().base_handle.bounds().size.width;
+    if width > px(0.) { width } else { window.viewport_size().width }
+}
+
+/// The elements for the rows the list shows, each with its place in the list.
+fn rows_in_range<'a>(
+    shown: impl Iterator<Item = (usize, &'a Row)>,
     marked: Option<usize>,
     folded: &BTreeSet<VaultPath>,
     panel: &WeakEntity<SearchPanel>,
+    width: Pixels,
     theme: &Theme,
 ) -> Vec<Stateful<Div>> {
-    range
-        .filter_map(|index| {
-            let row = visible.get(index).and_then(|row| rows.get(*row))?;
+    shown
+        .map(|(index, row)| {
             let entity = panel.clone();
             let mut element = named(
                 div()
@@ -929,15 +999,25 @@ fn rows_in_range(
                     .child(div().flex_1().truncate().text_color(theme.text_muted).child(folder.clone()))
                     .child(badge(*count, theme)),
                 RowKind::Line { parts } => {
-                    element.pl(px(PADDING + INDENT)).children(parts.iter().map(|(text, marked)| {
-                        part(text, *marked, theme).when(*marked, |part| part.bg(theme.highlight))
-                    }))
+                    let drawn = in_view(parts, width);
+                    element
+                        .pl(px(PADDING + INDENT))
+                        .children(drawn.iter().map(|(text, marked)| {
+                            part(text, *marked, theme).when(*marked, |part| part.bg(theme.highlight))
+                        }))
+                        .when_some(whole_line(parts, width), |row, line| row.tooltip(line))
                 }
                 RowKind::Context { text } => {
-                    element.pl(px(PADDING + INDENT)).truncate().text_color(theme.text_faint).child(text.clone())
+                    let parts = [(text.clone(), false)];
+                    element
+                        .pl(px(PADDING + INDENT))
+                        .truncate()
+                        .text_color(theme.text_faint)
+                        .children(in_view(&parts, width).into_iter().map(|(text, _)| text))
+                        .when_some(whole_line(&parts, width), |row, line| row.tooltip(line))
                 }
             };
-            Some(element)
+            element
         })
         .collect()
 }

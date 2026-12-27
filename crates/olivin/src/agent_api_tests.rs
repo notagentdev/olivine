@@ -42,7 +42,8 @@ fn call_host(
 ) -> Result<Value, ApiError> {
     let (call, answered) = local_call(profile, method, args)?;
     ws.update_in(cx, |ws, window, cx| ws.handle_agent_call(call, window, cx));
-    answered.take().expect("host must answer synchronously")
+    cx.run_until_parked();
+    answered.take().expect("the host must answer")
 }
 
 fn setup_settings(cx: &mut VisualTestContext, ws: &Entity<Workspace>, fixture: &Fixture) -> PathBuf {
@@ -467,7 +468,7 @@ fn every_method_returns_contract_result_on_small_vault(cx: &mut TestAppContext) 
         ("update_links", json!(false), json!(false)),
         ("use_wikilinks", json!(false), json!(false)),
         ("font_size", json!(18), json!(18)),
-        ("font_size", json!(31), json!(30)),
+        ("font_size", json!(31), json!(31)),
         ("interface_font", json!("Custom Interface"), json!("Custom Interface")),
         ("text_font", json!("Custom Text"), json!("Custom Text")),
         ("monospace_font", json!("Custom Code"), json!("Custom Code")),
@@ -478,7 +479,7 @@ fn every_method_returns_contract_result_on_small_vault(cx: &mut TestAppContext) 
         ("convert_pasted_html", json!(false), json!(false)),
         ("vim_keys", json!(true), json!(true)),
         ("indent_visual_width", json!(8), json!(8)),
-        ("indent_visual_width", json!(40), json!(16)),
+        ("indent_visual_width", json!(40), json!(40)),
         ("indent_visual_width", json!(-3), json!(1)),
         ("accent", json!("blue"), json!("blue")),
         ("mode_in_status", json!(true), json!(true)),

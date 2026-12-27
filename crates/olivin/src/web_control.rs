@@ -29,10 +29,15 @@ pub(in super::super) fn answers_later(method: &str) -> bool {
 }
 
 enum Job {
-    Snapshot(String),
+    /// The script and the element it starts with.
+    Snapshot(String, usize),
     Act(String),
     Get(String),
-    Wait { url: String, script: String, timeout: u64 },
+    Wait {
+        url: String,
+        script: String,
+        timeout: u64,
+    },
 }
 
 fn failed(message: impl Into<String>) -> ApiError {
@@ -68,9 +73,9 @@ impl Workspace {
         };
         cx.spawn(async move |this, cx| {
             let result = match job {
-                Job::Snapshot(script) => match raw(&page, &script, cx).await {
+                Job::Snapshot(script, from) => match raw(&page, &script, cx).await {
                     Ok(raw) => this
-                        .update(cx, |workspace, _| workspace.store_snapshot(&page, &raw))
+                        .update(cx, |workspace, _| workspace.store_snapshot(&page, &raw, from))
                         .unwrap_or_else(|_| Err(failed(CLOSED))),
                     Err(error) => Err(error),
                 },
@@ -96,7 +101,10 @@ impl Workspace {
             })
         };
         let job = match call.method().name {
-            "web.snapshot" => Job::Snapshot(automation::snapshot_script(url, call.flag("full"))),
+            "web.snapshot" => {
+                let from = call.integer("from").map_or(0, |from| usize::try_from(from).unwrap_or(0));
+                Job::Snapshot(automation::snapshot_script(url, call.flag("full"), from), from)
+            }
             "web.click" => Job::Act(automation::click_script(&target("ref")?, call.flag("double"))),
             "web.fill" => Job::Act(automation::fill_script(&target("ref")?, text(call, "text")?)),
             "web.press" => Job::Act(automation::press_script(&target("ref")?, text(call, "key")?)),
@@ -149,7 +157,7 @@ impl Workspace {
         }
     }
 
-    fn store_snapshot(&mut self, page: &WeakEntity<WebView>, raw: &Value) -> Result<Value, ApiError> {
+    fn store_snapshot(&mut self, page: &WeakEntity<WebView>, raw: &Value, from: usize) -> Result<Value, ApiError> {
         let page = page.upgrade().ok_or_else(|| failed(CLOSED))?;
         let web = self
             .tabs
@@ -159,7 +167,7 @@ impl Workspace {
                 _ => None,
             })
             .ok_or_else(|| failed(CLOSED))?;
-        automation::snapshot_result(raw, &mut web.refs).map_err(refused)
+        automation::snapshot_result(raw, from, &mut web.refs).map_err(refused)
     }
 }
 

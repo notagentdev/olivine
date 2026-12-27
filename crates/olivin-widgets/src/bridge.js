@@ -1,8 +1,6 @@
 (function (initial) {
   "use strict";
   // Runs in the widget's frame before anything of the widget. It talks to its parent window, the shell, only.
-  const ERROR_MAX = 2000;
-  const SEND_MAX = 65536;
   const post = (message) => { try { parent.postMessage(message, "*"); } catch (_) {} };
 
   // The policy does not reach WebRTC, which could talk to the network.
@@ -25,7 +23,7 @@
       return String(value);
     }
   };
-  const error = (values) => post({ kind: "error", text: values.map(describe).join(" ").slice(0, ERROR_MAX) });
+  const error = (values) => post({ kind: "error", text: values.map(describe).join(" ") });
   const consoleError = console.error;
   console.error = (...values) => { error(values); consoleError.apply(console, values); };
   // WebKit gives an uncaught error in a frame of its own origin as "Script error." only. An error thrown in a callback
@@ -205,11 +203,10 @@
     let json;
     try { json = JSON.stringify(value); } catch (thrown) { return Promise.reject(thrown); }
     if (json === undefined) return Promise.reject(new TypeError("olivine.send: the value is not JSON"));
-    if (json.length > SEND_MAX) return Promise.reject(new RangeError("olivine.send: the value is larger than 64 KB"));
     return ask({ kind: "send", value: JSON.parse(json) });
   };
 
-  // An alert is a text or `{title, text, key}`; the app cuts the texts. No text is an error of the caller.
+  // An alert is a text or `{title, text, key}`. No text is an error of the caller.
   const alert = (value) => {
     const alert = typeof value === "string" ? { text: value } : value;
     if (!isObject(alert) || typeof alert.text !== "string" || alert.text.trim() === "") {
@@ -227,7 +224,6 @@
 
   // `fetch`: the app does the request, so the page needs no permission of a server and sends no cookie. `data:` and
   // `blob:` stay with the browser's own.
-  const FETCH_BODY_MAX = 512 * 1024;
   const nativeFetch = window.fetch.bind(window);
   const base64 = (bytes) => {
     let text = "";
@@ -240,7 +236,6 @@
     const { signal, method } = request;
     if (signal.aborted) throw signal.reason;
     const body = request.body ? new Uint8Array(await request.arrayBuffer()) : null;
-    if (body && body.length > FETCH_BODY_MAX) throw new TypeError("fetch: the body is larger than 512 KB.");
     if (signal.aborted) throw signal.reason;
     const answer = ask({ kind: "fetch", request: { url: request.url, method, headers: [...request.headers], body: body && base64(body) } });
     const id = ids;
@@ -266,7 +261,7 @@
       const json = value === undefined ? undefined : JSON.stringify(value);
       post({ kind: "answer", id, value: json === undefined ? undefined : JSON.parse(json) });
     } catch (thrown) {
-      post({ kind: "answer", id, error: describe(thrown).slice(0, ERROR_MAX) });
+      post({ kind: "answer", id, error: describe(thrown) });
     }
   };
 

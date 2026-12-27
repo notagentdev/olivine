@@ -217,7 +217,7 @@ pub enum Event {
         ok: bool,
         change: Option<Change>,
     },
-    /// What the program has written so far for a step: the whole text, `OUTPUT_MAX` bytes from its end at most.
+    /// What the program has written so far for a step: the whole text.
     Output {
         id: String,
         text: String,
@@ -254,9 +254,6 @@ pub enum Picture {
     File(PathBuf),
     Bytes { mime: String, bytes: Vec<u8> },
 }
-
-/// The most an `Event::Output` holds, in bytes.
-pub const OUTPUT_MAX: usize = 64 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Doing {

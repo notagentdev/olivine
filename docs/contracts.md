@@ -368,7 +368,7 @@ pub struct LineHit { pub line: u32, pub offset: usize, pub text: String, pub mat
 ```
 
 - `match_names`: the characters of `query` must appear in a name in order, ignoring case; whitespace in the query is ignored. `index` is the position in `names`, `positions` the byte offsets of the matched characters in that name (for highlighting). Best first, at most `limit`. Better: a match in the last path segment (the file name) than in a folder name; at the start of a word; consecutive characters; a shorter name. Ties keep the order of `names`. An empty query returns the first `limit` names in order, with no positions.
-- `SearchIndex::search`: the query is split at whitespace into terms; a part in double quotes is one term. Case is ignored. A note matches if every term occurs in its text or its path. `count` is the number of occurrences of the terms in the text; `name_match` says that every term occurs in the path. `lines` holds the first lines that contain a term, at most 5 per note: `line` counts from 0, `offset` is the byte offset of the line's start in the note, `text` is the line without its line break, cut to about 200 bytes around the first match on a character boundary, and `matches` are the term occurrences as byte ranges in `text`. Results: notes with `name_match` first, then by `count` descending, then by path; at most `limit` notes. An empty query (no terms) gives no results.
+- `SearchIndex::search`: the query is split at whitespace into terms; a part in double quotes is one term. Case is ignored. A note matches if every term occurs in its text or its path. `count` is the number of occurrences of the terms in the text; `name_match` says that every term occurs in the path. `lines` holds every line that contains a term: `line` counts from 0, `offset` is the byte offset of the line's start in the note, `text` is the line without its line break, cut to about 200 bytes around the first match on a character boundary, and `matches` are the term occurrences as byte ranges in `text`. Results: notes with `name_match` first, then by `count` descending, then by path; at most `limit` notes. An empty query (no terms) gives no results.
 - Both are made for a keystroke: 10,000 names, or 10,000 notes of 2 KB, are answered in a few milliseconds.
 
 ### Search terms with operators
@@ -467,7 +467,7 @@ impl WhiteboardView {
 }
 ```
 
-- `set_file_texts`: what file cards show. The key is a card's `file` path as written in the document; the value is the text of that file. A file card with a text shows the file name as its title and the beginning of the text below it; without one it shows the name only. The app sets this after opening a board and whenever those files change. It emits nothing.
+- `set_file_texts`: what file cards show. The key is a card's `file` path as written in the document; the value is the text of that file. A file card with a text shows the file name as its title and below it as much of the text as the card has room for; without one it shows the name only. The app sets this after opening a board and whenever those files change. It emits nothing.
 - `add_file_card`: a new file card for `file` in the middle of what the view shows, selected, as one undo step; emits `Changed`.
 - Keys, besides undo, redo and delete: `shift-1` fits the whole board into the view, `shift-2` the selection, `secondary-a` selects everything.
 - `init` binds the whiteboard's keys. The app calls it once at startup.
@@ -623,7 +623,7 @@ pub enum DiskChange { Ignore, Reload, Conflict }
 - `Sidebar` owns which folders are expanded. `set_entries` keeps that state and the scroll position. `set_active` marks one row, expands its parent folders and scrolls it into view.
 - Sidebar menu: a click with the right mouse button on a row opens a small menu at the pointer. On a file: Rename, Delete, and "Add to whiteboard" while `set_board_open(true)`. On a folder: New note here, New folder here, Rename, Delete. On the empty space below the rows: New note, New folder. A choice emits the event (`NewNoteIn(None)` / `NewFolderIn(None)` for the vault root) and closes the menu; so does a click elsewhere or `escape`, without an event.
 - Sidebar rename: Rename, or `begin_rename`, turns the row into an input field holding the name without its extension, all of it selected. `enter` emits `Rename { from, name }` with the trimmed text, if it is not empty and not the old name; `escape` or a click elsewhere ends it without an event. The sidebar does not check the name and does not touch the vault: the workspace does, and reports a refusal in the status bar.
-- `Switcher`: an input field and below it the matches it was last given, at most 50 rows: file name without `.md` with the matched characters marked, the folder muted. Every change of the field emits `Query(text)`, and so does the moment the switcher is shown; the workspace answers with `set_matches`. `down` / `up` move the marked row and wrap around; `enter` emits `Open` for the marked row, or `Create(text)` when there is no match and the text is not blank; `shift-enter` always emits `Create(text)` for a text that is not blank; a click on a row emits `Open`; `escape` emits `Dismiss`.
+- `Switcher`: an input field and below it the matches it was last given, each one a row: file name without `.md` with the matched characters marked, the folder muted. Every change of the field emits `Query(text)`, and so does the moment the switcher is shown; the workspace answers with `set_matches`. `down` / `up` move the marked row and wrap around; `enter` emits `Open` for the marked row, or `Create(text)` when there is no match and the text is not blank; `shift-enter` always emits `Create(text)` for a text that is not blank; a click on a row emits `Open`; `escape` emits `Dismiss`.
 - `SearchPanel`: an input field, a line with the number of notes found, and the results as rows of one height: for each note a row with its name, folder and the count of matches, then one row for each of its line hits with the matches marked. Every change of the field emits `Query(text)`; the workspace answers with `set_results`. A click on a note row emits `Open { path, offset: 0 }` and folds or unfolds the line rows of that note (all are unfolded after a new query), on a line row `Open { path, offset: the line's offset }`. `down` / `up` move the marked row, `enter` opens it, `escape` emits `Dismiss`.
 - `TabBar` events carry the index into the list last given to `set_tabs`. `NewNote` comes from the button after the last tab. `Move`: the user dragged the tab `from` to another place; `to` is the index it has afterwards.
 - The look of every view is `docs/design.md`, "Window". The names tests click by (`debug_selector`) are part of the contract: `header-left`, `files-toggle`, `search-toggle`, `links-toggle`, `splitter-left`, `splitter-right`, `tab-N-label`, `tab-N-close`, `ribbon-switcher`, `ribbon-graph`, `ribbon-whiteboard`, `ribbon-theme`, `nav-back`, `nav-forward`, `breadcrumb`, `editor-mode`, `document`, `status`; in the sidebar `New note`, `New folder`, `New whiteboard`, `Graph`, `Collapse all`, `Close vault`, `row-N`; in the picker `app-icon`, `app-title`, `open folder`, `vault <path>`; in the links panel `backlinks-heading`, `links-heading`, `backlinks-count`, `links-count`, `no-note`; in the graph controls `graph-controls`, `graph-controls-close`, `graph-tags`, `graph-unresolved`, `graph-orphans`, `graph-attachments`, `graph-vault`, `graph-note`, `graph-depth-N`, `graph-centre`, `graph-controls-box` for the open box, and for the groups `graph-new-group`, `graph-group-N-color`, `graph-group-N-term`, `graph-group-N-remove`, `graph-group-N-hue-<name>` (N from 0, the names of `Hue::as_str`).
@@ -631,9 +631,9 @@ pub enum DiskChange { Ignore, Reload, Conflict }
 - Theme mode: `Root::new` reads it and calls `olivin_ui::set_theme_mode`; `Root::with` neither reads nor writes it. The window passes a change of the system's appearance to `olivin_ui::system_appearance_changed`. The action `ToggleTheme` goes System → Dark → Light → System, applies the mode and saves it.
 - The app icon: `crates/olivin/assets/app-icon-256.png` is built into the program and shown in the picker. The program file gets its icon on Windows from `build.rs` (resource 1, `assets/app-icon/olivin.ico`); macOS and Linux get theirs from `packaging/` (an app bundle, a desktop entry). The window's application id is `olivin`.
 - Graph groups: a group is a search term (`olivin_index::Query`) and a `Hue`. The groups of a vault are in `<vault>/.olivin/graph.json` as `{"groups": [{"query": "path:Projects", "color": "blue"}]}`; a missing or broken file means no groups, an unknown colour name the first hue. `Session::matching(&Query)` gives the files that match: notes by name, path, text and tags, other files by their path. After every change of the groups, of the vault's files or of the theme, the workspace gives the graph view the node ids of each group with the colour `theme.hue(…)`; tag nodes and nodes of missing notes are in no group.
-- History: every time another tab becomes active its target goes onto a history of at most 100 entries; going back and then opening something else drops the forward part. `GoBack` and `GoForward` activate the tab of the target, or open the file again if its tab was closed, and skip a target whose file is gone.
+- History: every time another tab becomes active its target goes onto a history, every one of them; going back and then opening something else drops the forward part. `GoBack` and `GoForward` activate the tab of the target, or open the file again if its tab was closed, and skip a target whose file is gone.
 - Status box: for a note the number of backlinks, words (runs of non-whitespace) and characters; for a whiteboard its cards; for the graph its nodes and links. A message (a warning, a file moved to the trash) stands before them.
-- Graph controls (`graph_bar.rs`): closed at first, one button; open, a box with a switch for tags, unresolved links, orphans and attachments, the choice between the whole vault and the open note, and the depth 1 to 3 for the note. The workspace draws them over the top right corner of the graph.
+- Graph controls (`graph_bar.rs`): closed at first, one button; open, a box with a switch for tags, unresolved links, orphans and attachments, the choice between the whole vault and the open note, and the depth for the note: 1, 2, 3, and "+" for one more, as deep as the user wants. The workspace draws them over the top right corner of the graph.
 - `LinksPanel` shows two sections for `note`, "Linked mentions" (the notes that link to it) and "Outgoing links" (the files it links to), each with its count as a badge; a click on a row emits `Open`, a click on a heading folds or unfolds its rows. With no note it says so.
 - Keys of the workspace, wherever the focus is inside it: `secondary-n` new note, `secondary-shift-n` new whiteboard, `secondary-w` close the active tab, `secondary-g` the graph, `secondary-1` … `secondary-8` the tab of that number and `secondary-9` the last one, `secondary-alt-right` / `secondary-alt-left` the next / previous tab (wrapping), `secondary-shift-l` show or hide the links panel, `secondary-shift-g` the whole vault or the open note's surroundings in the graph, `secondary-o` the quick switcher, `secondary-shift-f` the search, `secondary-shift-t` the theme mode, `secondary-e` Live Preview or Source mode for all notes (kept in the settings), `secondary-[` / `secondary-]` back / forward in the history, `f2` rename the open file. `secondary-q` saves everything and quits the app; it stops at the first window with text that cannot be saved, which asks as for a close, and goes on after "Close without saving".
 - `watch`: dropping the `LiveVault` stops watching. Events that arrive close together are delivered as one batch, already passed through `coalesce`.
@@ -1156,7 +1156,7 @@ mode").
 
 ### olivin (the app): answers to suggestions
 
-For `EditorEvent::Suggest(Some(request))` the app calls `set_suggestions` with at most 50 rows:
+For `EditorEvent::Suggest(Some(request))` the app calls `set_suggestions` with every match:
 
 - `Link`, `Embed`: files by name (`match_names`), notes also by alias and by title; `label` the name, `detail` the
   folder, `insert` what `LinkIndex::link_text` gives (for an alias `target|alias`). An empty query: the files
@@ -1503,7 +1503,6 @@ pub struct HoveredLink {
   the note.
 - What the editor needs to know the languages is loaded once, off the main thread; until it is there a block has
   no colours, and it gets them without a key or a click of the user.
-- A block of more than 5,000 lines has no colours.
 - Nothing changes in the text of the note, in the caret, the selection, find, or what is copied.
 
 ### olivin-editor: a numbered list keeps its order
@@ -1693,7 +1692,7 @@ Typeset math, Mermaid diagrams, HTML in the text, a split downward, a property r
 - Cost. A diagram is rendered when its code is seen first, and made again when the code, the width of the column,
   the scale or the theme changed. It is kept with its block. The work runs on the background executor and ends
   with one repaint; until then the block is drawn as code (the first time) or as the diagram it had. A frame with
-  no change renders nothing. A key outside the block renders nothing. A block of more than 1,000 lines stays code.
+  no change renders nothing. A key outside the block renders nothing.
 - Not built: links and clicks inside a diagram, pan and zoom of a diagram, export of a diagram.
 
 ### olivin-editor: HTML in the text
@@ -1920,8 +1919,9 @@ impl Editor {
 - On: the app asks each editor whose embeds it answers (the tabs, the slides) for its `web_pictures` and answers
   them. An address is requested once in a session, when a note that shows it is first shown.
 - The request: `GET`, `https` and `http` only, no cookies, no referrer, the user agent `Olivine`; an address
-  with a user name or a password in it is not requested; at most 5 redirects, each to `https` or `http`; 20 s
-  for the whole answer; at most 20 MiB, refused while it arrives when it is more (c).
+  with a user name or a password in it is not requested; at most 5 redirects, each to `https` or `http`; it
+  ends when the server sends nothing for 20 s (c). A picture may have any size; only a server that sends more than
+  4 GiB is refused, so that it cannot fill the memory (c).
 - An address whose host is `localhost`, a name that ends with `.localhost`, or an IP address of the loopback,
   link-local, private or shared (`100.64.0.0/10`) ranges is not requested, also as the target of a redirect
   (c). This goes by the text of the host: another name that resolves to such an address is not found out (a
@@ -1931,8 +1931,10 @@ impl Editor {
 - The file: one per address in the cache folder of the app, outside the vault
   (`<cache dir>/olivin/web-pictures/`, the name made from a hash of the address), written through a temporary
   file and a rename. A file of the cache is used for 7 days, then the picture is requested again when shown.
-  The folder holds at most 200 MiB: the files used longest ago go first (c).
-- A failure (no answer, a refusal, too big, no picture) gives `WebPicture::Failed` with one short line, and is
+  Above 200 MiB the files used longest ago go first (c); the picture used last always stays, also when it is larger.
+- A picture larger than the graphics draw (a side of more than 8,192, an SVG of more than 4,096), or an animation whose
+  frames take more than 512 MiB together, is kept in the cache scaled down, with every frame (c).
+- A failure (no answer, a refusal, no picture) gives `WebPicture::Failed` with one short line, and is
   not tried again in the session.
 - Requests run off the main thread, at most 4 at a time (c). Nothing in a frame waits for one.
 - No test talks to the internet: the tests serve pictures from a server on the loopback that they start, with
@@ -2030,6 +2032,9 @@ pub struct SearchOutcome {
   expressions of one call of `search_with`, `search` or `matching` have 300 ms together (c). When that time
   is used up, the expressions of the query match nothing in the notes that are left, and `search_with` says
   so with `cut_short`. A call without an expression, or one that stays in its time, has `cut_short` false.
+  These three are for the main thread. `search_until` and `matching_until` take a `Stop` and are for another thread:
+  the expressions have the time they need, and `Stop::stop` ends the call. The search panel, the search of the
+  graph, the groups of the graph (`Query::has_expression`) and `search.query` of the agent API use them.
 - **Speed.** A query with none of the new forms costs what it cost before: the ignored benchmarks of the crate,
   run once before the first change and once after the last, stay within 10 %. The text of a note is cut into
   lines, blocks, sections or tasks only for a query that has such a term. An expression is compiled once for a
@@ -2184,7 +2189,8 @@ impl Editor {
   row per line; the two spaces a line begins with per depth are an inset.
 - **Collapse results:** only the rows of the notes with their counts, no line of a note.
 - **Show more context:** a hit shows its line and, in fainter text, the line before it and the line behind it
-  in the note (c), each cut to 200 bytes on a character boundary; an empty line is not shown. For this,
+  in the note (c), each whole: the row shows the part around the hit that has room, the tooltip the whole line; an
+  empty line is not shown. For this,
   `SearchIndex` of `olivin-index` gets `pub fn text(&self, path: &VaultPath) -> Option<Arc<str>>`: the text of a
   note as it was given to `set`.
 - **Cut short:** when `SearchOutcome::cut_short` is true, a line below the count line says "The search took too
@@ -2692,8 +2698,9 @@ impl Vault {
   formats `gpui::ImageFormat` has; `.avif` is not one of them). Its bytes are read off the main thread
   (`Vault::read_bytes`). It stands in the middle of the tab, as large as fits with 16 around it and never
   larger than its own size. A click changes between that and its own size; in its own size the tab scrolls
-  when the picture is larger than the tab (c). A file of more than 50 MB, and one that cannot be read as a
-  picture, is shown as any other file, with the line "Cannot show this picture" (c).
+  when the picture is larger than the tab (c). A picture may have any size: one with a side of more than 8,192 is
+  drawn scaled down to that and keeps its own size in the tab. A file that cannot be read as a picture, or that
+  would take more than 4 GiB of memory, is shown as any other file, with the line "Cannot show this picture" (c).
 - **Any other file** (PDF, sound, video, the rest): a page with the icon `File`, the name of the file, its
   size ("1.2 MB") and the button "Open in default app" (`App::open_with_system`) (c).
 - The tab follows a rename and a move of its file, closes when the file is deleted, and loads the file again
@@ -3466,7 +3473,8 @@ impl Editor {
   A code block with the language `base` shows the base its text describes; `this` is the note.
 - The app answers the embed with `Embed::View`, and names `base` in `set_host_languages` and answers every
   block with `set_host_views`.
-- The embedded base is a `BaseView` of the host inside the note, 400 high (c), with the view switch and the
+- The embedded base is a `BaseView` of the host inside the note, as high as its rows; one with more than 200 rows is
+  6,000 high and scrolls inside (c). It has the view switch and the
   search of the toolbar and no other button. What it reports is handled as in a base tab. A change of the view
   itself (a column width, a group order) is saved to the `.base` file, or into the code block.
 - `bases:insert` "Bases: Insert new base": a new base beside the note and its embed at the cursor.
@@ -3657,7 +3665,7 @@ strings, `Json` any JSON value. In the table `*` marks a required param and the 
 | `workspace.open` | control | `path*` text [path], `new_tab` flag |
 | `editor.insert` | control | `text*` text |
 | `web.open` | control | `url*` text [url] |
-| `web.snapshot` | control | `url*` text [url], `full` flag |
+| `web.snapshot` | control | `url*` text [url], `full` flag, `from` integer |
 | `web.click` | control | `url*` text [url], `ref*` text, `double` flag |
 | `web.fill` | control | `url*` text [url], `ref*` text, `text*` text |
 | `web.press` | control | `url*` text [url], `ref*` text, `key*` text |
@@ -3949,7 +3957,7 @@ and fails for a method without one. Rules for all of them:
 | `files.move` | Renames or moves, with the links, as `Workspace::relocate` does. The target is there: `exists`. For a folder, every file in it needs `files.move`: `Call::decide` for each, and one that is not `Allow` is `permission_denied` with `needs`. | `{"path"}` (the new one) |
 | `files.delete` | Deletes as the command `file:delete` does after its question, to the place the setting `deleted_files` names. A folder: as `files.move`, with `files.delete`. | `{}` |
 | `folders.create` | `Session::create_folder`. `exists`. | `{"path"}` |
-| `search.query` | `SearchIndex::search(query, limit)`: the search of the search panel, with its words. `limit` missing: 50; at most 500. | `[{"path", "count", "name_match", "lines": [{"line", "text"}]}]` |
+| `search.query` | `SearchIndex::search(query, limit)`: the search of the search panel, with its words. `limit` missing: 50; any number. | `[{"path", "count", "name_match", "lines": [{"line", "text"}]}]` |
 | `search.files` | `Session::find_files(query, limit)`: the match of the quick switcher. `limit` missing: 20. | `[{"path"}]`, best first |
 | `links.outgoing` | `LinkIndex::links(path)`, each with what `LinkIndex::resolve` finds. | `[{"target", "heading", "path"}]` (`path` is `null` when nothing is found or it may not be read) |
 | `links.backlinks` | `LinkIndex::backlinks(path)`. | `[{"path"}]` |
@@ -3994,7 +4002,7 @@ script and answers the call when the script is done (the call is kept until then
 
 | Method | What it does | Result |
 |---|---|---|
-| `web.snapshot` | The outline: links, buttons, fields and the other elements one can act on; with `full` also headings, list items, cells and regions with a name. A page without any gives a part of its text. | `{"url", "title", "loading", "text", "cut"}`; a line of `text` is `- button "Sign in" [ref=e3]`, two spaces per level; `cut` is true when the page had more than 1,000 elements or 100,000 characters |
+| `web.snapshot` | The outline: links, buttons, fields and the other elements one can act on; with `full` also headings, list items, cells and regions with a name. A page without any gives its text. `from`: the element to start with. | `{"url", "title", "loading", "text", "cut", "next"}`; a line of `text` is `- button "Sign in" [ref=e3]`, two spaces per level; one answer has at most 1,000 elements and 100,000 characters: when the page has more, `cut` is true and `next` is the `from` of the next call, else `null` |
 | `web.click` | Scrolls the element into view and clicks it; `double`: a double click. | `{}` |
 | `web.fill` | Sets the text of a field, with the events a user's typing gives. An element that takes no text: `failed`. | `{}` |
 | `web.press` | The key (`Enter`, `Escape`, `Tab`, `ArrowDown`, `a`, …) on the element; `Enter` in a form field sends the form when the page does not stop the event. | `{}` |
@@ -4293,7 +4301,7 @@ impl Session {
 their rows and their events as the seven switches did: `SettingsEvent::LinkFormat(olivin_index::LinkFormat)`,
 `SettingsEvent::UpdateLinks(bool)`, `SettingsEvent::FontSize(u32)`. In `settings.json` and in `settings.set`,
 `link_format` is `"shortest"`, `"relative"` or `"absolute"` (anything else reads as the default), and `font_size`
-is a whole number that is held inside 10 to 30.
+is a whole number from 1 on.
 
 - Every place of the app that calls `link_text` calls `link_text_as` with the format of the settings.
   A link that goes to the clipboard (a copied link to a block or a heading) has no note it stands in: with
@@ -4756,7 +4764,7 @@ chosen.
 | Key | Value, default | Page, row key | Title | Control |
 |---|---|---|---|---|
 | `strict_line_breaks` | bool, `false` (c: the look of today) | Editor, `strict-line-breaks` | "Strict line breaks" | switch `settings-strict-line-breaks` |
-| `indent_visual_width` | number `1..=16`, `4` (c: the default of `Editor::tab_width`) | Editor, `indent-visual-width` | "Indent visual width" | `settings-indent-width-less`, the number, `settings-indent-width-more` |
+| `indent_visual_width` | number `1..=255`, `4` (c: the default of `Editor::tab_width`) | Editor, `indent-visual-width` | "Indent visual width" | `settings-indent-width-less`, the number, `settings-indent-width-more` |
 
 - `strict-line-breaks` stands after `readable-line-length`, `indent-visual-width` after `indent-with-tabs` (o: the
   order of the help page).
@@ -5170,7 +5178,7 @@ The panels of the two sidebars become movable, as in Obsidian.
   a group has a strip of the icons of its panels and shows one of them. The strip of the top group of a dock stands
   in the header where the buttons Files and Search and the right tabs stand today; a group below another has its
   strip at its own top, as a group of the centre below another (`docs/design.md`, "A split downward"). Between two
-  groups of a dock lies a splitter turned by 90 degrees; a group is at least 120 high.
+  groups of a dock lies a splitter turned by 90 degrees; a group is at least 40 high.
 - **Default:** left: one group Files, Search, Bookmarks. Right: one group Links, Outline, Tags, Properties,
   Footnotes, Git. The header buttons of today become this default. The icon of a panel in a strip has the selector
   `files-toggle`, `search-toggle`, `bookmarks-toggle` (new; icon `Bookmark`, tooltip "Bookmarks"), or `right-tab-*`
@@ -5331,8 +5339,7 @@ pub enum Kind { Pdf, Docx, Xlsx, Image }
 pub fn kind_of(path: &std::path::Path) -> Option<Kind>;   // by extension, case ignored: pdf; docx; xlsx;
                                                           // png, jpg, jpeg, webp, gif, bmp
 #[derive(Debug, thiserror::Error)]                        // or a hand-written Display + Error
-pub enum ExtractError { Io(std::io::Error), TooLarge(u64), Unreadable(String), NoModels, Download(String) }
-pub const MAX_BYTES: u64 = 50 * 1024 * 1024;              // larger files are not read (c)
+pub enum ExtractError { Io(std::io::Error), Unreadable(String), NoModels, Download(String) }
 pub fn extract(path: &std::path::Path, kind: Kind, ocr: Option<&Ocr>) -> Result<String, ExtractError>;
 
 pub struct Ocr { /* private */ }                          // Send + Sync
@@ -5359,7 +5366,7 @@ impl Ocr {
   `ureq` 3.6.0 (MIT or Apache-2.0), into a temporary file in `dir`, renamed when complete. `progress` gets the bytes
   so far and the total. The download runs only when the app asks for it.
 - Tests: a small PDF, docx and xlsx made in the test (or tiny files under `tests/data/`, written by the worker),
-  a broken PDF gives `Unreadable`, a file over `MAX_BYTES` gives `TooLarge`, `kind_of` for every extension, an image
+  a broken PDF gives `Unreadable`, a file and an XML of more than 50 MB are read, `kind_of` for every extension, an image
   without models gives `NoModels`. A test with the real models is ignored (it needs the download).
 
 ### Stage 11, fourth set: typos and other files in the app (olivin)
@@ -5445,7 +5452,7 @@ method that sets the boosts).
 - App settings in `settings.json`: `search_typos` (true), `search_weights` (`FieldWeights::default()`),
   `search_recency` (`Off`), `search_downranked` (empty list of folders), `search_pdf`, `search_office`,
   `search_images` (false). Missing or broken values load as the defaults.
-- The page "Search" after "Editor": the switch "Tolerate typos"; eight number fields for the weights (0 to 20, with
+- The page "Search" after "Editor": the switch "Tolerate typos"; eight number fields for the weights (0 to 65,535, with
   "Reset to defaults"); "Rank recent notes higher" with Off, Day, Week, Month; "Downranked folders", one folder per
   line; the three switches of the fourth set, with the download question and progress for pictures (models in
   `dirs::data_dir()/olivin/ocr/`, as `recovery.rs` builds its folder). The settings search finds the rows.
@@ -5642,8 +5649,8 @@ Card text changes only by a user action.
 
 In the app (after the board in a note tab):
 
-- **K7, board embeds (#4, #21).** `![[Board]]` of a note that is a board shows the live board in the note (360 px
-  high, chosen; it scrolls inside), not its Markdown. Changes in the embed are written to the board note through the
+- **K7, board embeds (#4, #21).** `![[Board]]` of a note that is a board shows the live board in the note, as high
+  as its cards and at least 360 px (chosen: its menus need that room), not its Markdown. Changes in the embed are written to the board note through the
   same guarded path as the board tab; a change of the board note elsewhere updates the embed. A heading or block
   link into a board embeds as Markdown, as today.
 - **K8, query boards (#345, #85).** A fenced block with the language `kanban` (chosen) holds Tasks query lines, the
@@ -5868,7 +5875,8 @@ Task notes:
 - **NG6, task note views in notes (#357).** A fenced block with the language `tasknotes` (chosen) shows a live task
   note view in the note. Lines: `view: board` (default), `calendar`, `agenda` or `matrix`; then filter lines
   `<field>: <value>` with the fields and meaning of the board's filters (status, priority, project, context, tag,
-  due); unknown lines are shown as an error row under the view, never dropped. 360 px high (chosen), scrolls inside;
+  due); unknown lines are shown as an error row under the view, never dropped. As high as its content; a list of more
+  than 200 tasks scrolls inside (chosen);
   edits in the view (drag, status) go through the same paths as the view in a tab; a click on a card opens the note.
   The block text is the only thing stored.
 
@@ -5930,7 +5938,7 @@ section 1 (Obsidian's PDF viewer and the plugin PDF++, MIT). The shared model is
   rectangles. Pages without text say "No selectable text on this page".
 - Links: internal links jump; `http`, `https` and `mailto` open after the existing external-link rule; any other
   action is shown in the tooltip and not run. No document scripts.
-- Limits: 200 MiB per file; rendering on a background thread, a page at most 64 megapixels; a file that fails shows
+- A file of any size; rendering on a background thread, a page at most 64 megapixels, stretched beyond; a file that fails shows
   its error and "Open in default app".
 - Defaults: continuous scroll, single page, fit width; the position (page, zoom, scroll) is kept per tab and restored.
   Keys use `secondary`.
@@ -5938,7 +5946,7 @@ section 1 (Obsidian's PDF viewer and the plugin PDF++, MIT). The shared model is
 ### olivin-pdf (no gpui): four packages, one file each, built side by side
 
 - **`engine.rs`** (F1, V2–V3, V13–V14, L8): `pub struct Document`; `Document::open(bytes: Vec<u8>, password:
-  Option<&str>) -> Result<Document, OpenError>` (`OpenError::{Encrypted, Damaged(String), TooLarge}`);
+  Option<&str>) -> Result<Document, OpenError>` (`OpenError::{Encrypted, Damaged(String)}`);
   `page_count`, `page(i) -> Option<PageInfo>`, `render(i, scale: f32) -> Result<Rgba, String>` (`Rgba { width,
   height, pixels: Vec<u8> }`, premultiplied no), `thumbnail(i, max_side: u32)`, `glyphs(i) -> Vec<Glyph>`,
   `links(i) -> Vec<PageLink>`, `outline() -> Vec<OutlineItem>`, `annotations(i) -> Vec<Annotation>`,
@@ -5957,7 +5965,7 @@ section 1 (Obsidian's PDF viewer and the plugin PDF++, MIT). The shared model is
   with rectangles and the selection. Tests: ligatures, combining marks, right-to-left, rotated and vertical text,
   pages without text.
 - **`layout.rs`** (V5–V12, V15, N2, N8): pages placed for single, two-page odd-left, two-page even-left; continuous
-  scroll; fit width, fit height, zoom steps 25 %–500 % (c); page at a scroll position and scroll position of a page
+  scroll; fit width, fit height, zoom 1 % to 6,400 %, in steps of 25 %, below 25 % by half (c); page at a scroll position and scroll position of a page
   and of a destination; visible pages and the tiles to render; a history of positions for back and forward.
 
 ### olivin-pdf-view: the reader (three packages, one file each, side by side)
@@ -6296,7 +6304,7 @@ pub enum Event {
     TextBreak,                                        // the next `Text` starts a new paragraph
     Step { id: String, step: StepKind },              // the same id again replaces the step
     StepDone { id: String, ok: bool, change: Option<Change> },
-    Output { id: String, text: String },              // what a step has written so far: the whole text, its last OUTPUT_MAX (64 KB) at most
+    Output { id: String, text: String },              // what a step has written so far: the whole text
     Doing(Doing),                                     // Waiting, Thinking, Writing, Working, Compacting, Retry { attempt, of, reason }
     Changed(Vec<Change>),                             // files a command changed; the session finds them, never a driver
     Notice(String),                                   // a sentence of the program for the user
@@ -6382,12 +6390,12 @@ and the end of a step mean `Waiting`, `Text` means `Writing`: no driver sends th
 vault before and after every step of the kind `Run`, and at the end of a turn that had one (a command may go on in the
 background), and sends `Changed` before the `TurnEnded`. It is the same for every agent and stays out of the drivers.
 
-- It keeps path, time, length and text of every text file of 1 MB at most, 256 MB in all; folders and files whose name
+- It keeps path, time, length and text of every text file, 256 MB of it in memory and the rest in temporary files; folders and files whose name
   begins with a dot and links are left out. Later looks read only files whose time or length changed. First look off the
   thread that reads the program's lines; a command that ends before it is done waits for it.
 - `Session::saved(path, text)`: Olivine wrote the file itself. It is no change of the agent, so that Undo never takes
   back what the user typed.
-- A file that is not UTF-8, too large or beyond the 256 MB has no change. A rename is a deleted and a new file.
+- A file that is not UTF-8 has no change. A rename is a deleted and a new file.
 
 **Claude Code.** Measured with 2.1.358. The program runs in the vault folder with
 
@@ -6496,11 +6504,11 @@ recording `codex-stream.jsonl` has every message below ("> " to the program, "< 
 **Conversation.** A message while a turn runs waits in the queue and goes out alone when the turn ended with `Done`. After
 `Stopped` or `Failed` the queue stays and waits for the user. The text that is sent is the attached parts in a block
 `<olivine-context>` (path, and for lines their numbers and text), then the message; the conversation shows the message
-and the names. The title is the first line of the first message, 60 characters at most. An open request ends with its
+and the names. The title is the first line of the first message. An open request ends with its
 turn. When the program ends during a turn, the turn is `Failed` with the last line of its error output, and the next
 message starts it again with `resume`. A conversation that is loaded with a turn that never ended (the app was killed)
 gets that turn as `Stopped`. A path is inside the vault when it is so after symbolic links are followed. Only regular
-files of up to 16 MB are read for a `Change`.
+files are read for a `Change`.
 
 ### olivin-agent-view (gpui)
 
@@ -6642,8 +6650,8 @@ impl CanvasDoc {
   is written, Enter ends the writing, Tab ends it and adds a card under it, shift-enter makes a line. Tab on a selected
   text card outside a mind map makes it a root and adds its first card, as one step. The view follows a new card. With no use for a key the board goes on as before: Enter writes the
   selected card. A new card that stays empty goes again when its writing ends.
-- A card is as big as its text: at most 280 wide, then it wraps, at least 80 by 40, more where its shape needs it; measured when its writing ends.
-  The size the user gave by a handle stays until the text is written again.
+- A card is as big as its text: up to 280 wide, then it wraps, at least 80 by 40, more where its shape needs it; measured when its writing ends.
+  The width the user gave by a handle stays (`olivinWidth` in the file): the text wraps at it, and only the height is measured.
 - `MindMap`: a press on the empty board makes a root "Central topic", its text written at once and selected as a whole;
   a press on a text card makes this card a root.
 - Moving a card takes its branch along. Let go over a card of a mind map (not of its own branch), it hangs under that
@@ -6687,7 +6695,7 @@ vault opens and works without an agent.
 | `<data folder>/widget-versions/<vault id>/` | Every version, a store of `olivin_vault::Snapshots` that is never pruned; beside the snapshots, outside the vault. |
 
 A state file that is no JSON object of objects is never written over: the widget is shown with a sentence instead of
-its content until the file is repaired. A widget over `HTML_MAX` is not run and says so.
+its content until the file is repaired. A widget may have any size.
 
 ### olivin-widgets
 
@@ -6771,7 +6779,7 @@ errors, the frames with the name of their state.
 
 ### olivin (the app): in a note
 
-`widget_embed.rs`. `![[Trip.widget]]` shows the widget in the note, as high as its content, at least 60 and at most 900, then it scrolls inside; 240 until the
+`widget_embed.rs`. `![[Trip.widget]]` shows the widget in the note, as high as its content; 240 until the
 height is known. Over it a bar with its name, and the name of its state when it has one; a click on the name opens the tab.
 The frame of a link stays while the note is edited around it. The editor answers equal links once: the same
 widget with the same state twice in one note has one frame, seen at the last of the two places; a state name of its own
@@ -6803,7 +6811,8 @@ The system prompt of all three agents holds `olivin_widgets::GUIDE` after its fi
 ### The agent API
 
 `widgets.errors(path)`: `{"errors": ["…"]}`, empty also when the widget is not open. `widgets.run(path, code)`: runs the body of an async
-function in an open widget and answers `{"value": …}`; `failed` when it throws, when no place shows the widget, or after 10 seconds.
+function in an open widget and answers `{"value": …}`; `failed` when it throws, when no place shows the widget, or after 25 seconds
+(the server gives up a call after 30).
 Files are read and written with `files.*`. The skill has the guide as `skills/olivine/widgets.md`, the same text as `GUIDE`.
 
 ## Stage 23: the internet for widgets (olivin-widgets, olivin-web-view, olivin)
@@ -6829,7 +6838,7 @@ at its first request, and never again.
 - **What is refused, also when allowed:** anything but `https:`; an address with a name and password in it; an address on this
   computer or in the local network, by its text and by what its name resolves to, for each redirect again; the headers
   `Host`, `Cookie`, `Content-Length`, `Connection` and `Proxy-*` are left out, and `Set-Cookie` is not handed on.
-- **Limits:** 10 MB for an answer (`FETCH_MAX`), 30 seconds, 5 redirects, 6 requests of a widget at the same time (more wait). A
+- **Limits:** an answer may have any size; 5 redirects, 300 seconds without a byte (as in a browser), 6 requests of a widget at the same time (more wait). A
   redirect to another host loses the `Authorization` header. A request ends when its frame is gone.
 
 ## Stage 24: widgets in the background, and their alerts (olivin-widgets, olivin-web-view, olivin)
@@ -6840,7 +6849,7 @@ A widget that watches something (a price, a feed, a timer) runs on while nobody 
 
 - **`olivine.alert(alert)`**: a text, or `{title, text, key}`. A promise, fulfilled when the alert stands in the list of the bell, rejected
   with a sentence. A new alert with the key of an older one of the widget with this state takes its place; without a key the text is the key.
-  `message` cuts the title at 100 characters, the text at 300 and the key at 100; an empty text is an error of the page.
+  The texts stay whole; an empty text is an error of the page.
 - **`olivine.background(on = true)`**: a promise, fulfilled when the widget runs in the background (or no longer does), rejected
   with a sentence when the user does not let it. A widget calls it each time it starts; it may call it from any place, without a click.
 - An older version of a widget gets both refused with "This is an older version".
@@ -6860,7 +6869,7 @@ is closed, nothing runs.
 - **At the start** of the workspace the widgets with `more`, then those with `on` up to the limit, are started without a tab
   (`WidgetFrame::start`), one per frame of the window, so that the window opens as fast as before. Each one that the limit
   leaves out stands in the bell: "Does not run in the background: 6 other widgets do" (key `olivine-background`).
-- **The limit** is the setting `max_background_widgets` (6, from 0 to 50; page "General"). It counts every widget that runs in the background, also
+- **The limit** is the setting `max_background_widgets` (6, any number from 0 on; page "General"). It counts every widget that runs in the background, also
   while it is seen. A widget that asks while the limit is reached does not run in the background yet, and a warning
   asks the user, in the row under the bar as the question for the internet: "6 widgets already run in the background. Let Bitcoin run too?", "Don't
   allow", "Allow". The answer is kept (`more`, `off`), so it is asked once for each widget. A smaller limit stops nothing that
@@ -6878,14 +6887,14 @@ is closed, nothing runs.
 `widget_alerts.rs`.
 
 - **The bell** (`alerts-toggle`) stands in the window header at the right, left of the button for the right dock, always. While
-  there are alerts that were not seen, it shows their number, "9+" from 10 on.
+  there are alerts that were not seen, it shows their number.
 - **A click**, or the command `widget:alerts`, opens the list over the content, newest first: the title of the alert (else the name of the widget), the text, the
   name of the widget when the title is another, and when it was. Opening the list counts as seen: the number goes; the rows that were new keep a mark until
   the list closes. A click on a row opens the widget (a state of its own: the first note that shows it, else the widget) and
   closes the list. Each row has a cross under the pointer; "Clear all" at the head. Escape and a click outside close it.
 - **A new alert** also stands in the status bar: "Bitcoin: Above $60,000". The same alert again (same key and text) while it is not seen changes only its
   time and is not told again.
-- **Kept** outside the vault in `<data folder>/widget-alerts/<vault id>.json`, the newest 100, 20 for one widget at most. They move with the
+- **Kept** outside the vault in `<data folder>/widget-alerts/<vault id>.json`, all of them, until they are cleared. They move with the
   widget and go with it.
 - The text is the text of a stranger: drawn as plain text, no link, no picture.
 
@@ -6903,7 +6912,93 @@ is closed, nothing runs.
   row, also while the steps are folded: a screenshot, a picture it read, one it made.
 - **A click** on a picture shows it large over the agent window, as large as fits; a click or Escape closes it.
 - **From the programs** (`Event::Picture`): Claude Code: the blocks `image` in the `content` of a `tool_result`. Codex: `imageView` (`path`), `imageGeneration` (`savedPath`, else
-  `result` as base64), and the `image` contents of the result of `mcpToolCall` and `dynamicToolCall`. notagent-lite: the `image` contents of the result of a tool. At most 10 MB each and 10 for one
-  step. The session writes bytes to `<StartOptions::data>/pictures/`, named by the hash of the bytes, before the event leaves it; a picture that cannot
+  `result` as base64), and the `image` contents of the result of `mcpToolCall` and `dynamicToolCall`. notagent-lite: the `image` contents of the result of a tool. All of them. The session writes bytes to `<StartOptions::data>/pictures/`, named by the hash of the bytes, before the event leaves it; a picture that cannot
   be read is left out without an error.
 - **Kept:** the history has the paths. A file that is gone is drawn as its name.
+
+## Stage 26: the functions that were left out
+
+Every section below replaces the line "Not built" or "Not in the set" of the section it names. A worker leaves nothing of it
+out: what cannot be built is reported with its reason, and stays on the list. Sources: the documentation of Obsidian and of the
+plugin a section names, and for Vim its own help (`/usr/share/vim/vim91/doc` on macOS, <https://vimhelp.org>).
+
+### Vim keys, the second set (olivin-editor, F14)
+
+Each command does what `index.txt`, `motion.txt`, `change.txt`, `insert.txt`, `repeat.txt` and `cmdline.txt` say, with a count
+and with a register where Vim takes one, in Normal, Visual and Visual line mode.
+
+| Group | Keys |
+|---|---|
+| Text objects | `iw aw iW aW is as ip ap`, `i( a( ib ab i[ a[ i{ a{ iB aB i< a<`, `i" a" i' a' `` i` a` ``, `it at`; for the operators and in Visual mode |
+| Motions | `f F t T ; ,`, `W B E ge gE`, `( )`, `%`, `H M L`, `+ - _`, `\|`, `g0 g^ g$ gj gk gm`, `go`, `* # g* g#`, `?`, `gn gN` |
+| Changes | `r R J gJ ~ g~ gu gU g~~ guu gUU`, `X s S Y`, `>> << > <` with a motion, `gp gP ]p [p`, `gv`, `gi gI`, `gq gw` with a motion, `=`: gives the lines the indent of the line above, `&` |
+| Repeat | `.` repeats the last change with its count and register; `@:` |
+| Marks | `m{a-zA-Z}`, `'{mark}`, `` `{mark} ``, and the marks `'' `` ` ` `` `. '. `^ `[ `] `< `>`; a mark moves with the text; `'A` to `'Z` open their note |
+| Registers | `"{a-z}`, `"{A-Z}` adds, `"0` to `"9`, `"-`, `"_`, `"+ "*` the clipboard, `"/ ": ". "%` for reading; without a name the register of the first set |
+| Macros | `q{a-zA-Z0-9}`, `q`, `@{a-z}`, `@@`, with a count; the status shows "recording @a" |
+| View | `zz zt zb z. z- z<enter>`, `zo zc za zO zC zA zR zM zj zk` on the folds of the editor |
+| Search | `/` and `?` with a pattern on the line at the foot, `n N` in its direction, a search as a motion of an operator |
+| Links | `gf gd` and `gx` open the link under the caret (`OpenLink`, `OpenUrl`) |
+| Close | `ZZ ZQ` |
+
+- **The line at the foot.** `:` (in Visual mode with `'<,'>`), `/` and `?` open one line at the foot of the editor, `FONT_CODE`,
+  with the up and down keys for its history of the session; `escape` closes it, `enter` runs it. An error stands there in `error`.
+- **Ranges:** a number, `.`, `$`, `%`, `'m`, `/pattern/`, `?pattern?`, with `+n` and `-n`, joined by `,` or `;`.
+- **Commands of `:`** with their short forms: a range alone; `s` with the flags `& c e g i I n p`, and `&&`; `g` and `v`; `d y m t co j`;
+  `> <`; `norm`; `sort` with `! i n u r`; `pu`; `k ma delm marks`; `reg di`; `u red`; `noh`; `w wa q qa wq x`, each with `!`; `e` and
+  `enew`; `r` with a note; `bn bp`; `sp vs`; `set` for `number wrap ignorecase smartcase tabstop`. What concerns more than the text goes to
+  the host as `EditorEvent::Vim(VimHost)`.
+- A pattern is a pattern of Vim: `\v \m \c \C \< \> \+ \= \{n,m} \| \( \) \1 \zs \ze` are turned into the engine of `fancy_regex`.
+- One command, one macro and one `:` command are one undo step each. A command that changes the text keeps the folds as an edit does.
+- The keys of Vim with Ctrl (`ctrl-r`, `ctrl-d`, `ctrl-v` and others) are not in this set: rule 6 of `AGENTS.md` forbids a key that names
+  `ctrl`. The user decides (Q05).
+
+### Formulas: numbers, macros, chemistry, pictures (olivin-editor, F05)
+
+- **Numbers.** `\tag{x}` and `\tag*{x}` show their text at the right edge of the column, on the axis of the formula. `\label{a}` belongs to
+  the tag of its formula, or of its line in `align` and `gather`. `\ref{a}` gives the text of that tag, `\eqref{a}` gives it in
+  parentheses, in every formula of the note, also above the label; a name that is not there gives `???`. A change of a tag sets the
+  formulas that refer to it again, and no others.
+- **Macros.** `\newcommand`, `\renewcommand`, `\providecommand` (with a number of arguments and a first value), `\def` and `\let`, `\DeclareMathOperator` hold
+  from the formula they stand in to the end of the note, in the order of the text, as MathJax keeps them. A change sets the formulas
+  below it again whose source uses that name, and no others. A macro that calls itself without end gives an error, not a hang.
+- **Chemistry.** `\ce{…}` and `\pu{…}` as the manual of mhchem 4 describes them: formulas, charges, numbers, isotopes, states, bonds, arrows with
+  text above and below, precipitate and gas, precipitation arrows, math inside, units.
+- **A picture.** `Editor::drawn_at(offset) -> Option<Drawn>` gives the formula or the diagram at a place as SVG in the colours of the theme.
+
+### Mermaid: links, pan and zoom, export (olivin-editor, F06)
+
+- **Links.** `click <node> "<url>"`, `click <node> href "<url>"`, both with a tooltip, and the class `internal-link` (`class A,B internal-link;`, the text of the
+  node is the target) make a node a link. A click on it sends `OpenLink` or `OpenUrl`, in Live Preview with `secondary`, in Reading view without; the
+  pointer is a hand over it. A `click` that calls a script does nothing.
+- **Pan and zoom.** Over a diagram three icon buttons appear at its top right: larger, smaller, first size. The wheel with `secondary` and a pinch zoom at the
+  pointer, a drag moves a diagram that is larger than its room; a double click gives the first size. The room keeps its height. The wheel alone scrolls the
+  note. At a larger size the picture is made again, so it stays sharp. Zoom and place are kept while the note is open.
+- **Export** goes through `Editor::drawn_at`: "Copy as picture" (PNG at twice the size), "Copy as SVG", "Save as…" (`.svg` or `.png`) in the menu of the editor and in the command
+  palette (`editor:copy-drawn-picture`, `editor:copy-drawn-svg`, `editor:save-drawn-picture`), for formulas and for diagrams.
+
+### Git: the rest (olivin-vault, olivin, F31)
+
+- **Staging.** The Git tab has two lists, "Staged changes" and "Changes". A row has a button to stage, to unstage and to discard (a discard asks first and goes to
+  file recovery before it is done); the title of a list has the same for all its files. "Commit" commits what is staged, or everything when nothing is staged;
+  "Commit all" commits everything. A field above the lists takes the message; empty, the template is used. `git:amend` changes the last commit.
+- **Difference.** A click on a change opens a tab with the difference: against the index or against the last commit, side by side or in one column, words that changed marked, with a
+  button per hunk to stage, unstage or discard it. Pictures show both versions. `git:open-diff` opens it for the active note.
+- **History.** "Git history" (`git:history`) is a tab of the right panel: commits with subject, author, date and branches, all of them, read in pages while it scrolls; a commit opens to its
+  files, a file to its difference. `git:file-history` shows the commits of the active note, through renames. A version of a file is opened read only and can be restored.
+- **Line authorship.** `git:toggle-line-authorship`: a column at the left of the text with author and date of each line, coloured by age; the pointer over it shows the
+  commit, a click opens it. Lines that are not committed say so.
+- **Branches.** Create, switch, rename, delete, merge, and publish; a switch with changes in the way says which files stop it. The branch in the status bar opens the list.
+- **Clone.** "Clone a repository" on the start screen and in the palette: address and folder, with progress and "Cancel"; the vault opens when it is done.
+- **Submodules** are listed with their state; init, update, and commit and sync go through them when `submodules` is on.
+- **Password.** When Git asks for a name, a password or the passphrase of a key, a dialog of Olivine asks (`GIT_ASKPASS` and `SSH_ASKPASS` with the program of the app itself);
+  "Remember" hands it to the credential helper of Git. Olivine writes it nowhere and prints it nowhere.
+- Conflicts: a file with a conflict opens in the difference with "Take ours", "Take theirs" and "Take both" per place.
+
+### Graph: time-lapse and the links of a local graph (olivin-index, olivin-graph-view, olivin, F17)
+
+- **Time-lapse** (Obsidian, "Graph view"): the button with a wand in the row of the graph and `graph:animate` show the graph grow in the order in which the files were made.
+  A bar at the foot has play, pause, a slider over the time with the date, and the speed. A node comes in with its links as soon as both ends are there, at the place the
+  layout gives it. `escape` ends it and the whole graph is back.
+- **A local graph** has three more switches: "Incoming links", "Outgoing links" (both on) and "Neighbor links" (off): links between the notes around, not only those on a way from the centre.
+  They are kept with the depth. The names are those of Obsidian.

@@ -523,3 +523,33 @@ fn the_box_scrolls_in_a_low_window(cx: &mut TestAppContext) {
     press(cx, "graph-link-distance", 0.5);
     assert_eq!(forces(cx, &ws).distance, 2.0, "and it takes a press");
 }
+
+#[gpui::test]
+fn a_slow_expression_filters_the_graph_to_its_end(cx: &mut TestAppContext) {
+    let slow = format!("{}b\n", "a".repeat(1990));
+    let names: Vec<String> = (0..60).map(|i| format!("n{i:02}.md")).collect();
+    let mut notes: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), slow.as_str())).collect();
+    notes.push(("z.md", "harbor"));
+    let fixture = Fixture::new(&notes);
+    let (ws, cx) = open(cx, &fixture);
+    click(cx, "graph-search");
+    cx.simulate_input(r"/((a+)\2?)+$|harbor/");
+    advance(cx, 250);
+    repaint(cx);
+    assert_eq!(ids(cx, &ws), ["z.md"]);
+}
+
+#[gpui::test]
+fn a_slow_expression_finds_every_note_of_a_group(cx: &mut TestAppContext) {
+    let slow = format!("{}b\n", "a".repeat(1990));
+    let names: Vec<String> = (0..60).map(|i| format!("n{i:02}.md")).collect();
+    let mut notes: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), slow.as_str())).collect();
+    notes.push(("z.md", "harbor"));
+    let fixture = Fixture::new(&notes);
+    let (ws, cx) = open(cx, &fixture);
+    click(cx, "graph-new-group");
+    click(cx, "graph-group-0-term");
+    cx.simulate_input(r"/((a+)\2?)+$|harbor/");
+    repaint(cx);
+    assert_eq!(groups(cx, &ws).first().map(|group| group.ids.clone()), Some(vec!["z.md".to_owned()]));
+}

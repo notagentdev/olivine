@@ -386,7 +386,7 @@ fn typing_at_the_end_of_a_folded_big_note_is_fast(cx: &mut TestAppContext) {
     let (view, cx) = open(&note, cx);
     let headings: Vec<_> = note.match_indices("# A heading").map(|(offset, _)| offset).collect();
     let title = cx.new(|cx| Editor::single_line_heading("Big note".into(), cx));
-    let lead = crate::HostView { view: title.into(), height: px(40.) };
+    let lead = crate::HostView { view: title.into(), height: px(40.), fit: None };
     for (offsets, lead) in
         [(&[][..], None), (headings.as_slice(), None), (&[][..], Some(lead.clone())), (headings.as_slice(), Some(lead))]
     {

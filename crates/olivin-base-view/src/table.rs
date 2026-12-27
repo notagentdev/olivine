@@ -415,6 +415,15 @@ impl BaseView {
         )
     }
 
+    /// The room of the rows: what the view has, or what the rows need in a view as high as its content.
+    fn table_room(&self) -> Div {
+        if !self.fit {
+            return div().flex_1().min_h_0();
+        }
+        let rows = if self.table.rows.is_empty() { BAND * 2. } else { self.table.height };
+        div().flex_none().h(rows.min(crate::FIT_HEIGHT)).when(rows > crate::FIT_HEIGHT, |room| room.occlude())
+    }
+
     pub(crate) fn render_table(&self, window: &Window, cx: &Context<Self>) -> Div {
         let with_summaries =
             self.shown.iter().any(|index| self.result.summaries.get(*index).is_some_and(Option::is_some));
@@ -474,26 +483,24 @@ impl BaseView {
                 cx.listener(|this, e: &MouseUpEvent, _, cx| this.resize_column(e.position.x, true, cx)),
             )
             .child(self.table_head(columns.clone(), offset.x, cx))
-            .child(div().relative().flex_1().min_h_0().overflow_hidden().child(measure).child(
-                if self.table.rows.is_empty() {
-                    div()
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(theme(cx).text_faint)
-                        .child("No files match")
-                        .into_any_element()
-                } else {
-                    div()
-                        .relative()
-                        .size_full()
-                        .child(viewport_body)
-                        .child(olivin_ui::scrollbar("table-y", gpui::Axis::Vertical, &self.table.scroll))
-                        .child(olivin_ui::scrollbar("table-x", gpui::Axis::Horizontal, &self.table.scroll))
-                        .into_any_element()
-                },
-            ))
+            .child(self.table_room().relative().overflow_hidden().child(measure).child(if self.table.rows.is_empty() {
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(theme(cx).text_faint)
+                    .child("No files match")
+                    .into_any_element()
+            } else {
+                div()
+                    .relative()
+                    .size_full()
+                    .child(viewport_body)
+                    .child(olivin_ui::scrollbar("table-y", gpui::Axis::Vertical, &self.table.scroll))
+                    .child(olivin_ui::scrollbar("table-x", gpui::Axis::Horizontal, &self.table.scroll))
+                    .into_any_element()
+            }))
             .when(with_summaries, |d| d.child(self.table_summaries(columns, offset.x, cx)))
     }
 }

@@ -29,11 +29,12 @@ fn malformed_tags_do_not_swallow_following_text() {
 }
 
 #[test]
-fn oversized_details_stay_source_and_cannot_fold() {
+fn details_of_more_than_a_thousand_lines_are_drawn_and_fold() {
     let source = format!("<details>\n{}</details>", "row\n".repeat(1001));
     let block = read(&source);
-    assert!(!block.supported);
-    assert!(block.details.is_none());
+    assert!(block.supported);
+    assert!(block.details.is_some());
+    assert_eq!(block.end, 1003);
 }
 
 #[test]

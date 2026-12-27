@@ -77,8 +77,8 @@ pub struct PropertyEvent {
 }
 
 pub struct Options {
-    pub custom_days: u8,
-    /// Zero selects a calendar month; otherwise 1–365 days.
+    pub custom_days: u16,
+    /// Zero selects a calendar month.
     pub agenda_days: u16,
     pub first_weekday: Weekday,
     pub color_by: crate::ColorBy,
@@ -86,7 +86,7 @@ pub struct Options {
     pub week_numbers: bool,
     pub work_hours: std::ops::Range<u8>,
     pub twelve_hour: bool,
-    pub hour_height: u8,
+    pub hour_height: u16,
     pub snap_minutes: u16,
     pub grid_minutes: u16,
     pub minimum_height: u8,
@@ -312,8 +312,8 @@ impl TaskCalendar {
                 let first = day.with_day(1).unwrap_or(day);
                 return (first, first.checked_add_months(Months::new(1)).and_then(|d| d.pred_opt()).unwrap_or(day));
             }
-            Mode::Agenda => (day, i64::from(self.options.agenda_days.min(365))),
-            Mode::Custom => (day, i64::from(self.options.custom_days.clamp(2, 10))),
+            Mode::Agenda => (day, i64::from(self.options.agenda_days)),
+            Mode::Custom => (day, i64::from(self.options.custom_days.max(1))),
         };
         (first, days(first, count - 1))
     }
@@ -832,11 +832,15 @@ impl TaskCalendar {
                 }
             }
             Mode::Custom => {
-                for count in 2..=10 {
-                    bar = bar.child(button(format!("{count}d"), self.options.custom_days == count, cx, move |s, _| {
-                        s.options.custom_days = count
+                let count = self.options.custom_days.max(1);
+                bar = bar
+                    .child(button("Fewer days", false, cx, |s, _| {
+                        s.options.custom_days = s.options.custom_days.saturating_sub(1).max(1)
+                    }))
+                    .child(format!("{count} days"))
+                    .child(button("More days", false, cx, |s, _| {
+                        s.options.custom_days = s.options.custom_days.max(1).saturating_add(1)
                     }));
-                }
             }
             _ => {}
         }
@@ -1154,7 +1158,7 @@ impl TaskCalendar {
 
     fn hours(&self, day: Day, items: &[Item], cx: &Context<Self>) -> Div {
         let c = theme(cx);
-        let height = f32::from(self.options.hour_height.clamp(16, 96));
+        let height = f32::from(self.options.hour_height.max(1));
         let first = i64::from(self.options.work_hours.start.min(23)) * 60;
         let last = (i64::from(self.options.work_hours.end.min(24)) * 60).max(first + 60);
         let top = move |minute: i64| px((minute - first) as f32 * height / 60.);

@@ -89,7 +89,7 @@ fn png(socket: TcpStream) {
 }
 
 fn config(folder: &Path) -> Limits {
-    Limits::for_test(folder.to_path_buf(), 1024 * 1024, 1024 * 1024, Duration::from_secs(10))
+    Limits::for_test(folder.to_path_buf(), 1024 * 1024, Duration::from_secs(10))
 }
 
 #[test]
@@ -137,12 +137,6 @@ fn bad_responses_give_short_reasons_and_keep_no_file() {
     let server = Server::serve(|target, socket| match target {
         "/html" => response(socket, "200 OK", "Content-Type: image/png\r\n", b"<p>Not a picture</p>"),
         "/missing" => response(socket, "404 Not Found", "", b""),
-        "/big" => response(
-            socket,
-            "200 OK",
-            "Transfer-Encoding: chunked\r\n",
-            b"20\r\n12345678901234567890123456789012\r\n20\r\n12345678901234567890123456789012\r\n0\r\n\r\n",
-        ),
         "/ftp" => response(socket, "302 Found", "Location: ftp://example.org/p.png\r\n", b""),
         "/private" => response(socket, "302 Found", "Location: http://10.1.2.3/p.png\r\n", b""),
         "/svg" => response(
@@ -151,27 +145,19 @@ fn bad_responses_give_short_reasons_and_keep_no_file() {
             "",
             br#"<svg xmlns="http://www.w3.org/2000/svg"><image href="file:///secret"/></svg>"#,
         ),
-        "/large-svg" => response(
-            socket,
-            "200 OK",
-            "",
-            br#"<svg xmlns="http://www.w3.org/2000/svg" width="9000" height="9000"><rect width="1" height="1"/></svg>"#,
-        ),
         "/slow" => thread::sleep(Duration::from_millis(300)),
         _ => response(socket, "302 Found", "Location: /redirect\r\n", b""),
     });
-    for (path, reason, cap, timeout) in [
-        ("/html", "not a supported picture", 256, 2000),
-        ("/missing", "404", 256, 2000),
-        ("/big", "size limit", 48, 2000),
-        ("/ftp", "HTTP and HTTPS", 256, 2000),
-        ("/private", "private", 256, 2000),
-        ("/svg", "must not link", 256, 2000),
-        ("/large-svg", "too large to display", 256, 2000),
-        ("/redirect", "Too many", 256, 2000),
-        ("/slow", "timed out", 256, 50),
+    for (path, reason, timeout) in [
+        ("/html", "not a supported picture", 2000),
+        ("/missing", "404", 2000),
+        ("/ftp", "HTTP and HTTPS", 2000),
+        ("/private", "private", 2000),
+        ("/svg", "must not link", 2000),
+        ("/redirect", "Too many", 2000),
+        ("/slow", "timed out", 50),
     ] {
-        let limits = Limits::for_test(folder.clone(), cap, 2048, Duration::from_millis(timeout));
+        let limits = Limits::for_test(folder.clone(), 2048, Duration::from_millis(timeout));
         let answer = limits.load(&server.url(path));
         assert!(
             matches!(&answer, WebPicture::Failed(message) if message.contains(reason) && message.lines().count() == 1),
@@ -186,24 +172,46 @@ fn bad_responses_give_short_reasons_and_keep_no_file() {
 }
 
 #[test]
-fn a_small_animation_is_kept_but_an_oversized_canvas_is_not() {
+fn a_picture_too_large_to_draw_is_kept_smaller() {
+    let png = |image: image::RgbaImage| {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        bytes.into_inner()
+    };
+    let wide = png(image::RgbaImage::new(20_000, 10));
+    let mut heavy = png(image::RgbaImage::new(4, 4));
+    heavy.resize(21 * 1024 * 1024, 0);
+    let heavy_size = heavy.len();
+    // An animation of 40 frames of 1,000 by 1,000: 160 MB decoded.
     let mut gif = Vec::new();
-    let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif);
-    for _ in 0..2 {
-        encoder.encode(&[100, 150, 200], 1, 1, image::ExtendedColorType::Rgb8).unwrap();
+    let mut encoder = image::codecs::gif::GifEncoder::new_with_speed(&mut gif, 30);
+    for shade in 0..40_u8 {
+        encoder.encode(&[shade * 6].repeat(3_000_000), 1000, 1000, image::ExtendedColorType::Rgb8).unwrap();
     }
     drop(encoder);
-    let mut large = gif.clone();
-    large[6..10].copy_from_slice(&[255; 4]); // GIF logical canvas width and height.
-    let server = Server::serve(move |target, socket| {
-        response(socket, "200 OK", "", if target == "/gif" { &gif } else { &large });
+    let server = Server::serve(move |target, socket| match target {
+        "/wide" => response(socket, "200 OK", "", &wide),
+        "/heavy" => response(socket, "200 OK", "", &heavy),
+        "/svg" => response(
+            socket,
+            "200 OK",
+            "",
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="9000" height="9000"><rect width="1" height="1"/></svg>"#,
+        ),
+        _ => response(socket, "200 OK", "", &gif),
     });
     let dir = tempfile::tempdir().unwrap();
-    let limits = config(dir.path());
-    assert!(matches!(limits.load(&server.url("/gif")), WebPicture::File(_)));
-    assert!(
-        matches!(limits.load(&server.url("/large")), WebPicture::Failed(ref reason) if reason.contains("too large to display"))
-    );
+    let folder = dir.path().join("cache");
+    let limits = Limits::in_folder_for_test(folder);
+    let wide = image::ImageReader::open(picture(limits.load(&server.url("/wide")))).unwrap();
+    assert_eq!(wide.with_guessed_format().unwrap().into_dimensions().unwrap(), (8192, 4));
+    assert_eq!(fs::metadata(picture(limits.load(&server.url("/heavy")))).unwrap().len(), heavy_size as u64);
+    let svg = fs::read(picture(limits.load(&server.url("/svg")))).unwrap();
+    assert_eq!(usvg::Tree::from_data(&svg, &usvg::Options::default()).unwrap().size().width(), 4096.);
+    let gif = fs::File::open(picture(limits.load(&server.url("/gif")))).unwrap();
+    let frames =
+        image::AnimationDecoder::into_frames(image::codecs::gif::GifDecoder::new(BufReader::new(gif)).unwrap());
+    assert_eq!(frames.count(), 40, "every frame of an animation is there");
 }
 
 fn picture(answer: WebPicture) -> std::path::PathBuf {
@@ -218,7 +226,7 @@ fn cache_reuses_fresh_files_expires_old_files_and_evicts_the_oldest_use() {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("cache");
     let server = Server::serve(|_, socket| png(socket));
-    let limits = Limits::for_test(folder.clone(), 1024 * 1024, (PNG.len() * 2) as u64, Duration::from_secs(10));
+    let limits = Limits::for_test(folder.clone(), (PNG.len() * 2) as u64, Duration::from_secs(10));
     let a = server.url("/a");
     let file = picture(limits.load(&a));
     assert_eq!(file.parent(), Some(folder.as_path()));
@@ -243,6 +251,31 @@ fn cache_reuses_fresh_files_expires_old_files_and_evicts_the_oldest_use() {
     assert!(!other.exists());
     assert_eq!(fs::read_dir(folder).unwrap().count(), 2);
     assert_eq!(server.count(), 4);
+}
+
+#[test]
+fn a_picture_larger_than_the_cache_is_kept_alone_and_a_slow_server_may_go_on_sending() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("cache");
+    let server = Server::serve(|target, mut socket| {
+        if target == "/slow" {
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", PNG.len()).unwrap();
+            for part in PNG.chunks(PNG.len().div_ceil(6)) {
+                socket.write_all(part).unwrap();
+                socket.flush().unwrap();
+                thread::sleep(Duration::from_millis(100));
+            }
+        } else {
+            png(socket);
+        }
+    });
+    let limits = Limits::for_test(folder.clone(), 10, Duration::from_millis(400));
+    let first = picture(limits.load(&server.url("/a")));
+    assert!(first.is_file());
+    let second = picture(limits.load(&server.url("/slow")));
+    assert!(second.is_file() && !first.exists());
+    assert_eq!(picture(limits.load(&server.url("/slow"))), second);
+    assert_eq!(server.count(), 2, "it stays in the cache");
 }
 
 fn delivered(cx: &VisualTestContext, id: EntityId) -> Vec<(String, WebPicture)> {

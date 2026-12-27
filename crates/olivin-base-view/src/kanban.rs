@@ -5,7 +5,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, AppContext, Bounds, Context, CursorStyle, Div, DragMoveEvent, EntityId, InteractiveElement,
     IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListState, ParentElement, Pixels, Point, Render,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, canvas, div, list, px,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, canvas, div, px,
 };
 use olivin_bases::expr::Value;
 use olivin_bases::query::{Group, ViewResult};
@@ -308,13 +308,12 @@ impl BaseView {
             .child(measure)
             .child(self.board_head(group, index, width, by, cx))
             .when_some(self.board.lists.get(index), |column, state| {
-                let rows = list(
-                    state.clone(),
-                    cx.processor(move |this: &mut Self, row_index, _, cx| this.board_card(index, row_index, width, cx)),
-                );
-                column
-                    .child(div().id("base-kanban-scroll").flex_1().min_h_0().child(rows.size_full()))
-                    .child(olivin_ui::scrollbar(("column-bar", index), gpui::Axis::Vertical, state))
+                let rows = self.rows(state, cx, move |this, row, cx| this.board_card(index, row, width, cx));
+                column.child(div().id("base-kanban-scroll").flex_1().min_h_0().child(rows)).child(olivin_ui::scrollbar(
+                    ("column-bar", index),
+                    gpui::Axis::Vertical,
+                    state,
+                ))
             })
             .when(by.editable(), |d| {
                 d.child(
@@ -405,6 +404,11 @@ impl BaseView {
                     .id("base-kanban-pan")
                     .size_full()
                     .overflow_x_scroll()
+                    .map(|mut d| {
+                        // The wheel up and down scrolls the note, not the columns.
+                        d.style().restrict_scroll_to_axis = Some(self.fit);
+                        d
+                    })
                     .track_scroll(&self.board.pan)
                     .flex()
                     .p(px(16.))

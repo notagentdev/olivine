@@ -44,10 +44,12 @@ fn note_scale_changes_shapes_and_column_width_once(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn scale_is_clamped_and_one_line_fields_ignore_it(cx: &mut TestAppContext) {
+fn any_scale_is_taken_and_one_line_fields_ignore_it(cx: &mut TestAppContext) {
     let (note, cx) = cx.add_window_view(|_, cx| Editor::new("note".into(), cx));
     note.update(cx, |editor, cx| {
-        for (requested, expected) in [(0.1, 0.5), (10., 4.), (f32::NAN, 4.)] {
+        for (requested, expected) in
+            [(0.1, 0.1), (10., 10.), (f32::NAN, 10.), (0., 10.), (-1., 10.), (f32::INFINITY, 10.)]
+        {
             editor.set_scale(requested, cx);
             assert_eq!(editor.scale(), expected);
         }

@@ -247,12 +247,12 @@ fn new_matches_mark_the_first_row_again(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn no_more_than_fifty_rows_are_kept(cx: &mut TestAppContext) {
+fn every_match_is_a_row(cx: &mut TestAppContext) {
     let (host, cx) = open(cx);
     let entity = switcher(cx, &host);
     let matches: Vec<FileMatch> = (0..60).map(|number| found(&format!("note{number}.md"), &[])).collect();
     set(cx, &host, matches);
-    assert_eq!(rows(cx, &entity).len(), 50);
+    assert_eq!(rows(cx, &entity).len(), 60);
 }
 
 #[gpui::test]

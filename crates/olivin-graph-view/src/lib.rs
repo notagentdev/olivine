@@ -970,8 +970,7 @@ impl Paint {
         let camera = self.camera;
         let viewport = Vec2::new(bounds.size.width.into(), bounds.size.height.into());
         let visible = camera.visible_world(viewport);
-        let labels =
-            plain::select_labels(&self.scene.label_order, &snapshot.positions, visible, self.hovered, plain::LABEL_CAP);
+        let labels = plain::select_labels(&self.scene.label_order, &snapshot.positions, visible, self.hovered);
         for node in labels {
             // Already drawn at full opacity in the graph layer.
             if Some(node) == self.hovered {

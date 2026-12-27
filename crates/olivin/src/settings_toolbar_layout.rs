@@ -5,11 +5,14 @@ fn matches(query: &str, title: &str) -> bool {
     let mut chars = title.chars();
     query.to_lowercase().chars().all(|c| chars.any(|other| other == c))
 }
+/// Five commands; more scroll.
+const COMMANDS_HEIGHT: f32 = 130.;
+
 impl SettingsView {
     fn icon_picker(&self, cx: &mut Context<Self>) -> Div {
         let query = self.toolbar.value("Icon", cx);
         let mut picker = div().flex().flex_wrap();
-        for symbol in IconName::ALL.iter().copied().filter(|s| matches(&query, s.path())).take(28) {
+        for symbol in IconName::ALL.iter().copied().filter(|s| matches(&query, s.path())) {
             picker = picker.child(
                 self.toolbar_button(
                     symbol.path(),
@@ -135,8 +138,12 @@ impl SettingsView {
         ]));
         body = body.child(self.toolbar_field("Search", "Add command", cx));
         let query = page.value("Search", cx);
-        for cmd in commands::all().iter().filter(|cmd| matches(&query, cmd.title) || matches(&query, cmd.id)).take(5) {
-            body = body.child(self.toolbar_button(
+        let mut found = named(div(), "settings-toolbar-commands")
+            .max_h(px(COMMANDS_HEIGHT))
+            .overflow_y_scroll()
+            .track_scroll(&page.commands_scroll);
+        for cmd in commands::all().iter().filter(|cmd| matches(&query, cmd.title) || matches(&query, cmd.id)) {
+            found = found.child(self.toolbar_button(
                 &format!("add-{}", cmd.id),
                 cmd.title,
                 false,
@@ -144,6 +151,11 @@ impl SettingsView {
                 cx,
             ));
         }
+        body = body.child(div().relative().child(found).child(olivin_ui::scrollbar(
+            "settings-toolbar-commands-bar",
+            gpui::Axis::Vertical,
+            &page.commands_scroll,
+        )));
         if let Some(slot) = page.slot {
             body = body.child(self.toolbar_field("Name", "Display name", cx)).child(self.icon_picker(cx)).child(
                 self.toolbar_button(

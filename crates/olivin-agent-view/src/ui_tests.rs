@@ -986,9 +986,8 @@ fn a_step_opens_to_its_command_and_output(cx: &mut TestAppContext) {
     let shown = ui.read(|view| view.open_outputs.get(&(0, "run".to_owned())).map(|shown| shown.lines.len()));
     assert_eq!(shown, Some(4));
 
-    // 64 KB of output: 240 high at most, the end in view.
+    // 10,000 lines of output: every line is there, 240 high at most, the end in view.
     let long: String = (0..10_000).map(|n| format!("line {n}\n")).collect();
-    let long = long.get(long.len() - olivin_agents::OUTPUT_MAX..).expect("ascii").to_owned();
     let count = long.lines().count();
     ui.push(Event::Output { id: "run".into(), text: long });
     ui.paint();
@@ -1523,6 +1522,27 @@ fn files_dropped_on_the_list_and_on_the_input_go_along(cx: &mut TestAppContext) 
     // A press without a drag takes nothing.
     ui.click("agent-message-0");
     assert_eq!(ui.read(|view| view.chips().len()), 2);
+}
+
+#[test]
+fn a_picture_file_of_more_than_200_megabytes_goes_along() {
+    let data = tempfile::tempdir().expect("dir");
+    let file = data.path().join("large.png");
+    std::fs::write(&file, picture_bytes(3000, 30, image::ImageFormat::Png)).expect("write");
+    // What follows the end of the picture is no part of it.
+    std::fs::OpenOptions::new().write(true).open(&file).and_then(|f| f.set_len(201 * 1024 * 1024)).expect("size");
+    let Attached::Image(sent) = super::dropped(&file, data.path(), data.path()).expect("goes along") else {
+        panic!("a picture")
+    };
+    assert_eq!(image::image_dimensions(sent).expect("a picture"), (2000, 20));
+}
+
+#[test]
+fn the_label_of_a_step_has_its_whole_first_line() {
+    let places = super::Places::new(std::path::Path::new("/vault"));
+    let command = format!("cargo test {} --lib", "-p olivin-editor ".repeat(20));
+    let step = olivin_agents::StepKind::Run(format!("{command}\nsecond line"));
+    assert_eq!(super::step_label(&step, &places, false), format!("Run {command}"));
 }
 
 #[gpui::test]

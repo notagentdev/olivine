@@ -126,9 +126,6 @@ impl Dav<'_> {
         }
         let mut bytes = vec![];
         while let Some(chunk) = response.chunk().await.map_err(|_| "Could not read CalDAV response")? {
-            if bytes.len() + chunk.len() > 16 * 1024 * 1024 {
-                return Err("CalDAV response too large".into());
-            }
             bytes.extend_from_slice(&chunk);
         }
         let mut items = BTreeMap::new();
@@ -452,7 +449,7 @@ impl Sync {
             .map(|(p, t)| Ok((p.clone(), hash(t)?)))
             .collect::<Result<BTreeMap<_, _>, String>>()?;
         let client = Client::builder()
-            .timeout(Duration::from_secs(20))
+            .read_timeout(Duration::from_secs(20))
             .redirect_policy(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| "Cannot start CalDAV client")?;

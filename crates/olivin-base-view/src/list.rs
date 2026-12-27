@@ -1,6 +1,6 @@
 use gpui::{
     AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListOffset, ListState,
-    ParentElement, Pixels, Styled, div, list, px,
+    ParentElement, Pixels, Styled, div, px,
 };
 use olivin_bases::expr::Value;
 use olivin_bases::query::{Row, ViewResult};
@@ -56,9 +56,8 @@ impl BaseView {
         let colors = theme(cx);
         #[cfg(test)]
         self.list.drawn.set(0);
-        let rows =
-            list(self.list.state.clone(), cx.processor(|this: &mut Self, index, _, cx| this.list_line(index, cx)));
-        div().id("base-list").size_full().px(px(16.)).py(px(8.)).text_color(colors.text).child(rows.size_full())
+        let rows = self.rows(&self.list.state, cx, |this, index, cx| this.list_line(index, cx));
+        div().id("base-list").size_full().px(px(16.)).py(px(8.)).text_color(colors.text).child(rows)
     }
 
     fn list_line(&self, index: usize, cx: &Context<Self>) -> AnyElement {

@@ -10,7 +10,7 @@ use std::time::SystemTime;
 use olivin_core::VaultPath;
 
 use crate::properties::{IndexedProperty, PropertyIndex, aliases};
-use crate::query::{Budget, Query, TextTerm, Viewed, fold, lines};
+use crate::query::{Budget, Query, Stop, TextTerm, Viewed, fold, lines};
 
 mod boost;
 mod ranking;
@@ -20,13 +20,6 @@ use ranking::{ALIASES, Fields, Ranked, TAGS, VocabularyMatches};
 
 #[cfg(test)]
 mod ranked_tests;
-
-/// How many bytes of a line a [`LineHit`] keeps, from the first match onwards
-/// and before it.
-const CUT_AFTER: usize = 200;
-const CUT_BEFORE: usize = 60;
-/// At most this many lines of one note are reported.
-pub(crate) const MAX_LINES: usize = 5;
 
 /// The order the notes of a search come in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -96,7 +89,7 @@ pub struct LineHit {
     pub line: u32,
     /// The byte offset of the line's start in the note.
     pub offset: usize,
-    /// The line without its line break, cut to about 200 bytes around the first match.
+    /// The whole line without its line break.
     pub text: String,
     /// The term occurrences in `text`, as byte ranges.
     pub matches: Vec<Range<usize>>,
@@ -111,7 +104,7 @@ pub struct SearchResult {
     pub name_match: bool,
     /// How often the terms occur in the text.
     pub count: u32,
-    /// The first lines that contain a term, at most five.
+    /// The lines that contain a term.
     pub lines: Vec<LineHit>,
 }
 
@@ -277,9 +270,18 @@ impl SearchIndex {
 
     /// Every note `query` matches, sorted by path.
     pub fn matching(&self, query: &Query) -> Vec<VaultPath> {
-        let budget = Budget::new();
+        self.matching_within(query, &Budget::new())
+    }
+
+    /// As [`SearchIndex::matching`], for another thread than the main one: a
+    /// regular expression has the time it needs, until `stop` ends the call.
+    pub fn matching_until(&self, query: &Query, stop: &Stop) -> Vec<VaultPath> {
+        self.matching_within(query, &Budget::until(stop))
+    }
+
+    fn matching_within(&self, query: &Query, budget: &Budget) -> Vec<VaultPath> {
         self.candidates(query, &mut VocabularyMatches::default())
-            .filter(|(path, note)| query.matches_viewed(&self.viewed(path, note, &budget)))
+            .filter(|(path, note)| query.matches_viewed(&self.viewed(path, note, budget)))
             .map(|(path, _)| path.clone())
             .collect()
     }
@@ -294,6 +296,16 @@ impl SearchIndex {
 
     /// As [`SearchIndex::search`], comparing and ordering with `options`.
     pub fn search_with(&self, query: &str, options: SearchOptions, limit: usize) -> SearchOutcome {
+        self.search_within(query, options, limit, &Budget::new())
+    }
+
+    /// As [`SearchIndex::search_with`], for another thread than the main one: a
+    /// regular expression has the time it needs, until `stop` ends the search.
+    pub fn search_until(&self, query: &str, options: SearchOptions, limit: usize, stop: &Stop) -> SearchOutcome {
+        self.search_within(query, options, limit, &Budget::until(stop))
+    }
+
+    fn search_within(&self, query: &str, options: SearchOptions, limit: usize, budget: &Budget) -> SearchOutcome {
         let mut query = Query::parse_with(query, options.match_case);
         if query.is_empty() || limit == 0 {
             return SearchOutcome::default();
@@ -301,7 +313,6 @@ impl SearchIndex {
         if options.typos {
             query.expand_typos(&|word| self.data.ranked.variants(word));
         }
-        let budget = Budget::new();
         // Only the terms that can be shown in a note's text give lines and a
         // count; a note that matches by `path:`, `file:` or `tag:` only has none.
         let terms = query.text_terms();
@@ -311,16 +322,16 @@ impl SearchIndex {
         let mut vocabulary = VocabularyMatches::default();
         let mut candidates = self.candidates(&query, &mut vocabulary).peekable();
         let scoring = (relevance && candidates.peek().is_some() && ranking::has_index_counts(&terms))
-            .then(|| self.data.ranked.scores(&terms, &mut vocabulary, &[], &self.data, options.weights));
+            .then(|| self.data.ranked.scores(&terms, &mut vocabulary, &[], &self.data, options.weights, budget));
 
         // A candidate instead of a whole result: the lines are only worth
         // building for the notes that are returned.
         let mut found: Vec<Candidate<'_>> = Vec::new();
         for (path, note) in candidates {
-            if !query.matches_viewed(&self.viewed(path, note, &budget)) {
+            if !query.matches_viewed(&self.viewed(path, note, budget)) {
                 continue;
             }
-            let name_match = terms.iter().all(|term| term.in_path(path.as_str(), &note.lower_path, &budget));
+            let name_match = terms.iter().all(|term| term.in_path(path.as_str(), &note.lower_path, budget));
             let count = scoring
                 .as_ref()
                 .and_then(|scoring| scoring.counts.as_ref())
@@ -329,7 +340,7 @@ impl SearchIndex {
                 .unwrap_or_else(|| {
                     terms
                         .iter()
-                        .fold(0u32, |count, term| count.saturating_add(term.count(&note.text, &note.lower, &budget)))
+                        .fold(0u32, |count, term| count.saturating_add(term.count(&note.text, &note.lower, budget)))
                 });
             let name = if by_name { fold(name_of(path.as_str())) } else { String::new() };
             let times = self.data.times.get(path).copied().unwrap_or_default();
@@ -340,7 +351,7 @@ impl SearchIndex {
             budget.pause(|| {
                 let scores = scoring
                     .unwrap_or_else(|| {
-                        self.data.ranked.scores(&terms, &mut vocabulary, &found, &self.data, options.weights)
+                        self.data.ranked.scores(&terms, &mut vocabulary, &found, &self.data, options.weights, budget)
                     })
                     .scores;
                 let literals: Vec<_> = terms
@@ -374,7 +385,7 @@ impl SearchIndex {
                 path: candidate.path.clone(),
                 name_match: candidate.name_match,
                 count: candidate.count,
-                lines: hits(candidate.note, &terms, &budget),
+                lines: hits(candidate.note, &terms, budget),
             })
             .collect();
         SearchOutcome { results, cut_short: budget.cut_short() }
@@ -438,7 +449,7 @@ fn by_time(
     order.then_with(|| path_a.cmp(path_b))
 }
 
-/// The first lines of `note` that contain a term.
+/// The lines of `note` that contain a term.
 fn hits(note: &Note, terms: &[TextTerm], budget: &Budget) -> Vec<LineHit> {
     if terms.is_empty() {
         return Vec::new();
@@ -453,52 +464,21 @@ fn hits(note: &Note, terms: &[TextTerm], budget: &Budget) -> Vec<LineHit> {
         for term in terms {
             term.push_ranges(text, lower, &mut ranges, budget);
         }
-        let Some(hit) = line_hit_from(u32::try_from(index).unwrap_or(u32::MAX), offset, text, lower, ranges) else {
+        let Some(hit) = line_hit_from(u32::try_from(index).unwrap_or(u32::MAX), offset, text, ranges) else {
             continue;
         };
         hits.push(hit);
-        if hits.len() >= MAX_LINES {
-            break;
-        }
     }
     hits
 }
 
 /// [`line_hit`] for byte ranges that are already found in `lower`.
-pub(crate) fn line_hit_from(
-    line: u32,
-    offset: usize,
-    text: &str,
-    lower: &str,
-    mut ranges: Vec<Range<usize>>,
-) -> Option<LineHit> {
+pub(crate) fn line_hit_from(line: u32, offset: usize, text: &str, mut ranges: Vec<Range<usize>>) -> Option<LineHit> {
+    if ranges.is_empty() {
+        return None;
+    }
     ranges.sort_by_key(|range| (range.start, range.end));
-    let first = ranges.first()?.start;
-    let from = boundary_down(lower, first.saturating_sub(CUT_BEFORE));
-    let to = boundary_up(lower, first.saturating_add(CUT_AFTER).min(lower.len()));
-    let matches = ranges
-        .iter()
-        .filter(|range| range.start >= from && range.end <= to)
-        .map(|range| (range.start - from)..(range.end - from))
-        .collect();
-    let text = text.get(from..to).unwrap_or_default().to_string();
-    Some(LineHit { line, offset, text, matches })
-}
-
-/// `offset`, moved back to the nearest character boundary of `text`.
-fn boundary_down(text: &str, mut offset: usize) -> usize {
-    while offset > 0 && !text.is_char_boundary(offset) {
-        offset -= 1;
-    }
-    offset
-}
-
-/// `offset`, moved forward to the nearest character boundary of `text`.
-fn boundary_up(text: &str, mut offset: usize) -> usize {
-    while offset < text.len() && !text.is_char_boundary(offset) {
-        offset += 1;
-    }
-    offset
+    Some(LineHit { line, offset, text: text.to_owned(), matches: ranges })
 }
 
 #[cfg(test)]
@@ -603,7 +583,7 @@ mod tests {
     }
 
     #[test]
-    fn reports_at_most_five_lines_with_their_offsets() {
+    fn reports_every_line_with_its_offset() {
         let mut text = String::new();
         for line in 0..10 {
             text.push_str(&format!("line {line} harbor\n"));
@@ -611,8 +591,7 @@ mod tests {
         let index = index(&[("a.md", &text)]);
         let result = index.search("harbor", 10).first().cloned().unwrap();
         assert_eq!(result.count, 10);
-        assert_eq!(result.lines.len(), 5);
-        assert_eq!(result.lines.iter().map(|hit| hit.line).collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
+        assert_eq!(result.lines.iter().map(|hit| hit.line).collect::<Vec<_>>(), (0..10).collect::<Vec<_>>());
         for hit in &result.lines {
             assert_eq!(text.get(hit.offset..).map(|rest| rest.starts_with(&hit.text)), Some(true));
             assert_eq!(hit.text.get(hit.matches.first().map_or(0, |range| range.start)..).map(|_| ()), Some(()));
@@ -623,16 +602,14 @@ mod tests {
     }
 
     #[test]
-    fn long_lines_are_cut_on_a_character_boundary() {
+    fn a_long_line_is_kept_whole_with_all_its_matches() {
         let filler = "ä".repeat(400);
-        let text = format!("{filler} harbor {filler}");
+        let text = format!("{filler} harbor {filler} harbor {filler}");
         let index = index(&[("a.md", &text)]);
         let hit = index.search("harbor", 10).first().and_then(|result| result.lines.first()).cloned().unwrap();
-        assert!(hit.text.len() < text.len());
-        assert!(hit.text.chars().count() > 0);
-        assert!(hit.text.len() <= CUT_BEFORE + CUT_AFTER + 2, "cut to {} bytes", hit.text.len());
-        let range = hit.matches.first().cloned().unwrap();
-        assert_eq!(hit.text.get(range).map(|found| found.to_string()), Some("harbor".to_string()));
+        assert_eq!(hit.text, text);
+        let found: Vec<_> = hit.matches.iter().filter_map(|range| hit.text.get(range.clone())).collect();
+        assert_eq!(found, ["harbor", "harbor"]);
     }
 
     #[test]

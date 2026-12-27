@@ -555,7 +555,7 @@ impl Edit {
             page = page.child(row);
             if self.key == TEMPLATE {
                 let query = field.read(cx).text().to_lowercase();
-                for (i, path) in templates.iter().filter(|p| p.to_lowercase().contains(&query)).take(5).enumerate() {
+                for (i, path) in templates.iter().filter(|p| p.to_lowercase().contains(&query)).enumerate() {
                     let path = path.clone();
                     let field = field.clone();
                     page = page.child(button(format!("template-{i}"), path.clone(), cx).on_click(

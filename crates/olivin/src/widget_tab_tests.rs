@@ -11,7 +11,7 @@ use super::super::TabKind;
 use super::super::widgets::OLDER;
 use super::*;
 use crate::root::Launch;
-use crate::ui_tests::{Fixture, advance, apply, click, opening, path, repaint, start, workspace};
+use crate::ui_tests::{Fixture, advance, apply, bounds, click, opening, path, repaint, start, workspace};
 
 const TRIP: &str = "Widgets/Trip.widget";
 const STATE: &str = "Widgets/Trip.widget.json";
@@ -120,10 +120,11 @@ fn the_error_list_and_the_menu_work_by_mouse_and_cover_the_widget(cx: &mut TestA
     let shown = |cx: &VisualTestContext| cx.read(|app| frame.read(app).shown());
     assert!(shown(cx));
     receive(cx, &frame, Message::Error { text: "a is not defined".into() });
-    receive(cx, &frame, Message::Error { text: "b is not defined".into() });
+    receive(cx, &frame, Message::Error { text: "b is not defined, ".repeat(40) });
 
     click(cx, "widget-errors");
     repaint(cx);
+    assert!(bounds(cx, "widget-error-1").size.height > px(120.), "an error is shown whole");
     assert_eq!(overlay(cx, &ws), Some(Overlay::Errors));
     assert!(!shown(cx), "the list lies over the native view");
     click(cx, "widget-backdrop");

@@ -472,3 +472,23 @@ fn fractional_rank_extends_precision() {
     assert!(between(a, &mid).is_some());
     assert!(between(b, a).is_none())
 }
+
+#[gpui::test]
+fn columns_and_lanes_have_the_size_of_the_options(cx: &mut TestAppContext) {
+    let options = |width, lane_height| Options {
+        layout: Layout::Kanban,
+        lane: Some(Priority),
+        width,
+        lane_height,
+        ..Default::default()
+    };
+    for (width, height) in [(120, 200), (700, 1500)] {
+        let (b, _, cx) = open(cx, options(width, height), sample());
+        paint(&b, cx);
+        let column = b.read_with(cx, |b, _| (b.columns.first().cloned().unwrap(), b.lanes.first().cloned().unwrap()));
+        let selector: &'static str = format!("column-{}-{}", column.0, column.1).leak();
+        let size = cx.debug_bounds(selector).unwrap().size;
+        assert_eq!(size.width, px(f32::from(width)));
+        assert_eq!(size.height, px(f32::from(height)));
+    }
+}

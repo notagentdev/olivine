@@ -161,3 +161,30 @@ fn patch_all_replaces_only_the_requested_unicode_text(cx: &mut TestAppContext) {
     call_host(cx, &ws, &full_profile(), "files.patch", args).unwrap();
     assert_eq!(disk(&fixture, name), "🙂ü\r\nü🙂");
 }
+
+#[gpui::test]
+fn a_slow_expression_is_searched_to_its_end(cx: &mut TestAppContext) {
+    let slow = format!("{}b\n", "a".repeat(1990));
+    let names: Vec<String> = (0..60).map(|i| format!("n{i:02}.md")).collect();
+    let mut notes: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), slow.as_str())).collect();
+    notes.push(("z.md", "harbor"));
+    let fixture = Fixture::new(&notes);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let ws = workspace(cx, &root);
+    let args = params(&[("query", json!(r"/((a+)\2?)+$|harbor/"))]);
+    let found = call_host(cx, &ws, &full_profile(), "search.query", args).unwrap();
+    assert_eq!(found.as_array().map(Vec::len), Some(1));
+    assert_eq!(found.pointer("/0/path"), Some(&json!("z.md")));
+}
+
+#[gpui::test]
+fn a_search_gives_as_many_notes_as_asked_for(cx: &mut TestAppContext) {
+    let names: Vec<String> = (0..600).map(|i| format!("n{i:03}.md")).collect();
+    let notes: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), "harbor")).collect();
+    let fixture = Fixture::new(&notes);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let ws = workspace(cx, &root);
+    let args = params(&[("query", json!("harbor")), ("limit", json!(1000))]);
+    let found = call_host(cx, &ws, &full_profile(), "search.query", args).unwrap();
+    assert_eq!(found.as_array().map(Vec::len), Some(600));
+}

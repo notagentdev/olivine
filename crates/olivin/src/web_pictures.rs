@@ -10,32 +10,34 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use gpui::{App, AppContext, Context, Entity, EntityId, Global, WeakEntity};
-use image::{AnimationDecoder, ImageDecoder, codecs::gif::GifDecoder, codecs::webp::WebPDecoder};
+use image::codecs::webp::WebPDecoder;
 use olivin_base_view::BaseView;
 use olivin_editor::{Editor, WebPicture};
 use reqwest::{Client, StatusCode, Url, header::LOCATION, redirect::Policy};
 use sha2::{Digest, Sha256};
 
 use super::{TabKind, Workspace};
+use crate::large_picture;
 
 const MAX_IN_FLIGHT: usize = 4;
 const MAX_REDIRECTS: usize = 5;
 const MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
-const MIB: usize = 1024 * 1024;
+const MIB: u64 = 1024 * 1024;
 static CACHE_LOCK: Mutex<()> = Mutex::new(());
 
 type LoadResult<T> = Result<T, &'static str>;
 const CACHE_ERROR: &str = "Cannot save the picture in the cache";
 const NOT_PICTURE: &str = "The response is not a supported picture";
-const TOO_BIG: &str = "The picture exceeds the download size limit";
-const TOO_BIG_TO_DRAW: &str = "The picture is too large to display";
-const MAX_DECODED: u64 = 128 * MIB as u64;
+const NO_ROOM: &str = "The memory has no room for this picture";
+/// What the frames of an animation may take together, since GPUI keeps all of them: heavier ones are scaled down.
+const ANIMATION: u64 = 512 * MIB;
 
 #[derive(Clone)]
 pub(crate) struct Limits {
     folder: Option<PathBuf>,
-    download: usize,
+    /// The size above which the pictures not used for the longest time are deleted.
     cache: u64,
+    /// How long the server may send nothing.
     timeout: Duration,
     #[cfg(test)]
     loopback: bool,
@@ -45,8 +47,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             folder: dirs::cache_dir().map(|dir| dir.join("olivin").join("web-pictures")),
-            download: 20 * MIB,
-            cache: 200 * MIB as u64,
+            cache: 200 * MIB,
             timeout: Duration::from_secs(20),
             #[cfg(test)]
             loopback: false,
@@ -55,9 +56,15 @@ impl Default for Limits {
 }
 
 impl Limits {
+    /// What the app uses, in this folder.
     #[cfg(test)]
-    pub(crate) fn for_test(folder: PathBuf, download: usize, cache: u64, timeout: Duration) -> Self {
-        Self { folder: Some(folder), download, cache, timeout, loopback: true }
+    pub(crate) fn in_folder_for_test(folder: PathBuf) -> Self {
+        Self { folder: Some(folder), loopback: true, ..Self::default() }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(folder: PathBuf, cache: u64, timeout: Duration) -> Self {
+        Self { folder: Some(folder), cache, timeout, loopback: true }
     }
 
     pub(crate) fn address(&self, address: &str) -> LoadResult<Url> {
@@ -123,12 +130,13 @@ impl Limits {
             .enable_all()
             .build()
             .map_err(|_| "Cannot start the picture download")?;
-        let bytes = runtime.block_on(async {
-            tokio::time::timeout(self.timeout, self.download(url)).await.map_err(|_| "Picture download timed out")?
-        })?;
-        validate_picture(&bytes)?;
+        let bytes = drawable(runtime.block_on(self.download(url))?)?;
         self.keep(folder, &path, &bytes)?;
         Ok(path)
+    }
+
+    async fn in_time<T>(&self, answer: impl Future<Output = T>) -> LoadResult<T> {
+        tokio::time::timeout(self.timeout, answer).await.map_err(|_| "Picture download timed out")
     }
 
     async fn download(&self, mut url: Url) -> LoadResult<Vec<u8>> {
@@ -140,7 +148,8 @@ impl Limits {
             .build()
             .map_err(|_| "Cannot start the picture download")?;
         for hop in 0..=MAX_REDIRECTS {
-            let mut response = client.get(url.clone()).send().await.map_err(|_| "Cannot reach the picture server")?;
+            let answer = self.in_time(client.get(url.clone()).send()).await?;
+            let mut response = answer.map_err(|_| "Cannot reach the picture server")?;
             if matches!(
                 response.status(),
                 StatusCode::MOVED_PERMANENTLY
@@ -167,13 +176,13 @@ impl Limits {
             if !response.status().is_success() {
                 return Err("The picture server returned an HTTP error");
             }
-            if response.content_length().is_some_and(|length| length > self.download as u64) {
-                return Err(TOO_BIG);
-            }
             let mut bytes = Vec::new();
-            while let Some(chunk) = response.chunk().await.map_err(|_| "The picture download was interrupted")? {
-                if chunk.len() > self.download - bytes.len() {
-                    return Err(TOO_BIG);
+            while let Some(chunk) =
+                self.in_time(response.chunk()).await?.map_err(|_| "The picture download was interrupted")?
+            {
+                // A server that never stops sending must not fill the memory.
+                if (bytes.len() + chunk.len()) as u64 > large_picture::MOST_MEMORY {
+                    return Err(NO_ROOM);
                 }
                 bytes.extend_from_slice(&chunk);
             }
@@ -192,9 +201,6 @@ impl Limits {
     fn keep(&self, folder: &Path, path: &Path, bytes: &[u8]) -> LoadResult<()> {
         let _lock = CACHE_LOCK.lock().map_err(|_| CACHE_ERROR)?;
         let size = bytes.len() as u64;
-        if size > self.cache {
-            return Err(CACHE_ERROR);
-        }
         fs::create_dir_all(folder).map_err(|_| CACHE_ERROR)?;
         let mut temporary = tempfile::NamedTempFile::new_in(folder).map_err(|_| CACHE_ERROR)?;
         temporary.write_all(bytes).map_err(|_| CACHE_ERROR)?;
@@ -230,6 +236,10 @@ impl Limits {
         }
         if remaining > self.cache {
             files.sort_unstable();
+            // The picture used last stays, also when it is larger than the cache.
+            if incoming == 0 {
+                files.pop();
+            }
             for (_, size, path) in files {
                 fs::remove_file(path)?;
                 remaining -= size;
@@ -249,27 +259,29 @@ fn touch(path: &Path) {
     }
 }
 
-fn validate_picture(bytes: &[u8]) -> LoadResult<()> {
+/// The bytes to keep for a picture: its own, or a smaller copy when it is too large to be drawn.
+fn drawable(bytes: Vec<u8>) -> LoadResult<Vec<u8>> {
     use image::ImageFormat::{Avif, Bmp, Gif, Jpeg, Png, WebP};
-    if let Ok(format) = image::guess_format(bytes) {
+    if let Ok(format) = image::guess_format(&bytes) {
         if !matches!(format, Avif | Bmp | Gif | Jpeg | Png | WebP) {
             return Err(NOT_PICTURE);
         }
-        if format == Gif {
-            return validate_frames(GifDecoder::new(Cursor::new(bytes)).map_err(|_| NOT_PICTURE)?);
+        let moves = format == Gif
+            || format == WebP && WebPDecoder::new(Cursor::new(&bytes)).map_err(|_| NOT_PICTURE)?.has_animation();
+        if moves {
+            let lighter = large_picture::lighter(&bytes, format, ANIMATION).ok_or(NOT_PICTURE)?;
+            return Ok(lighter.unwrap_or(bytes));
         }
-        if format == WebP {
-            let decoder = WebPDecoder::new(Cursor::new(bytes)).map_err(|_| NOT_PICTURE)?;
-            if decoder.has_animation() {
-                return validate_frames(decoder);
-            }
-        }
-        let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
-        reader.limits(decoded_limits());
-        reader.decode().map_err(|_| NOT_PICTURE)?;
-        return Ok(());
+        let picture = large_picture::decode(&bytes, format).ok_or(NOT_PICTURE)?;
+        let Some((width, height)) = large_picture::smaller(picture.width(), picture.height()) else {
+            return Ok(bytes);
+        };
+        let mut small = Cursor::new(Vec::new());
+        let format = if format == Jpeg { Jpeg } else { Png };
+        picture.thumbnail_exact(width, height).write_to(&mut small, format).map_err(|_| NOT_PICTURE)?;
+        return Ok(small.into_inner());
     }
-    let text = std::str::from_utf8(bytes).map_err(|_| NOT_PICTURE)?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| NOT_PICTURE)?;
     let doc = roxmltree::Document::parse(text).map_err(|_| NOT_PICTURE)?;
     if doc.root_element().tag_name().name() != "svg" {
         return Err(NOT_PICTURE);
@@ -282,59 +294,24 @@ fn validate_picture(bytes: &[u8]) -> LoadResult<()> {
         return Err("An SVG picture must not link to other files");
     }
     let tree = usvg::Tree::from_xmltree(&doc, &usvg::Options::default()).map_err(|_| NOT_PICTURE)?;
-    let size = tree.size();
-    // GPUI rasterizes SVG pictures at twice their intrinsic size.
-    let scale = 2.;
-    if size.width() * size.height() * scale * scale * 4. > MAX_DECODED as f32
-        || size.width() * scale > 8192.
-        || size.height() * scale > 8192.
-    {
-        return Err(TOO_BIG_TO_DRAW);
+    let (width, height) = (tree.size().width(), tree.size().height());
+    // GPUI rasterizes SVG pictures of files at twice their intrinsic size.
+    let side = large_picture::SIDE as f32 / 2.;
+    if width.max(height) > side {
+        let small = large_picture::svg(text, (width, height), side).ok_or(NOT_PICTURE)?;
+        return Ok(small.into_bytes());
     }
-    Ok(())
-}
-
-#[test]
-fn svg_limits_apply_to_both_rasterized_dimensions() {
-    for (width, height, expected) in
-        [(4096, 1, Ok(())), (4097, 1, Err(TOO_BIG_TO_DRAW)), (1, 4097, Err(TOO_BIG_TO_DRAW))]
-    {
-        let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}"/>"#);
-        assert_eq!(validate_picture(svg.as_bytes()), expected);
-    }
+    Ok(bytes)
 }
 
 #[test]
 fn web_pictures_accept_static_webp_but_not_tiff_or_truncated_webp() {
     let mut bytes = Cursor::new(Vec::new());
     image::DynamicImage::new_rgba8(2, 1).write_to(&mut bytes, image::ImageFormat::WebP).unwrap();
-    assert_eq!(validate_picture(bytes.get_ref()), Ok(()));
-    assert_eq!(validate_picture(&bytes.get_ref()[..12]), Err(NOT_PICTURE));
-    assert_eq!(validate_picture(b"II*\0"), Err(NOT_PICTURE));
-}
-
-fn decoded_limits() -> image::Limits {
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(MAX_DECODED);
-    limits
-}
-
-fn validate_frames<'a>(mut decoder: impl ImageDecoder + AnimationDecoder<'a>) -> LoadResult<()> {
-    decoder.set_limits(decoded_limits()).map_err(|_| TOO_BIG_TO_DRAW)?;
-    let (width, height) = decoder.dimensions();
-    // GPUI retains every frame, so the total decoded size matters, not just the first frame.
-    let per_frame = u64::from(width) * u64::from(height) * 4;
-    if per_frame > MAX_DECODED {
-        return Err(TOO_BIG_TO_DRAW);
-    }
-    let mut budget = MAX_DECODED;
-    for frame in decoder.into_frames() {
-        budget = budget.checked_sub(per_frame).ok_or(TOO_BIG_TO_DRAW)?;
-        frame.map_err(|_| NOT_PICTURE)?;
-    }
-    if budget == MAX_DECODED { Err(NOT_PICTURE) } else { Ok(()) }
+    let bytes = bytes.into_inner();
+    assert_eq!(drawable(bytes.clone()), Ok(bytes.clone()));
+    assert_eq!(drawable(bytes[..12].to_vec()), Err(NOT_PICTURE));
+    assert_eq!(drawable(b"II*\0".to_vec()), Err(NOT_PICTURE));
 }
 
 #[derive(Default)]

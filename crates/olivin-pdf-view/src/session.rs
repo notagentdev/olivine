@@ -183,8 +183,11 @@ impl Session {
                         }
                         Ok(image) => {
                             session.images.push_back((page, image));
+                            // The oldest page out of view goes; what is in view stays, however many pages it is.
+                            let hidden = |(page, _): &(usize, _)| !session.visible.contains(page);
                             if session.images.len() > CACHE_SIZE
-                                && let Some((_, old)) = session.images.pop_front()
+                                && let Some(at) = session.images.iter().position(hidden)
+                                && let Some((_, old)) = session.images.remove(at)
                             {
                                 cx.drop_image(old, None);
                             }
@@ -242,10 +245,7 @@ fn start(view: &mut PdfView, bytes: Vec<u8>, password: Option<String>, cx: &mut 
     view.error = None;
     let job = cx.background_spawn(async move {
         let result = catch_unwind(|| {
-            // Preserve the original for a password retry, but never copy an oversized file.
-            if bytes.len() > 200 * 1024 * 1024 {
-                return Err(OpenError::TooLarge);
-            }
+            // The original is kept for a password retry.
             let document = Document::open(bytes.clone(), password.as_deref())?;
             let contents = Contents::read(&document)?;
             Ok((document, contents))
@@ -271,7 +271,6 @@ fn start(view: &mut PdfView, bytes: Vec<u8>, password: Option<String>, cx: &mut 
                     view.error = Some("Enter the password to open this PDF".into());
                 }
                 Err(OpenError::Damaged(reason)) => view.error = Some(format!("Could not open PDF: {reason}")),
-                Err(OpenError::TooLarge) => view.error = Some("PDF exceeds the 200 MiB limit".into()),
             }
             cx.notify();
         })
@@ -302,7 +301,7 @@ pub fn refresh(view: &mut PdfView, viewport: Vec2, cx: &mut Context<PdfView>) {
         session.dark = dark;
     }
     session.visible.clear();
-    session.visible.extend(layout.visible_pages(view.scroll).take(CACHE_SIZE));
+    session.visible.extend(layout.visible_pages(view.scroll));
     session.render_next(cx);
 }
 

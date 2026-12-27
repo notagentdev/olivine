@@ -5,7 +5,7 @@ use olivin_ui::{Appearance, Hue, ThemeMode, accent, theme, theme_catalog, theme_
 
 use super::{FIELD_WIDTH, FieldId, Item, SettingsEvent, SettingsView};
 use crate::named;
-use crate::settings::{MAX_FONT_SIZE, MIN_FONT_SIZE, accent_name};
+use crate::settings::{MIN_FONT_SIZE, accent_name};
 
 impl SettingsView {
     pub(super) fn appearance_items(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Item> {
@@ -121,7 +121,7 @@ impl SettingsView {
 
     fn font_stepper(&self, cx: &mut Context<Self>) -> Div {
         let less = self.font_size.saturating_sub(1).max(MIN_FONT_SIZE);
-        let more = (self.font_size + 1).min(MAX_FONT_SIZE);
+        let more = self.font_size.saturating_add(1);
         div()
             .flex()
             .items_center()

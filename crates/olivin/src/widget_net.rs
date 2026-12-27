@@ -16,7 +16,7 @@ use gpui::{Context, Div, Entity, EntityId, Hsla, Stateful, WeakEntity, div, prel
 use olivin_core::VaultPath;
 use olivin_ui::{FONT_UI_SMALL, IconName, RADIUS_S, Theme, icon};
 use olivin_web_view::WidgetFrame;
-use olivin_widgets::{FETCH_MAX, Reply, Request};
+use olivin_widgets::{Reply, Request};
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue, LOCATION, SET_COOKIE};
 use reqwest::{Client, Method, StatusCode, Url, redirect::Policy};
 
@@ -28,19 +28,33 @@ pub(super) const REFUSED: &str = "The internet is not allowed for this widget";
 pub(super) const QUESTION: f32 = 36.;
 const AT_ONCE: usize = 6;
 const REDIRECTS: usize = 5;
-const TIMEOUT: Duration = Duration::from_secs(30);
+/// A server may be silent for as long as in a browser.
+const SILENCE: Duration = Duration::from_secs(300);
 const START: &str = "The request cannot start";
 const ENDED: &str = "The widget ended before the answer came";
-const TOO_LARGE: &str = "The answer is larger than 10 MB";
 const LOCAL: &str = "Addresses on this computer or in the local network are not allowed";
 
 /// What a request may reach. Tests let the loopback address through, also by `http:`, and give names their address.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(super) struct Rules {
+    /// A request ends when nothing came for this long.
+    pub(super) silence: Duration,
     #[cfg(test)]
     pub(super) loopback: bool,
     #[cfg(test)]
     pub(super) names: Vec<(String, IpAddr)>,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Self {
+            silence: SILENCE,
+            #[cfg(test)]
+            loopback: false,
+            #[cfg(test)]
+            names: Vec::new(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -321,13 +335,11 @@ impl Workspace {
 fn run(rules: &Rules, request: Request, gone: Receiver<()>) -> Result<Reply, String> {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| START.to_owned())?;
     runtime.block_on(async {
-        let mut work = pin!(tokio::time::timeout(TIMEOUT, fetch(rules, request)));
+        let mut work = pin!(fetch(rules, request));
         let mut gone = pin!(gone.recv());
         std::future::poll_fn(|cx| {
             if let Poll::Ready(result) = work.as_mut().poll(cx) {
-                return Poll::Ready(
-                    result.unwrap_or_else(|_| Err("The answer did not come within 30 seconds".to_owned())),
-                );
+                return Poll::Ready(result);
             }
             if gone.as_mut().poll(cx).is_ready() {
                 return Poll::Ready(Err(ENDED.to_owned()));
@@ -372,7 +384,7 @@ async fn fetch(rules: &Rules, request: Request) -> Result<Reply, String> {
             send = send.body(body.clone());
         }
         let host = url.host_str().unwrap_or_default().to_owned();
-        let mut response = send.send().await.map_err(|_| format!("Cannot reach {host}"))?;
+        let mut response = rules.in_time(send.send()).await?.map_err(|_| format!("Cannot reach {host}"))?;
         let status = response.status();
         if matches!(
             status,
@@ -399,9 +411,6 @@ async fn fetch(rules: &Rules, request: Request) -> Result<Reply, String> {
             url = next;
             continue;
         }
-        if response.content_length().is_some_and(|length| length > FETCH_MAX as u64) {
-            return Err(TOO_LARGE.to_owned());
-        }
         let headers = response
             .headers()
             .iter()
@@ -409,10 +418,7 @@ async fn fetch(rules: &Rules, request: Request) -> Result<Reply, String> {
             .map(|(name, value)| (name.as_str().to_owned(), String::from_utf8_lossy(value.as_bytes()).into_owned()))
             .collect();
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| "The answer broke off".to_owned())? {
-            if chunk.len() > FETCH_MAX - bytes.len() {
-                return Err(TOO_LARGE.to_owned());
-            }
+        while let Some(chunk) = rules.in_time(response.chunk()).await?.map_err(|_| "The answer broke off".to_owned())? {
             bytes.extend_from_slice(&chunk);
         }
         return Ok(Reply { url: url.to_string(), status: status.as_u16(), headers, body: STANDARD.encode(&bytes) });
@@ -421,6 +427,10 @@ async fn fetch(rules: &Rules, request: Request) -> Result<Reply, String> {
 }
 
 impl Rules {
+    async fn in_time<T>(&self, answer: impl Future<Output = T>) -> Result<T, String> {
+        tokio::time::timeout(self.silence, answer).await.map_err(|_| "The server gave no answer".to_owned())
+    }
+
     /// The addresses `url` may be fetched from, or why it is refused.
     async fn check(&self, url: &Url) -> Result<Vec<SocketAddr>, String> {
         if url.scheme() != "https" && !(self.test_loopback() && url.scheme() == "http") {

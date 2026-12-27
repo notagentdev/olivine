@@ -48,6 +48,7 @@ pub(super) struct Page {
     editing: Option<String>,
     message: String,
     confirm: Option<String>,
+    commands_scroll: gpui::ScrollHandle,
     scope: &'static str,
 }
 impl Page {
@@ -88,6 +89,7 @@ impl Page {
             editing: None,
             message: String::new(),
             confirm: None,
+            commands_scroll: gpui::ScrollHandle::new(),
             scope: "All",
         }
     }
@@ -454,16 +456,19 @@ impl SettingsView {
         ));
         let mut preview = div()
             .flex()
+            .flex_wrap()
             .gap_2()
             .p_2()
             .rounded(RADIUS_S)
             .overflow_hidden()
             .bg(toolbar::color(&bar.fill).unwrap_or(colors.surface.opacity(0.7)));
-        for item in page.layout().iter().take(9) {
+        for (index, item) in page.layout().iter().enumerate() {
             preview = preview.child(
-                icon(item.symbol())
-                    .size(px(f32::from(bar.size)))
-                    .text_color(toolbar::color(&bar.ink).unwrap_or(colors.text)),
+                named(div(), format!("settings-toolbar-example-{index}")).child(
+                    icon(item.symbol())
+                        .size(px(f32::from(bar.size)))
+                        .text_color(toolbar::color(&bar.ink).unwrap_or(colors.text)),
+                ),
             );
         }
         body = body.child(preview);

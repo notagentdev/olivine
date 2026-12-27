@@ -34,8 +34,8 @@ const DOT: f32 = 14.0;
 const GROUP_PLACEHOLDER: &str = "Search term…";
 /// What the field of the box says while it has no term.
 const SEARCH_PLACEHOLDER: &str = "Search files…";
-/// The deepest local graph the box offers.
-pub(crate) const DEPTH_MAX: u32 = 3;
+/// The depths that always have a button of their own; "+" goes deeper.
+const DEPTHS: u32 = 3;
 
 /// How much of the bottom of the document the status box keeps for itself.
 const STATUS_BOX: f32 = 32.0;
@@ -438,7 +438,8 @@ impl Render for GraphBar {
         content = content.child(modes);
         if self.mode == GraphMode::Note {
             let mut depths = row();
-            for depth in 1..=DEPTH_MAX {
+            let deeper = (self.depth > DEPTHS).then_some(self.depth);
+            for depth in (1..=DEPTHS).chain(deeper) {
                 let chosen = self.depth == depth;
                 depths = depths.child(segment(
                     &format!("graph-depth-{depth}"),
@@ -449,7 +450,10 @@ impl Render for GraphBar {
                     cx,
                 ));
             }
-            content = content.child(depths);
+            let more = self.depth.saturating_add(1);
+            let deeper =
+                segment("graph-depth-more", "+", false, &theme, move |cx| cx.emit(GraphBarEvent::Depth(more)), cx);
+            content = content.child(depths.child(deeper));
             let label = self.centre.clone().unwrap_or_else(|| "No note".to_string());
             content = content.child(
                 named(

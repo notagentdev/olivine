@@ -414,6 +414,22 @@ fn keyboard_density_daily_create_and_agenda(cx: &mut TestAppContext) {
     assert_eq!(v.read_with(cx, |s, _| s.bounds()), (day(), days(day(), 364)));
     click(&v, cx, "cal-Today");
     click(&v, cx, "cal-Custom");
-    click(&v, cx, "cal-5d");
+    click(&v, cx, "cal-More days");
+    click(&v, cx, "cal-More days");
     assert_eq!(v.read_with(cx, |s, _| s.bounds()), (day(), days(day(), 4)));
+}
+
+#[gpui::test]
+fn a_calendar_shows_any_number_of_days_and_any_height_of_an_hour(cx: &mut TestAppContext) {
+    let (v, cx) = open(cx);
+    v.update(cx, |v, _| v.mode = Mode::Custom);
+    for count in [1, 14, 40] {
+        v.update(cx, |v, _| v.options.custom_days = count);
+        let (first, last) = v.read_with(cx, |v, _| v.bounds());
+        assert_eq!((last - first).num_days() + 1, i64::from(count));
+    }
+    v.update(cx, |v, _| v.options.custom_days = 10);
+    paint(&v, cx);
+    click(&v, cx, "cal-More days");
+    assert_eq!(v.read_with(cx, |v, _| v.options.custom_days), 11);
 }

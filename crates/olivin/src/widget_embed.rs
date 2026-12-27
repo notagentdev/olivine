@@ -15,8 +15,6 @@ use crate::named;
 
 const BAR: f32 = 28.;
 const BORDER: f32 = 2.;
-const MIN: f32 = 60.;
-const MAX: f32 = 900.;
 const UNKNOWN: f32 = 240.;
 
 /// The widgets one note shows, in the order of their links.
@@ -46,7 +44,7 @@ struct HostedWidget {
 impl HostedWidget {
     fn answer(&self) -> HostView {
         let question = if self.question.is_some() { QUESTION } else { 0. };
-        HostView { view: self.view.clone().into(), height: px(BAR + question + self.height + BORDER) }
+        HostView { view: self.view.clone().into(), height: px(BAR + question + self.height + BORDER), fit: None }
     }
 }
 
@@ -226,7 +224,7 @@ impl Workspace {
     }
 
     fn widget_height_changed(&mut self, frame: &Entity<WidgetFrame>, cx: &mut Context<Self>) {
-        let height = frame.read(cx).height().filter(|height| height.is_finite()).map_or(UNKNOWN, |h| h.clamp(MIN, MAX));
+        let height = frame.read(cx).height().filter(|height| height.is_finite()).map_or(UNKNOWN, |h| h.max(0.));
         let Some((index, host)) = self.tabs.iter_mut().enumerate().find_map(|(index, tab)| {
             Some((index, tab.note_widgets.hosts.iter_mut().find(|host| host.frame.as_ref() == Some(frame))?))
         }) else {

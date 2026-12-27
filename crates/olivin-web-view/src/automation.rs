@@ -10,12 +10,10 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
-/// Most elements in one outline.
+/// Elements in one answer; `next` says where the next one goes on.
 pub const MAX_ELEMENTS: usize = 1_000;
-/// Most characters of the outline.
+/// Characters of the outline in one answer.
 pub const MAX_CHARS: usize = 100_000;
-/// Characters of a page's text when it has no element to act on.
-const TEXT_EXCERPT: usize = 2_000;
 
 /// One element of a snapshot: where it is and what it was.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,7 +83,7 @@ pub fn answer(result: &Value) -> Result<Value, Refusal> {
 /// Role, name and visibility, the same for a snapshot and for an action that checks its element again.
 const HELPERS: &str = r#"
   const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
-  const cap = (s) => s.slice(0, 120);
+  const parts = new Set(['main', 'article', 'navigation', 'region']);
   const done = (value) => ({ url, ok: true, error: null, value });
   const fail = (error) => ({ url, ok: false, error, value: null });
   const textRoles = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton']);
@@ -126,24 +124,26 @@ const HELPERS: &str = r#"
   // A text field is named by its label, never by its value.
   const nameOf = (el, role) => {
     const aria = norm(el.getAttribute('aria-label'));
-    if (aria) return cap(aria);
+    if (aria) return aria;
     const by = norm(el.getAttribute('aria-labelledby'));
     if (by) {
       const text = norm(by.split(' ').map((id) => document.getElementById(id)).filter(Boolean)
         .map((n) => n.textContent).join(' '));
-      if (text) return cap(text);
+      if (text) return text;
     }
     const tag = el.tagName.toLowerCase();
     const type = String(el.getAttribute('type') || '').toLowerCase();
-    if (tag === 'input' && ['submit', 'button', 'reset'].includes(type)) return cap(norm(el.value) || type);
-    if (tag === 'input' && type === 'image') return cap(norm(el.getAttribute('alt')));
+    if (tag === 'input' && ['submit', 'button', 'reset'].includes(type)) return norm(el.value) || type;
+    if (tag === 'input' && type === 'image') return norm(el.getAttribute('alt'));
     if (tag === 'input' || tag === 'textarea' || tag === 'select') {
       const label = el.labels ? norm(Array.from(el.labels).map((l) => l.textContent).join(' ')) : '';
-      return cap(label || norm(el.getAttribute('placeholder')) || norm(el.getAttribute('title')));
+      return label || norm(el.getAttribute('placeholder')) || norm(el.getAttribute('title'));
     }
     const title = norm(el.getAttribute('title'));
-    if (title || textRoles.has(role)) return cap(title);
-    return cap(norm(el.innerText || el.textContent));
+    if (title || textRoles.has(role)) return title;
+    const text = norm(el.innerText || el.textContent);
+    // A part of the page is named by its start only: the elements in it carry the text.
+    return parts.has(role) && text.length > 120 ? `${text.slice(0, 120)}…` : text;
   };
 "#;
 
@@ -171,8 +171,9 @@ fn on_element(target: &RefEntry, body: &str) -> String {
     )
 }
 
-/// The outline of the page at `url`; with `full` also headings, list items, cells and named regions.
-pub fn snapshot_script(url: &str, full: bool) -> String {
+/// The outline of the page at `url` from the element `from` on; with `full` also headings, list items, cells and
+/// named regions.
+pub fn snapshot_script(url: &str, full: bool, from: usize) -> String {
     script(
         url,
         &format!(
@@ -196,6 +197,7 @@ pub fn snapshot_script(url: &str, full: bool) -> String {
     const selectorOf = (el) => [path(el, true), path(el, false)].find((s) => document.querySelector(s) === el);
     const entries = [];
     let more = false;
+    let seen = 0;
     const walk = (el, level) => {{
       if (more || el.getAttribute('aria-hidden') === 'true') return;
       let next = level;
@@ -205,31 +207,36 @@ pub fn snapshot_script(url: &str, full: bool) -> String {
         const selector = (actRoles.has(role) || name) ? selectorOf(el) : null;
         if (selector) {{
           if (entries.length === {MAX_ELEMENTS}) {{ more = true; return; }}
-          entries.push({{ selector, role, name, level }});
+          if (seen >= {from}) entries.push({{ selector, role, name, level }});
+          seen += 1;
           next = level + 1;
         }}
       }}
       for (const child of Array.from(el.children)) walk(child, next);
     }};
     if (document.body) walk(document.body, 0);
-    const text = entries.length ? '' : norm(document.body ? document.body.innerText : '').slice(0, {TEXT_EXCERPT});
+    const text = seen ? '' : norm(document.body ? document.body.innerText : '');
     return done({{ title: norm(document.title), loading: document.readyState !== 'complete', text, entries, more }});"#
         ),
     )
 }
 
 /// Turns the answer of [`snapshot_script`] into the result of `web.snapshot` and gives every element a new ref.
-pub fn snapshot_result(result: &Value, refs: &mut RefMap) -> Result<Value, Refusal> {
+///
+/// `next` is the element the next answer starts with, `null` when this one reaches the end of the page.
+pub fn snapshot_result(result: &Value, from: usize, refs: &mut RefMap) -> Result<Value, Refusal> {
     let value = answer(result)?;
     let url = result.get("url").and_then(Value::as_str).unwrap_or_default();
     let text_of = |key: &str| value.get(key).and_then(Value::as_str).unwrap_or_default();
     let mut cut = value.get("more").and_then(Value::as_bool).unwrap_or(false);
     let mut lines = Vec::new();
     let mut chars = 0;
+    let mut next = from;
     for entry in value.get("entries").and_then(Value::as_array).into_iter().flatten() {
         let field = |key: &str| entry.get(key).and_then(Value::as_str).unwrap_or_default();
         let (selector, role, name) = (field("selector"), field("role"), field("name"));
         if selector.is_empty() || role.is_empty() {
+            next += 1;
             continue;
         }
         let level = entry.get("level").and_then(Value::as_u64).unwrap_or(0);
@@ -237,7 +244,7 @@ pub fn snapshot_result(result: &Value, refs: &mut RefMap) -> Result<Value, Refus
         let shown = if name.is_empty() { String::new() } else { format!(" \"{}\"", name.replace('"', "'")) };
         // The id is known only after the line fits, so its length is counted at most.
         let length = indent.len() + role.chars().count() + shown.chars().count() + 24;
-        if chars + length > MAX_CHARS {
+        if chars > 0 && chars + length > MAX_CHARS {
             cut = true;
             break;
         }
@@ -251,10 +258,12 @@ pub fn snapshot_result(result: &Value, refs: &mut RefMap) -> Result<Value, Refus
         let line = format!("{indent}- {role}{shown} [ref={id}]");
         chars += line.chars().count() + 1;
         lines.push(line);
+        next += 1;
     }
     let text = if lines.is_empty() { text_of("text").to_owned() } else { lines.join("\n") };
     let loading = value.get("loading").and_then(Value::as_bool).unwrap_or(false);
-    Ok(json!({ "url": url, "title": text_of("title"), "loading": loading, "text": text, "cut": cut }))
+    let next = cut.then_some(next);
+    Ok(json!({ "url": url, "title": text_of("title"), "loading": loading, "text": text, "cut": cut, "next": next }))
 }
 
 /// Scrolls the element into view and clicks it, twice with a `dblclick` for `double`.

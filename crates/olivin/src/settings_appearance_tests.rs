@@ -1,19 +1,19 @@
 use super::*;
 
 #[gpui::test]
-fn font_size_buttons_stop_at_both_limits(cx: &mut TestAppContext) {
+fn font_size_buttons_go_on_past_30_and_below_10(cx: &mut TestAppContext) {
     let (setup, cx) = setup_from(cx, &[], &[], Some(json!({"font_size":29})));
     open_settings(cx, &setup);
     section(cx, "appearance");
     reveal(cx, "settings-font-size-more");
-    for _ in 0..2 {
+    for size in [30, 31, 32] {
         click_on(cx, "settings-font-size-more");
-        assert_eq!(saved(&setup)["font_size"], 30);
+        assert_eq!(saved(&setup)["font_size"], size);
     }
-    for _ in 0..21 {
+    for _ in 0..24 {
         click_on(cx, "settings-font-size-less");
     }
-    assert_eq!(saved(&setup)["font_size"], 10);
+    assert_eq!(saved(&setup)["font_size"], 8);
 }
 
 #[gpui::test]

@@ -215,7 +215,8 @@ pub fn show_pending(view: &mut PdfView, cx: &mut Context<PdfView>) {
     {
         if view.options.embedded && fragment.rect.is_some() && fragment.selection.is_none() {
             let viewport = view.surface.viewport();
-            let scale = (viewport.x / (rect.x1 - rect.x0)).min(viewport.y / (rect.y1 - rect.y0)).clamp(0.25, 5.);
+            let scale = (viewport.x / (rect.x1 - rect.x0)).min(viewport.y / (rect.y1 - rect.y0));
+            let scale = scale.clamp(Layout::MIN_SCALE, Layout::MAX_SCALE);
             rebuild(view, Zoom::Scale(scale));
             if let Some(bounds) = view.layout.as_ref().and_then(|l| l.page(dest.page)) {
                 scroll(view, bounds.min + local(rect, bounds.height(), scale).center() - viewport / 2., cx);
@@ -231,7 +232,7 @@ fn wheel(view: &mut PdfView, event: &ScrollWheelEvent, _: &mut Window, cx: &mut 
     let Some(layout) = &view.layout else { return };
     let delta = to_vec2(event.delta.pixel_delta(px(20.)));
     if event.modifiers.secondary() {
-        let zoom = Zoom::Scale((layout.scale * (delta.y * 0.0025).exp()).clamp(0.25, 5.));
+        let zoom = Zoom::Scale((layout.scale * (delta.y * 0.0025).exp()).clamp(Layout::MIN_SCALE, Layout::MAX_SCALE));
         zoom_at(view, zoom, to_vec2(event.position - view.surface.bounds.origin), cx);
     } else {
         scroll(view, view.scroll - delta, cx);

@@ -122,8 +122,8 @@ const ZOOM_STEP: f32 = 1.25;
 const EDIT_FRAME: f32 = 4.0;
 /// Shaped texts kept for reuse; a small board fits many times over.
 const MAX_SHAPES: usize = 512;
-/// How much of a note a file card shows below its name, in bytes.
-const TEXT_HEAD: usize = 2000;
+/// The width of the narrowest letters, in parts of the font size.
+const NARROW: f32 = 0.2;
 /// A card stays the hovered one this far around it, in view pixels: its ports and marks stand outside of it.
 const HOVER_REACH: f32 = 56.0;
 /// The outline of the card a link would end at stands this far outside it, in view pixels.
@@ -1553,9 +1553,11 @@ fn file_name(path: &str) -> &str {
 }
 
 /// What a file card shows below its name: the start of the note, without its
-/// front matter, cut to `TEXT_HEAD` bytes.
-fn card_body(text: &str) -> &str {
-    head(without_front_matter(text).trim_start())
+/// front matter, as much as a card of this size, in board units, has room for.
+fn card_body(text: &str, size: Vec2) -> &str {
+    let lines = (size.y / (FONT_SIZE * LINE_HEIGHT)).ceil();
+    let letters = (size.x / (FONT_SIZE * NARROW)).ceil();
+    head(without_front_matter(text).trim_start(), (lines * letters) as usize)
 }
 
 /// The text without the front matter block it opens with. A block that never
@@ -1575,16 +1577,9 @@ fn without_front_matter(text: &str) -> &str {
     text
 }
 
-/// The first `TEXT_HEAD` bytes of `text`, cut on a character boundary.
-fn head(text: &str) -> &str {
-    if text.len() <= TEXT_HEAD {
-        return text;
-    }
-    let mut end = TEXT_HEAD;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text.get(..end).unwrap_or("")
+/// The first `count` characters of `text`.
+fn head(text: &str, count: usize) -> &str {
+    text.char_indices().nth(count).and_then(|(end, _)| text.get(..end)).unwrap_or(text)
 }
 
 /// The text a node shows: its Markdown for a card, its path or URL for a file
@@ -2100,6 +2095,7 @@ mod tests {
 
     #[test]
     fn front_matter_is_not_part_of_a_card_body() {
+        let card_body = |text| card_body(text, Vec2::new(400.0, 300.0));
         assert_eq!(card_body("---\ntags: [a]\n---\n# Title\n"), "# Title\n");
         assert_eq!(card_body("---\r\ntags: a\r\n...\r\nbody"), "body");
         // A block that never closes is text of its own.
@@ -2109,15 +2105,12 @@ mod tests {
     }
 
     #[test]
-    fn a_card_body_is_cut_to_its_head_on_a_character_boundary() {
-        // The two bytes of `é` straddle byte `TEXT_HEAD`.
-        let mut text = "a".repeat(TEXT_HEAD - 1);
-        text.push('é');
-        text.push_str("and more");
-        assert_eq!(card_body(&text), "a".repeat(TEXT_HEAD - 1));
-
-        let short = "short text ".repeat(10);
-        assert_eq!(card_body(&short), short);
+    fn a_card_body_is_what_the_card_has_room_for() {
+        let text = "é".repeat(50_000);
+        // 6 lines of 36 letters.
+        assert_eq!(card_body(&text, Vec2::new(100.0, 100.0)), "é".repeat(216));
+        assert_eq!(card_body(&text, Vec2::new(2_000.0, 2_000.0)), text);
+        assert_eq!(card_body("short text", Vec2::new(100.0, 100.0)), "short text");
     }
 
     /// A card of the given colour, for the tests of the theme colours.

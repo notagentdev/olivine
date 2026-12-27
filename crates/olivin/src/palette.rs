@@ -85,7 +85,7 @@ pub(crate) fn rows(query: &str, recent: &[&'static str], cx: &App) -> Vec<Palett
             .collect();
     }
     let titles: Vec<_> = commands.iter().map(|command| command.title).collect();
-    olivin_index::match_names(query, &titles, modal::MAX_ROWS)
+    olivin_index::match_names(query, &titles, usize::MAX)
         .into_iter()
         .filter_map(|found| commands.get(found.index).map(|command| row(command, found.positions)))
         .collect()

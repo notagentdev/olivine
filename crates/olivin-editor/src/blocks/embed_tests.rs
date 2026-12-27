@@ -255,7 +255,7 @@ fn pictures_retry_failures_and_reload_changes_without_resetting_unchanged_sizes(
 }
 
 #[gpui::test]
-fn an_embedded_note_draws_a_box_that_stops_at_four_hundred(cx: &mut TestAppContext) {
+fn an_embedded_note_draws_a_box_as_high_as_its_text(cx: &mut TestAppContext) {
     let text: String = (0..100).map(|line| format!("line {line}\n")).collect();
     let (view, cx) = open("![[Note]]\nnext", cx);
     caret_away(&view, cx);
@@ -264,7 +264,7 @@ fn an_embedded_note_draws_a_box_that_stops_at_four_hundred(cx: &mut TestAppConte
 
     let box_height = height(&view, cx, 0);
     assert!(box_height > px(44.0), "the box holds text: {box_height}");
-    assert!(box_height <= px(400.0), "the box stops at 400: {box_height}");
+    assert!(box_height >= px(100. * 24.), "all 100 lines have their room: {box_height}");
     assert!(top(&view, cx, 1) >= box_height, "the next line is below the box");
 }
 

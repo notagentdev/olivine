@@ -61,13 +61,8 @@ fn reader(bytes: Vec<u8>, cx: &mut TestAppContext) -> Entity<PdfView> {
 }
 
 #[gpui::test]
-fn oversized_inputs_and_page_surfaces_have_distinct_errors(cx: &mut TestAppContext) {
-    let view = reader(vec![0; 200 * 1024 * 1024 + 1], cx);
-    view.update(cx, |v, cx| {
-        assert_eq!(v.error.as_deref(), Some("PDF exceeds the 200 MiB limit"));
-        open(v, fixture_height(1, false, 70_000), cx);
-    });
-    cx.run_until_parked();
+fn a_page_larger_than_a_surface_is_drawn_smaller(cx: &mut TestAppContext) {
+    let view = reader(fixture_height(1, false, 70_000), cx);
     view.read_with(cx, |v, _| {
         // Too large for the engine at this zoom: drawn smaller, not an error.
         assert!(v.error.is_none());
@@ -230,6 +225,20 @@ fn newest_zoom_and_dark_mode_replace_stale_rasters(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     reader.read_with(cx, |view, _| assert_eq!(&view.session.image(0).unwrap().as_bytes(0).unwrap()[..4], &[255; 4]));
+}
+
+#[gpui::test]
+fn every_page_in_view_is_drawn_also_when_there_are_more_than_24(cx: &mut TestAppContext) {
+    let view = reader(fixture(40, false), cx);
+    view.update(cx, |view, cx| {
+        view.zoom = Zoom::Scale(0.02);
+        refresh(view, Vec2::new(300., 2000.), cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.session.visible.len(), 40);
+        assert!((0..40).all(|page| view.session.image(page).is_some()));
+    });
 }
 
 #[gpui::test]

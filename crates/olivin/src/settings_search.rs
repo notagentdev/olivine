@@ -7,7 +7,7 @@ use olivin_index::{FieldWeights, Recency};
 use olivin_ui::{FONT_UI_SMALLER, theme};
 
 use super::{FieldId, Item, SettingsEvent, SettingsView, button_group};
-use crate::settings::{MAX_WEIGHT, WEIGHTS};
+use crate::settings::WEIGHTS;
 
 pub(super) enum Download {
     Idle,
@@ -31,7 +31,6 @@ impl SettingsView {
             FieldId::Weight(key) => {
                 if let Some(weight) = WEIGHTS.into_iter().find(|w| w.key == key)
                     && let Ok(value) = text.trim().parse::<u16>()
-                    && value <= MAX_WEIGHT
                 {
                     *(weight.field)(&mut self.search.weights) = value;
                     self.sync_field(id, &value.to_string(), cx);

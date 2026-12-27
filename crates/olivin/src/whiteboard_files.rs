@@ -17,7 +17,6 @@ fn render_page(bytes: Vec<u8>, page: usize, side: u32) -> Result<(Arc<RenderImag
     let pdf = Document::open(bytes, None).map_err(|error| match error {
         OpenError::Encrypted => "Password required".to_owned(),
         OpenError::Damaged(message) => message,
-        OpenError::TooLarge => "PDF too large".to_owned(),
     })?;
     let mut rgba = pdf.thumbnail(page.saturating_sub(1), side)?;
     for pixel in rgba.pixels.chunks_exact_mut(4) {

@@ -207,11 +207,13 @@ fn rapid_edits_keep_other_rows_and_only_apply_the_last_snapshot(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn refuses_to_tokenise_more_than_five_thousand_lines(cx: &mut TestAppContext) {
+fn colours_a_block_of_more_than_five_thousand_lines(cx: &mut TestAppContext) {
     let (view, cx) = open(&format!("```rust\n{}```", "fn main() {}\n".repeat(5_001)), cx);
     ready(&view, cx);
-    plain(&view, cx, 1);
-    assert_eq!(count(&view, cx), 0);
+    assert_eq!(count(&view, cx), 1);
+    view.read_with(cx, |editor, cx| {
+        assert_ne!(editor.layout.borrow().run_colours(1).unwrap(), [theme(cx).text]);
+    });
 }
 
 #[gpui::test]

@@ -194,12 +194,12 @@ impl Workspace {
     }
 
     fn widget_error_list(&self, errors: Vec<String>, ready: bool, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let rows = errors.into_iter().map(|error| {
+        let rows = errors.into_iter().enumerate().map(|(index, error)| {
             div()
+                .debug_selector(move || format!("widget-error-{index}"))
                 .px(px(8.))
                 .py(px(4.))
                 .text_size(px(12.))
-                .line_clamp(3)
                 .when_some(self.code_family(), |row, family| row.font_family(family))
                 .child(error)
         });

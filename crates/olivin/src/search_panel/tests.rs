@@ -370,9 +370,36 @@ fn the_more_menu_collapses_the_lines_and_explains_the_terms(cx: &mut TestAppCont
 }
 
 #[test]
-fn truncating_context_never_keeps_half_a_character() {
-    let prefix = "a".repeat(CONTEXT_BYTES - 1);
-    assert_eq!(cut(&format!("{prefix}東京")), prefix);
+fn a_row_draws_a_long_line_around_its_first_match_up_to_its_right_edge() {
+    let line = format!("{}東京{}", "é".repeat(100_000), "z".repeat(100_000));
+    let start = 200_000;
+    let whole = parts(&line, std::slice::from_ref(&(start..start + 6)));
+    assert_eq!(joined(&whole), line);
+    let shown = in_view(&whole, px(260.));
+    assert_eq!(shown.first(), Some(&("…".into(), false)));
+    assert_eq!(shown.get(2), Some(&("東京".into(), true)));
+    let drawn = joined(&shown).chars().count();
+    assert!((100..=140).contains(&drawn), "{drawn}");
+    // A wider panel shows more of it, and a match that is in view anyway moves nothing.
+    assert!(joined(&in_view(&whole, px(1000.))).chars().count() > 3 * drawn);
+    let near = parts("one 東京 two", std::slice::from_ref(&(4..10)));
+    assert_eq!(in_view(&near, px(260.)), near);
+}
+
+#[gpui::test]
+fn the_pointer_on_a_cut_row_shows_the_whole_line(cx: &mut TestAppContext) {
+    let (panel, cx) = open(cx);
+    let long = format!("{} alpha {}", "x ".repeat(300), "y ".repeat(300));
+    panel.update(cx, |panel, cx| panel.set_index(indexed(&[("a.md", &long)]), cx));
+    focus(&panel, cx);
+    cx.simulate_input("alpha");
+    repaint(cx);
+    let row = cx.debug_bounds("search-row-1").unwrap().center();
+    cx.simulate_mouse_move(row, None, gpui::Modifiers::none());
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    repaint(cx);
+    assert!(drawn(cx, "search-whole-line"));
 }
 
 #[gpui::test]
@@ -412,7 +439,7 @@ fn show_more_context_adds_the_lines_around_a_hit(cx: &mut TestAppContext) {
     assert_eq!(contexts("a.md"), ["before", "after"]);
     let other = contexts("b.md");
     assert_eq!(other.len(), 1, "a blank line is left out");
-    assert_eq!(other.first().map(String::len), Some(CONTEXT_BYTES), "a long line of context is cut");
+    assert_eq!(other.first(), Some(&long), "a long line of context is whole");
 }
 
 #[gpui::test]
@@ -604,4 +631,32 @@ fn a_saved_note_keeps_the_place_in_the_results(cx: &mut TestAppContext) {
     repaint(cx);
     assert_eq!(marked(&panel, cx), Some(0));
     assert_eq!(shown(&panel, cx), 2, "a new query shows every line");
+}
+
+#[gpui::test]
+fn every_note_with_a_match_is_listed_and_counted(cx: &mut TestAppContext) {
+    let (panel, cx) = open(cx);
+    let names: Vec<String> = (0..230).map(|i| format!("n{i:03}.md")).collect();
+    let notes: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), "harbor")).collect();
+    panel.update(cx, |panel, cx| panel.set_index(indexed(&notes), cx));
+    panel.update(cx, |panel, cx| panel.set_query("harbor".to_owned(), cx));
+    repaint(cx);
+    assert_eq!(count(&panel, cx).as_deref(), Some("230 notes"));
+    let listed = rows(&panel, cx).iter().filter(|row| matches!(row.kind, RowKind::Note { .. })).count();
+    assert_eq!(listed, 230);
+}
+
+#[gpui::test]
+fn a_slow_expression_is_searched_to_its_end(cx: &mut TestAppContext) {
+    let (panel, cx) = open(cx);
+    let slow = format!("{}b\n", "a".repeat(1990));
+    let names: Vec<String> = (0..60).map(|i| format!("n{i:02}.md")).collect();
+    let mut notes: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), slow.as_str())).collect();
+    notes.push(("z.md", "harbor"));
+    panel.update(cx, |panel, cx| panel.set_index(indexed(&notes), cx));
+    panel.update(cx, |panel, cx| panel.set_query(r"/((a+)\2?)+$|harbor/".to_owned(), cx));
+    repaint(cx);
+    assert_eq!(count(&panel, cx).as_deref(), Some("1 note"));
+    assert_eq!(first_note(&panel, cx), "z");
+    assert!(!drawn(cx, "search-cut-short"));
 }

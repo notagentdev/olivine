@@ -9,8 +9,8 @@ use crate::claude::{SYSTEM_PROMPT, output_text};
 use crate::driver::{Driver, ReadFile};
 use crate::picture;
 use crate::{
-    Answer, Ask, Change, Doing, Event, Image, Model, OUTPUT_MAX, Question, QuestionOption, Request, Rights,
-    StartOptions, StepKind, TurnEnd,
+    Answer, Ask, Change, Doing, Event, Image, Model, Question, QuestionOption, Request, Rights, StartOptions, StepKind,
+    TurnEnd,
 };
 
 /// A security rule: every thread and every turn names it, so that no configuration file decides.
@@ -72,6 +72,23 @@ struct Out {
     lines: Vec<String>,
 }
 
+/// Up to this length the output of a command goes out whole with every piece, in bytes.
+const WHOLE_EACH_TIME: usize = 64 * 1024;
+
+/// What a command has written so far, and how much of it went out.
+#[derive(Default)]
+struct Written {
+    text: String,
+    sent: usize,
+}
+
+impl Written {
+    /// The whole text when a part of it did not go out yet.
+    fn rest(self) -> Option<String> {
+        (self.sent < self.text.len()).then_some(self.text)
+    }
+}
+
 pub(crate) struct Codex {
     folder: PathBuf,
     model: Option<String>,
@@ -104,7 +121,7 @@ pub(crate) struct Codex {
     /// The retries of this turn, for a message that does not count them.
     tries: u32,
     /// What the commands that run have written so far, by item id.
-    outputs: HashMap<String, String>,
+    outputs: HashMap<String, Written>,
     /// The chosen effort; `None`: the model's own.
     effort: Option<String>,
     /// A turn named an effort: it stays for the turns after it until another names the model's own.
@@ -277,7 +294,11 @@ impl Codex {
         self.tries = 0;
         self.open.clear();
         self.changes.clear();
-        self.outputs.clear();
+        for (id, written) in std::mem::take(&mut self.outputs) {
+            if let Some(text) = written.rest() {
+                out.events.push(Event::Output { id, text: output_text(&text) });
+            }
+        }
         out.events.push(Event::TurnEnded(end));
     }
 
@@ -507,13 +528,13 @@ impl Codex {
             "item/commandExecution/outputDelta" => {
                 let id = text(params, "itemId");
                 let whole = self.outputs.entry(id.clone()).or_default();
-                whole.push_str(&text(params, "delta"));
-                // Only the end is ever shown: keep it from growing without end.
-                if whole.len() > 2 * OUTPUT_MAX {
-                    let cut = (whole.len() - OUTPUT_MAX..).find(|at| whole.is_char_boundary(*at)).unwrap_or_default();
-                    whole.drain(..cut);
+                whole.text.push_str(&text(params, "delta"));
+                // Every event holds the whole text: a long one goes out again once a sixteenth is new, the rest at
+                // the end of the step.
+                if whole.text.len() < WHOLE_EACH_TIME || whole.text.len() - whole.sent >= whole.text.len() / 16 {
+                    whole.sent = whole.text.len();
+                    out.events.push(Event::Output { id, text: output_text(&whole.text) });
                 }
-                out.events.push(Event::Output { id, text: output_text(whole) });
             }
             "error" if params.get("willRetry").and_then(Value::as_bool) == Some(true) => {
                 let error = params.get("error").unwrap_or(&Value::Null);
@@ -645,8 +666,8 @@ impl Codex {
                     "mcpToolCall" => mcp_output(item),
                     _ => None,
                 };
-                self.outputs.remove(&id);
-                if let Some(output) = output.filter(|output| !output.is_empty()) {
+                let rest = self.outputs.remove(&id).and_then(Written::rest);
+                if let Some(output) = output.filter(|output| !output.is_empty()).or(rest) {
                     out.events.push(Event::Output { id: id.clone(), text: output_text(&output) });
                 }
                 out.events.extend(pictures(item, &id));

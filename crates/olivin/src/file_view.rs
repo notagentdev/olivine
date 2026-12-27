@@ -19,14 +19,11 @@ use olivin_vault::Vault;
 
 use super::epub_tab::{Reader, is_epub};
 use super::{TabKind, Workspace};
+use crate::large_picture::{self, SIDE};
 use crate::named;
 
 /// The space around a picture that is fitted to its tab.
 const MARGIN: f32 = 16.;
-/// A larger file is not read as a picture.
-const MAX_BYTES: u64 = 50 * 1024 * 1024;
-/// A picture that would take more memory than this once decoded is not shown.
-const MAX_DECODED: u64 = 128 * 1024 * 1024;
 const ENDINGS: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"];
 const CANNOT_SHOW: &str = "Cannot show this picture";
 pub(super) const CANNOT_READ: &str = "Cannot read this file";
@@ -105,12 +102,6 @@ fn load(root: &Path, path: &VaultPath, decode_with: impl FnOnce(Image) -> Option
     let Ok(metadata) = std::fs::metadata(path.to_fs(root)) else { return page(0, Some(CANNOT_READ)) };
     let size = metadata.len();
     if is_pdf(path) || is_epub(path) {
-        if size > 200 * 1024 * 1024 {
-            return page(
-                size,
-                Some(if is_pdf(path) { "PDF exceeds the 200 MiB limit" } else { "EPUB exceeds the 200 MiB limit" }),
-            );
-        }
         return match Vault::open(root).and_then(|vault| vault.read_bytes(path)) {
             Ok(bytes) if is_epub(path) => {
                 let content = match olivin_epub::Book::open(&bytes) {
@@ -126,9 +117,6 @@ fn load(root: &Path, path: &VaultPath, decode_with: impl FnOnce(Image) -> Option
     if !is_picture(path) {
         return page(size, None);
     }
-    if size > MAX_BYTES {
-        return page(size, Some(CANNOT_SHOW));
-    }
     let bytes = match Vault::open(root).and_then(|vault| vault.read_bytes(path)) {
         Ok(bytes) => bytes,
         Err(_) => return page(size, Some(CANNOT_READ)),
@@ -139,7 +127,7 @@ fn load(root: &Path, path: &VaultPath, decode_with: impl FnOnce(Image) -> Option
     }
 }
 
-/// Apply the same read and decode limits to a whiteboard card as to a file tab.
+/// Reads a file for a whiteboard card as for a file tab.
 pub(super) fn load_card(
     root: &Path,
     path: &VaultPath,
@@ -155,15 +143,15 @@ pub(super) fn load_card(
 }
 
 /// The picture in `bytes` and its own size, unless it cannot be shown. The bytes say which format it is;
-/// only an SVG has no mark of its own.
+/// only an SVG has no mark of its own. A picture too large for the graphics is drawn scaled down.
 fn decode(
     bytes: Vec<u8>,
     path: &VaultPath,
     decode_with: impl FnOnce(Image) -> Option<Arc<RenderImage>>,
 ) -> Option<Picture> {
     let (format, (width, height)) = match image::guess_format(&bytes) {
-        Ok(format) => {
-            let shown = match format {
+        Ok(raster) => {
+            let shown = match raster {
                 image::ImageFormat::Png => ImageFormat::Png,
                 image::ImageFormat::Jpeg => ImageFormat::Jpeg,
                 image::ImageFormat::Gif => ImageFormat::Gif,
@@ -172,18 +160,29 @@ fn decode(
                 image::ImageFormat::Tiff => ImageFormat::Tiff,
                 _ => return None,
             };
-            let (width, height) =
-                image::ImageReader::with_format(Cursor::new(&bytes), format).into_dimensions().ok()?;
+            let mut reader = image::ImageReader::with_format(Cursor::new(&bytes), raster);
+            reader.no_limits();
+            let (width, height) = reader.into_dimensions().ok()?;
+            if let Some(size) = large_picture::smaller(width, height) {
+                let image = Arc::new(large_picture::render(&bytes, raster, size)?);
+                return Some(Picture { image, width: width as f32, height: height as f32 });
+            }
             (shown, (width as f32, height as f32))
         }
         Err(_) if path.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("svg")) => {
             let tree = usvg::Tree::from_data(&bytes, &usvg::Options::default()).ok()?;
-            (ImageFormat::Svg, (tree.size().width(), tree.size().height()))
+            let (width, height) = (tree.size().width(), tree.size().height());
+            if width.max(height) > SIDE as f32 {
+                let bytes = if bytes.starts_with(&[0x1f, 0x8b]) { usvg::decompress_svgz(&bytes).ok()? } else { bytes };
+                let svg = large_picture::svg(std::str::from_utf8(&bytes).ok()?, (width, height), SIDE as f32)?;
+                let image = decode_with(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))?;
+                return Some(Picture { image, width, height });
+            }
+            (ImageFormat::Svg, (width, height))
         }
         Err(_) => return None,
     };
-    let fits = width >= 1. && height >= 1. && f64::from(width) * f64::from(height) * 4. <= MAX_DECODED as f64;
-    if !fits {
+    if width < 1. || height < 1. {
         return None;
     }
     let image = decode_with(Image::from_bytes(format, bytes))?;
@@ -192,18 +191,71 @@ fn decode(
 }
 
 #[test]
-fn card_load_rejects_oversized_files_before_reading_them() {
+fn a_card_reads_files_of_any_size() {
     let dir = tempfile::tempdir().unwrap();
-    for (name, reason) in [
-        ("book.pdf", "PDF exceeds the 200 MiB limit"),
-        ("book.epub", "EPUB exceeds the 200 MiB limit"),
-        ("picture.png", CANNOT_SHOW),
-        ("other.txt", CANNOT_READ),
-    ] {
+    let file = |name: &str, start: &[u8], size: u64| {
         let path = VaultPath::new(name).unwrap();
-        std::fs::File::create(path.to_fs(dir.path())).unwrap().set_len(200 * 1024 * 1024 + 1).unwrap();
-        let loaded = load_card(dir.path(), &path, |_| panic!("decoded {name}"), |_| panic!("rendered {name}"));
-        assert_eq!(loaded.err().as_deref(), Some(reason));
+        std::fs::write(path.to_fs(dir.path()), start).unwrap();
+        std::fs::File::options().write(true).open(path.to_fs(dir.path())).unwrap().set_len(size).unwrap();
+        path
+    };
+    let mut read = 0;
+    let pdf = file("book.pdf", b"%PDF", 201 * 1024 * 1024);
+    let _ = load_card(
+        dir.path(),
+        &pdf,
+        |_| None,
+        |bytes| {
+            read = bytes.len();
+            Err(String::new())
+        },
+    );
+    assert_eq!(read, 201 * 1024 * 1024);
+    // A picture with 51 MB behind its end.
+    let png = include_bytes!("../../../assets/app-icon/png/olivin-16.png");
+    let png = file("picture.png", png, 51 * 1024 * 1024);
+    let mut drawn = false;
+    let _ = load_card(
+        dir.path(),
+        &png,
+        |_| {
+            drawn = true;
+            None
+        },
+        |_| Err(String::new()),
+    );
+    assert!(drawn);
+}
+
+#[test]
+fn a_picture_wider_than_a_texture_is_drawn_smaller_and_keeps_its_own_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = VaultPath::new("wide.png").unwrap();
+    let wide = image::RgbaImage::from_pixel(40_000, 20, image::Rgba([10, 20, 30, 255]));
+    wide.save(path.to_fs(dir.path())).unwrap();
+    let Content::Picture(picture) = load(dir.path(), &path, |_| None).content else { panic!("no picture") };
+    assert_eq!((picture.width, picture.height), (40_000., 20.));
+    let drawn = picture.image.size(0);
+    assert_eq!((drawn.width.0, drawn.height.0), (8192, 4));
+    // The renderer takes blue before red.
+    assert_eq!(picture.image.as_bytes(0).unwrap().get(..4), Some([30, 20, 10, 255].as_slice()));
+}
+
+#[test]
+fn a_large_svg_reaches_the_renderer_in_a_size_it_can_draw() {
+    let path = VaultPath::new("image.svg").unwrap();
+    for size in [r#"width="50000" height="25000""#, r#"viewBox="0 0 50000 25000""#] {
+        let svg = format!(
+            r#"<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" {size}><rect width="9" height="9"/></svg>"#
+        );
+        let mut drawn = None;
+        decode(svg.into_bytes(), &path, |image| {
+            let tree = usvg::Tree::from_data(image.bytes(), &usvg::Options::default()).unwrap();
+            drawn = Some((tree.size().width(), tree.size().height()));
+            assert!(tree.root().has_children(), "the drawing is still in it");
+            None
+        });
+        assert_eq!(drawn, Some((8192., 4096.)), "{size}");
     }
 }
 
@@ -219,17 +271,9 @@ fn directories_with_media_extensions_are_not_readable_cards() {
 }
 
 #[test]
-fn invalid_or_oversized_images_never_reach_the_renderer() {
+fn invalid_images_never_reach_the_renderer() {
     let path = VaultPath::new("image.svg").unwrap();
-    for bytes in [
-        b"\xff\xd8\xff".as_slice(),
-        b"GIF89a",
-        b"RIFF1234WEBP",
-        b"BM",
-        b"II*\0",
-        b"P6\n",
-        br#"<svg xmlns="http://www.w3.org/2000/svg" width="50000" height="50000"/>"#,
-    ] {
+    for bytes in [b"\xff\xd8\xff".as_slice(), b"GIF89a", b"RIFF1234WEBP", b"BM", b"II*\0", b"P6\n"] {
         assert!(decode(bytes.to_vec(), &path, |_| panic!("unexpected render")).is_none());
     }
 }

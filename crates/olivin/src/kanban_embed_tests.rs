@@ -105,7 +105,7 @@ fn whole_board_is_live_but_sections_stay_markdown(cx: &mut TestAppContext) {
     let fixture =
         Fixture::new(&[("Work.md", BOARD), ("Host.md", "Host\n\n![[Work]]\n\n![[Work#Todo]]\n\n![[Work#^first]]\n")]);
     let (ws, cx) = open(cx, &fixture);
-    cx.read(|app| assert!(matches!(ws.read(app).embeds_trace.as_slice(), [(_, Embed::View(host)), (_, Embed::Note { .. }), (_, Embed::Note { .. })] if host.height == px(360.))));
+    cx.read(|app| assert!(matches!(ws.read(app).embeds_trace.as_slice(), [(_, Embed::View(host)), (_, Embed::Note { .. }), (_, Embed::Note { .. })] if host.fit.is_some())));
     click(cx, "collapse-0");
     cx.update(|_, app| ws.update(app, |ws, cx| ws.save_all(cx)));
     let saved = codec::parse(&disk(&fixture, "Work.md")).unwrap();
@@ -140,4 +140,23 @@ fn typing_in_an_embed_of_an_open_board_edits_the_board(cx: &mut TestAppContext) 
     }
     cx.update(|_, app| ws.update(app, |ws, cx| ws.save_all(cx)));
     assert_eq!(disk(&fixture, "Work.md"), BOARD.replace("- [ ] First", "- [ ] Fi"));
+}
+
+#[gpui::test]
+fn a_board_in_a_note_is_as_high_as_its_content(cx: &mut TestAppContext) {
+    let cards: String = (0..60).map(|n| format!("- [ ] Card {n}\n")).collect();
+    let board = format!("---\n\nkanban-plugin: board\n\n---\n\n## Todo\n\n{cards}\n");
+    for (host, last) in [("![[Work]]", "card-0-59"), ("```kanban\nnot done\n```", "query-card-Tasks.md-59")] {
+        let host = format!("Host\n\n{host}\n");
+        let fixture = Fixture::new(&[("Work.md", &board), ("Tasks.md", &cards), ("Host.md", &host)]);
+        let (_, cx) = open(cx, &fixture);
+        cx.simulate_resize(gpui::size(px(1000.), px(6000.)));
+        for _ in 0..3 {
+            repaint(cx);
+        }
+        let last = bounds(cx, last);
+        let lane = cx.debug_bounds("lane-0").or_else(|| cx.debug_bounds("query-lane-Todo")).unwrap();
+        assert!(last.size.height > px(10.) && last.bottom() <= lane.bottom(), "{last:?} in {lane:?}");
+        assert!(lane.size.height > px(1000.), "{lane:?}");
+    }
 }

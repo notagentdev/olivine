@@ -108,8 +108,7 @@ impl Switcher {
     /// Shows `matches`, most wanted first, the first row marked.
     pub fn set_matches(&mut self, matches: Vec<FileMatch>, cx: &mut Context<Self>) {
         let create = matches!(self.form, Form::Extract).then(|| self.query(cx)).filter(|name| !name.trim().is_empty());
-        let limit = modal::MAX_ROWS - usize::from(create.is_some());
-        let mut rows: Vec<_> = matches.iter().take(limit).map(row_data).collect();
+        let mut rows: Vec<_> = matches.iter().map(row_data).collect();
         if let Some(name) = create {
             let name = name.trim().to_owned();
             rows.push(RowData {

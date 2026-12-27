@@ -77,6 +77,9 @@ pub fn apply(doc: &mut CanvasDoc, ids: &[String], how: Arrange) -> bool {
             changed = true;
         }
         if to.size() != from.size() && doc.resize_node(&id, to) {
+            if to.width() != from.width() {
+                doc.keep_mind_width(&id);
+            }
             changed = true;
         }
     }

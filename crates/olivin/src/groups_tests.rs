@@ -171,19 +171,19 @@ fn tab_menu_splits_and_closes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_splitter_clamps_both_groups_and_double_click_equalises_them(cx: &mut TestAppContext) {
+fn the_splitter_makes_a_group_as_narrow_as_wanted_and_double_click_equalises_them(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
     let (_, cx) = open(cx, &fixture, &["a", "b"]);
     command(cx, "Split right");
     let first = bounds(cx, "group-0-document").size.width;
     assert!(first > px(240.));
     let splitter = bounds(cx, "group-splitter-0").center();
-    drag(cx, splitter, point(splitter.x - px(320.), splitter.y));
-    assert_eq!(bounds(cx, "group-0-document").size.width, px(240.));
+    drag(cx, splitter, point(splitter.x - (first - px(100.)), splitter.y));
+    assert_eq!(bounds(cx, "group-0-document").size.width, px(100.));
     assert!(bounds(cx, "group-1-document").size.width > first);
     let splitter = bounds(cx, "group-splitter-0").center();
-    drag(cx, splitter, point(splitter.x + px(520.), splitter.y));
-    assert_eq!(bounds(cx, "group-1-document").size.width, px(240.));
+    drag(cx, splitter, point(px(1250.), splitter.y));
+    assert_eq!(bounds(cx, "group-1-document").size.width, px(40.));
     double_click(cx, "group-splitter-0");
     assert_eq!(bounds(cx, "group-0-document").size.width, first);
     assert_eq!(bounds(cx, "group-1-document").size.width, first);
@@ -193,18 +193,18 @@ fn the_splitter_clamps_both_groups_and_double_click_equalises_them(cx: &mut Test
 fn focusing_a_group_in_a_narrow_window_scrolls_its_strip_and_document_together(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
     let (_, cx) = open(cx, &fixture, &["a", "b"]);
-    cx.simulate_resize(size(px(760.), px(800.)));
+    cx.simulate_resize(size(px(500.), px(800.)));
     repaint(cx);
     command(cx, "Split right");
     let right = bounds(cx, "group-1-document");
-    let tab = bounds(cx, "group-1-tab-0-label");
-    assert_eq!(right.size.width, px(240.));
-    assert!(right.right() <= px(760.));
-    assert!(right.left() <= tab.left() && tab.right() <= right.right());
+    let strip = bounds(cx, "group-1-strip");
+    assert_eq!(right.size.width, px(40.));
+    assert!(right.right() <= px(500.));
+    assert_eq!(strip.left(), right.left());
 
     command(cx, "Focus the group on the left");
     let left = bounds(cx, "group-0-document");
-    assert_eq!(left.size.width, px(240.));
+    assert_eq!(left.size.width, px(40.));
     assert_eq!(left.left(), bounds(cx, "splitter-left").right());
 }
 
@@ -290,7 +290,7 @@ fn a_split_down_from_the_tab_menu_stacks_groups_in_one_column(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn the_row_splitter_moves_by_the_pointer_delta_and_clamps_at_120(cx: &mut TestAppContext) {
+fn the_row_splitter_makes_a_group_as_low_as_wanted(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
     let (_, cx) = open(cx, &fixture, &["a", "b"]);
     command(cx, "Split down");
@@ -300,8 +300,8 @@ fn the_row_splitter_moves_by_the_pointer_delta_and_clamps_at_120(cx: &mut TestAp
     assert_eq!(bounds(cx, "group-0-pane").size.height, first + px(100.));
     assert_eq!(bounds(cx, "group-1-pane").size.height, first - px(100.));
     let splitter = bounds(cx, "group-row-splitter-0").center();
-    drag(cx, splitter, point(splitter.x, splitter.y + px(180.)));
-    assert_eq!(bounds(cx, "group-1-pane").size.height, px(120.));
+    drag(cx, splitter, point(splitter.x, splitter.y + first - px(160.)));
+    assert_eq!(bounds(cx, "group-1-pane").size.height, px(60.));
     double_click(cx, "group-row-splitter-0");
     assert_eq!(bounds(cx, "group-0-pane").size.height, first);
     assert_eq!(bounds(cx, "group-1-pane").size.height, first);
@@ -326,19 +326,19 @@ fn a_split_divides_only_its_source_row_when_there_is_room(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn focusing_a_group_in_a_short_window_keeps_it_visible_and_at_least_120_high(cx: &mut TestAppContext) {
+fn focusing_a_group_in_a_short_window_keeps_it_visible_and_at_least_40_high(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
     let (ws, cx) = open(cx, &fixture, &["a", "b"]);
     command(cx, "Split down");
-    cx.simulate_resize(size(px(1260.), px(230.)));
+    cx.simulate_resize(size(px(1260.), px(120.)));
     repaint(cx);
     let lower = bounds(cx, "group-1-pane");
-    assert_eq!(lower.size.height, px(120.));
-    assert_eq!(lower.bottom(), px(230.));
+    assert_eq!(lower.size.height, px(40.));
+    assert_eq!(lower.bottom(), px(120.));
     command(cx, "Focus the group above");
     groups(cx, &ws, 0, &[&["a", "b"], &["b"]]);
     let upper = bounds(cx, "group-0-pane");
-    assert_eq!(upper.size.height, px(120.));
+    assert_eq!(upper.size.height, px(40.));
     assert_eq!(upper.top(), px(40.));
 }
 

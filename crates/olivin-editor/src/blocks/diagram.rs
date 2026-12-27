@@ -19,7 +19,6 @@ use super::{Caret, Own, Painted, Stage, code};
 use crate::buffer::Buffer;
 use crate::{Editor, Mode};
 
-const MAX_LINES: usize = 1_000;
 const PAD: Pixels = px(8.);
 const WARNING_HEIGHT: Pixels = px(18.);
 static FONTS: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
@@ -190,18 +189,16 @@ impl State {
             && rows
                 .get(block.lines.saturating_sub(1))
                 .is_some_and(|line| line.kind == LineKind::Code && line.range.end == start + block.body.end)
-            && (block.lines > MAX_LINES
-                || rows.get(block.lines).is_none_or(|line| {
-                    line.kind != LineKind::Code
-                        && (line.kind != LineKind::Fence || line.range.start == start + block.last)
-                }))
+            && rows.get(block.lines).is_none_or(|line| {
+                line.kind != LineKind::Code && (line.kind != LineKind::Fence || line.range.start == start + block.last)
+            })
         {
             return;
         }
         let mut last = line;
         block.lines = 0;
         let body_start = rows.first().map_or(line.range.end, |line| line.range.start);
-        for row in rows.iter().take(MAX_LINES + 1).take_while(|row| row.kind == LineKind::Code) {
+        for row in rows.iter().take_while(|row| row.kind == LineKind::Code) {
             last = row;
             block.lines += 1;
         }
@@ -221,10 +218,6 @@ impl State {
             if matches!(block.result, Some(Err(_))) {
                 block.result = None;
             }
-        }
-        if block.lines > MAX_LINES {
-            block.requested = None;
-            block.result = None;
         }
     }
 
@@ -288,10 +281,7 @@ impl Frame {
         if self.active.is_none() && line.kind == LineKind::Fence {
             let state = state.borrow();
             let diagrams = &state.diagram;
-            let block = diagrams
-                .blocks
-                .get(&at)
-                .filter(|block| block.seen == diagrams.generation && block.lines <= MAX_LINES)?;
+            let block = diagrams.blocks.get(&at).filter(|block| block.seen == diagrams.generation)?;
             let height = match &block.result {
                 Some(Ok(picture)) if !caret.touches(&(at..at + block.end)) => {
                     let width = diagrams.settings.map_or(picture.size.width, |settings| settings.width);

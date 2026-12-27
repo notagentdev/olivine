@@ -45,7 +45,9 @@ impl InlineTitle {
     pub(super) fn attach(&self, note: &Entity<Editor>, scale: f32, cx: &mut App) {
         self.field.update(cx, |field, cx| field.set_scale(scale, cx));
         let (_, height) = paragraph_metrics(Some(1), FONT_TEXT * scale);
-        note.update(cx, |note, cx| note.set_lead(Some(HostView { view: self.view.clone().into(), height }), cx));
+        note.update(cx, |note, cx| {
+            note.set_lead(Some(HostView { view: self.view.clone().into(), height, fit: None }), cx)
+        });
     }
 
     pub(super) fn set_mode(&self, mode: Mode, cx: &mut App) {

@@ -63,10 +63,36 @@ fn the_same_length_with_a_new_time_is_read_again() {
 }
 
 #[test]
-fn large_binary_and_dot_files_have_no_change() {
+fn text_files_of_any_size_have_a_change() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
-    let large = write(dir, "large.md", &"x".repeat(1024 * 1024 + 1));
+    let before = "x".repeat(17 * 1024 * 1024);
+    let after = "y".repeat(17 * 1024 * 1024);
+    let large = write(dir, "large.md", &before);
+    let mut snapshot = Snapshot::look(dir);
+    fs::write(&large, &after).unwrap();
+    assert!(snapshot.look_again() == vec![change(&large, Some(&before), Some(&after))]);
+}
+
+#[test]
+fn a_folder_with_more_than_256_megabytes_of_text_keeps_every_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let part = "x".repeat(1024 * 1024);
+    let files: Vec<PathBuf> = (0..260).map(|n| write(dir, &format!("{n:03}.md"), &part)).collect();
+    let mut snapshot = Snapshot::look(dir);
+    for path in &files {
+        fs::write(path, "new").unwrap();
+    }
+    let changes = snapshot.look_again();
+    assert_eq!(changes.len(), files.len());
+    assert!(changes.iter().all(|change| change.before.as_ref() == Some(&part)));
+}
+
+#[test]
+fn binary_and_dot_files_have_no_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
     let binary = dir.join("binary.md");
     fs::write(&binary, [0xff, 0xfe, 0x00]).unwrap();
     write(dir, ".hidden/a.md", "a");
@@ -74,7 +100,6 @@ fn large_binary_and_dot_files_have_no_change() {
     let mut snapshot = Snapshot::look(dir);
     assert_eq!(snapshot.size(), 0, "no text kept");
 
-    fs::write(&large, "y".repeat(1024 * 1024 + 1)).unwrap();
     fs::write(&binary, [0xff, 0xfd]).unwrap();
     write(dir, ".hidden/a.md", "b");
     write(dir, ".hidden/new.md", "b");

@@ -56,15 +56,29 @@ pub struct Hit {
     pub range: Range<usize>,
 }
 
+/// A small file that unpacks to more than this is taken for a hostile one.
+const MOST_MEMORY: u64 = 4 << 30;
+/// The least size of a file in the directory of an archive.
+const DIRECTORY_ENTRY: usize = 46;
+
+/// How many files a ZIP64 archive says it has.
+fn zip64_files(bytes: &[u8]) -> Option<u64> {
+    let number = |at: usize| Some(u64::from_le_bytes(bytes.get(at..at.checked_add(8)?)?.try_into().ok()?));
+    let from_end = bytes.windows(4).rev().take(65_580).position(|s| s == b"PK\x06\x07")?;
+    let locator = bytes.len().checked_sub(from_end + 4)?;
+    let record = usize::try_from(number(locator + 8)?).ok()?;
+    number(record.checked_add(32)?)
+}
+
 impl Book {
     pub fn open(bytes: &[u8]) -> Result<Self, EpubError> {
         // async_zip reserves the ZIP64 directory's declared count before reading entries.
-        if bytes.windows(4).rev().take(65_580).any(|s| s == b"PK\x06\x07") {
-            return Err(EpubError::Invalid("ZIP64 archives are not supported"));
+        if zip64_files(bytes).is_some_and(|count| count > (bytes.len() / DIRECTORY_ENTRY) as u64) {
+            return Err(EpubError::Invalid("damaged ZIP directory"));
         }
         block_on(async {
             // Bound actual output, not just sizes supplied by the central directory.
-            let mut remaining = 256 * 1024 * 1024_u64;
+            let mut remaining = MOST_MEMORY;
             let mut zip = async_zip::base::read::seek::ZipFileReader::new(Cursor::new(bytes)).await?;
             let mut files = HashMap::new();
             for i in 0..zip.file().entries().len() {

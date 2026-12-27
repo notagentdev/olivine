@@ -27,7 +27,7 @@ fn hostile_text_stays_inside_its_json_string() {
     let escaped = js_string(hostile);
     let values = [hostile.to_owned(), "plain".to_owned()];
     let scripts = [
-        snapshot_script(hostile, true),
+        snapshot_script(hostile, true, 0),
         click_script(&target(hostile), true),
         fill_script(&target(hostile), hostile),
         press_script(&target(hostile), hostile),
@@ -47,11 +47,12 @@ fn hostile_text_stays_inside_its_json_string() {
 #[test]
 fn refs_count_up_and_belong_to_their_address() {
     let mut refs = RefMap::default();
-    let first = snapshot_result(&page(URL, vec![entry("#a", "button", "A", 0)], false), &mut refs).unwrap();
+    let first = snapshot_result(&page(URL, vec![entry("#a", "button", "A", 0)], false), 0, &mut refs).unwrap();
     assert_eq!(first["text"], "- button \"A\" [ref=e1]");
     let other = "https://other.example/";
     let second = snapshot_result(
         &page(other, vec![entry("#a", "button", "A", 0), entry("#b", "link", "", 1)], false),
+        0,
         &mut refs,
     )
     .unwrap();
@@ -78,6 +79,7 @@ fn outline_has_levels_quotes_and_limits() {
             ],
             true,
         ),
+        0,
         &mut refs,
     )
     .unwrap();
@@ -89,20 +91,32 @@ fn outline_has_levels_quotes_and_limits() {
             "loading": false,
             "text": "- navigation \"Main\" [ref=e1]\n  - link \"Say 'hi'\" [ref=e2]",
             "cut": true,
+            "next": 4,
         })
     );
 
     let name = "n".repeat(120);
     let many = (0..MAX_ELEMENTS).map(|i| entry(&format!("#e{i}"), "button", &name, 0)).collect();
-    let result = snapshot_result(&page(URL, many, false), &mut refs).unwrap();
+    let result = snapshot_result(&page(URL, many, false), 0, &mut refs).unwrap();
     let text = result["text"].as_str().unwrap();
     assert!(text.chars().count() <= MAX_CHARS);
-    assert!(text.lines().count() < MAX_ELEMENTS);
-    assert_eq!(result["cut"], true);
+    let first = text.lines().count();
+    assert!(first < MAX_ELEMENTS);
+    assert_eq!((&result["cut"], &result["next"]), (&json!(true), &json!(first)));
+
+    // The next answer goes on where this one ends, until every element was told.
+    let rest = (first..MAX_ELEMENTS).map(|i| entry(&format!("#e{i}"), "button", &name, 0)).collect();
+    let result = snapshot_result(&page(URL, rest, false), first, &mut refs).unwrap();
+    assert_eq!(result["text"].as_str().unwrap().lines().count(), MAX_ELEMENTS - first);
+    assert_eq!((&result["cut"], &result["next"]), (&json!(false), &json!(null)));
+    // The name of a button is never cut, only the name of a part of the page.
+    assert_eq!(snapshot_script(URL, false, 0).matches("slice(0, 120)").count(), 1);
+    assert!(snapshot_script(URL, false, 0).contains("parts.has(role) && text.length > 120"));
+    assert!(snapshot_script(URL, false, first).contains(&format!("if (seen >= {first})")));
 
     let mut empty = page(URL, Vec::new(), false);
     empty["value"]["text"] = json!("Only text here");
-    let result = snapshot_result(&empty, &mut refs).unwrap();
+    let result = snapshot_result(&empty, 0, &mut refs).unwrap();
     assert_eq!(result["text"], "Only text here");
     assert_eq!(result["cut"], false);
 }
@@ -112,7 +126,7 @@ fn an_answer_that_is_no_answer_fails() {
     let failed = Err(Refusal::Failed("the page gave no answer".to_owned()));
     for value in [json!(null), json!("text"), json!({ "ok": true }), json!({ "url": URL }), json!([1])] {
         assert_eq!(answer(&value), failed, "{value}");
-        assert_eq!(snapshot_result(&value, &mut RefMap::default()), failed);
+        assert_eq!(snapshot_result(&value, 0, &mut RefMap::default()), failed);
     }
     let refused = |error: &str| json!({ "url": "https://moved.example/", "ok": false, "error": error, "value": null });
     assert_eq!(answer(&refused("conflict")), Err(Refusal::Conflict("https://moved.example/".to_owned())));

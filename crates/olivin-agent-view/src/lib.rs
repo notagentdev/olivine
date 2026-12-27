@@ -132,8 +132,6 @@ const OUTPUT_HEIGHT: f32 = 240.;
 const PICTURE_MAX: u64 = 5 * 1024 * 1024;
 /// The longest side of a picture that goes along, in pixels: a larger one is made smaller.
 const PICTURE_SIDE: u32 = 2000;
-/// The largest file that is read to be made fit, in bytes.
-const READ_MAX: u64 = 200 * 1024 * 1024;
 /// The width of the button `Add` and the gap between it and the send button.
 const ADD_WIDTH: f32 = 22.;
 const ADD_GAP: f32 = 8.;
@@ -1061,10 +1059,6 @@ fn picture_like(path: &Path) -> bool {
 fn dropped(path: &Path, folder: &Path, data: &Path) -> Result<Attached, String> {
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     if picture_like(path) {
-        let size = std::fs::metadata(path).map_err(|_| format!("{name} could not be read"))?.len();
-        if size > READ_MAX {
-            return Err(format!("{name} is too large to be read"));
-        }
         let bytes = std::fs::read(path).map_err(|_| format!("{name} could not be read"))?;
         return fit_picture(&name, &bytes, Some(path), data).map(Attached::Image);
     }
@@ -1247,7 +1241,7 @@ fn step_label(step: &StepKind, folders: &Places, doing: bool) -> String {
         StepKind::Web(text) => ("Look up", "Looking up", text.clone()),
         StepKind::Other(text) => ("Use", "Using", text.clone()),
     };
-    let what: String = what.lines().next().unwrap_or_default().chars().take(80).collect();
+    let what: String = what.lines().next().unwrap_or_default().to_owned();
     format!("{} {what}", if doing { ing } else { verb })
 }
 

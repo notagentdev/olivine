@@ -11,7 +11,7 @@ use olivin_bases::model::BaseFile;
 use olivin_bases::query;
 use olivin_canvas::CanvasDoc;
 use olivin_core::{Edit, FileKind, NodeKind, VaultPath};
-use olivin_index::GraphOptions;
+use olivin_index::{GraphOptions, SearchOptions, SearchResult, Stop};
 use olivin_markdown::{PropertyValue, Style};
 use olivin_ui::{theme_catalog, theme_mode};
 use olivin_vault::{Entry, VaultError};
@@ -24,7 +24,6 @@ use crate::settings_view::SettingsEvent;
 use crate::{Change, SessionError, commands, keys, settings};
 
 const DEFAULT_SEARCH_LIMIT: usize = 50;
-const MAX_SEARCH_LIMIT: usize = 500;
 const DEFAULT_FILE_LIMIT: usize = 20;
 
 fn not_found(what: impl std::fmt::Display) -> ApiError {
@@ -49,15 +48,14 @@ fn req_text<'a>(call: &'a Call, name: &str) -> Result<&'a str, ApiError> {
     call.text(name).ok_or_else(|| ApiError::new(ErrorCode::InvalidParams, format!("missing param: {name}")))
 }
 
-fn opt_limit(call: &Call, default: usize, max: Option<usize>) -> Result<usize, ApiError> {
+fn opt_limit(call: &Call, default: usize) -> Result<usize, ApiError> {
     let Some(raw) = call.integer("limit") else {
         return Ok(default);
     };
     if raw < 0 {
         return Err(ApiError::new(ErrorCode::InvalidParams, "limit must not be negative"));
     }
-    let limit = usize::try_from(raw).unwrap_or(usize::MAX);
-    Ok(max.map_or(limit, |cap| limit.min(cap)))
+    Ok(usize::try_from(raw).unwrap_or(usize::MAX))
 }
 
 fn entry_kind(entry: &Entry) -> &'static str {
@@ -641,14 +639,30 @@ impl Workspace {
         Ok(json!({ "path": created.as_str() }))
     }
 
-    pub(super) fn api_search_query(&self, call: &Call) -> Result<Value, ApiError> {
-        let query = req_text(call, "query")?;
-        let limit = opt_limit(call, DEFAULT_SEARCH_LIMIT, Some(MAX_SEARCH_LIMIT))?;
-        let scan_limit = self.session.file_paths().len().max(limit);
-        let results: Vec<Value> = self
-            .session
-            .search_index()
-            .search(query, scan_limit)
+    /// Searches off the main thread, so a slow regular expression comes to its end.
+    pub(super) fn api_search_query(&self, call: Call, cx: &mut Context<Self>) {
+        let read = |call: &Call| {
+            let limit = opt_limit(call, DEFAULT_SEARCH_LIMIT)?;
+            Ok((req_text(call, "query")?.to_owned(), limit))
+        };
+        let (query, limit) = match read(&call) {
+            Ok(read) => read,
+            Err(error) => return call.reply(Err(error)),
+        };
+        let index = self.session.matching_index();
+        cx.spawn(async move |_, cx| {
+            let search = async move {
+                index.search_until(&query, SearchOptions::default(), usize::MAX, &Stop::default()).results
+            };
+            let found = cx.background_executor().spawn(search).await;
+            let answer = Self::search_answer(&call, found, limit);
+            call.reply(Ok(answer));
+        })
+        .detach();
+    }
+
+    fn search_answer(call: &Call, found: Vec<SearchResult>, limit: usize) -> Value {
+        let results = found
             .into_iter()
             .filter(|res| call.may_read(res.path.as_str()))
             .take(limit)
@@ -666,12 +680,12 @@ impl Workspace {
                 })
             })
             .collect();
-        Ok(Value::Array(results))
+        Value::Array(results)
     }
 
     pub(super) fn api_search_files(&self, call: &Call) -> Result<Value, ApiError> {
         let query = req_text(call, "query")?;
-        let limit = opt_limit(call, DEFAULT_FILE_LIMIT, None)?;
+        let limit = opt_limit(call, DEFAULT_FILE_LIMIT)?;
         let scan_limit = self.session.file_paths().len().max(limit);
         let results: Vec<Value> = self
             .session

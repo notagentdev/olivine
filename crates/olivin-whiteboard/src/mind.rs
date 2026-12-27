@@ -139,7 +139,7 @@ impl WhiteboardView {
             }
             Some(_) => {}
             None => {
-                let area = Rect::from_center_size(world, measure(ROOT_TEXT, Shape::Pill, window));
+                let area = Rect::from_center_size(world, measure(ROOT_TEXT, Shape::Pill, None, window));
                 let id = self.doc.add_text_node(area, ROOT_TEXT);
                 self.doc.set_mind_root(&id, true);
                 self.history.record(&before);
@@ -195,7 +195,7 @@ impl WhiteboardView {
         let Some(node) = self.doc.node(id) else {
             return;
         };
-        let area = measure(node.text.as_deref().unwrap_or_default(), node.shape(), window);
+        let area = measure(node.text.as_deref().unwrap_or_default(), node.shape(), node.own_mind_width(), window);
         // A root grows around its middle, so the map does not move.
         let area = if node.is_mind_root() {
             Rect::from_center_size(node.rect().center(), area)
@@ -323,7 +323,10 @@ impl WhiteboardView {
     fn make_root(&mut self, id: &str, window: &mut Window) {
         self.doc.set_mind_root(id, true);
         let Some(node) = self.doc.node(id) else { return };
-        let (rect, needed) = (node.rect(), measure(node.text.as_deref().unwrap_or_default(), node.shape(), window));
+        let (rect, needed) = (
+            node.rect(),
+            measure(node.text.as_deref().unwrap_or_default(), node.shape(), node.own_mind_width(), window),
+        );
         let size = Vec2::new(rect.width().max(needed.x), rect.height().max(needed.y));
         self.doc.resize_node(id, Rect::from_center_size(rect.center(), size));
     }
@@ -442,30 +445,47 @@ fn between_brothers(doc: &CanvasDoc, id: &str, parent: &str, left: bool) -> bool
     })
 }
 
-/// The size of a card of a mind map for `text`: as the board paints it at zoom 1, with its padding, wrapped at
-/// `MIND_MAX_WIDTH`, at least `MIND_MIN`; larger where `shape` leaves less room for the text.
-fn measure(text: &str, shape: Shape, window: &mut Window) -> Vec2 {
-    let font_size = px(FONT_SIZE);
-    let wrap = px(MIND_MAX_WIDTH - 2.0 * CARD_PADDING);
-    let run = window.text_style().to_run(text.len());
-    let lines = window
-        .text_system()
-        .shape_text(SharedString::from(text.to_owned()), font_size, &[run], Some(wrap), None)
-        .map(|lines| lines.to_vec())
-        .unwrap_or_default();
-    let line_height = font_size * LINE_HEIGHT;
-    let (width, height) = lines.iter().fold((0.0_f32, 0.0_f32), |(width, height), line| {
-        let extent = line.size(line_height);
-        (width.max(f32::from(extent.width)), height + f32::from(extent.height))
-    });
-    let room = Vec2::new(
-        (width + 2.0 * CARD_PADDING).ceil().clamp(MIND_MIN.x, MIND_MAX_WIDTH),
-        (height + 2.0 * CARD_PADDING).ceil().max(MIND_MIN.y),
-    );
+/// The size of a card of a mind map for `text`: as the board paints it at zoom 1, with its padding, at least
+/// `MIND_MIN`; larger where `shape` leaves less room for the text. The text wraps at `MIND_MAX_WIDTH`, or in the
+/// `width` the user gave the card.
+fn measure(text: &str, shape: Shape, width: Option<f32>, window: &mut Window) -> Vec2 {
+    // What the text needs with its padding when it wraps in a room of this width.
+    let needed = |room: f32| {
+        let font_size = px(FONT_SIZE);
+        let wrap = px((room - 2.0 * CARD_PADDING).max(1.0));
+        let run = window.text_style().to_run(text.len());
+        let lines = window
+            .text_system()
+            .shape_text(SharedString::from(text.to_owned()), font_size, &[run], Some(wrap), None)
+            .map(|lines| lines.to_vec())
+            .unwrap_or_default();
+        let line_height = font_size * LINE_HEIGHT;
+        let (width, height) = lines.iter().fold((0.0_f32, 0.0_f32), |(width, height), line| {
+            let extent = line.size(line_height);
+            (width.max(f32::from(extent.width)), height + f32::from(extent.height))
+        });
+        Vec2::new((width + 2.0 * CARD_PADDING).ceil(), (height + 2.0 * CARD_PADDING).ceil().max(MIND_MIN.y))
+    };
+    let area = |size: Vec2| text_area(shape, Rect::from_origin_size(Vec2::ZERO, size), 1.0).size();
+    if let Some(width) = width {
+        // Only the height follows the text. A pill has less width for it the higher it is.
+        let mut size = Vec2::new(width, MIND_MIN.y);
+        for _ in 0..12 {
+            let room = area(size);
+            let missing = needed(room.x).y - room.y;
+            if missing <= 0.0 {
+                break;
+            }
+            size.y += missing;
+        }
+        return Vec2::new(width, size.y.ceil());
+    }
+    let mut room = needed(MIND_MAX_WIDTH);
+    room.x = room.x.clamp(MIND_MIN.x, MIND_MAX_WIDTH);
     // Every step adds what is missing; a diamond, which gives half of it as room, is there within a unit in 12.
     let mut size = room;
     for _ in 0..12 {
-        let missing = room - text_area(shape, Rect::from_origin_size(Vec2::ZERO, size), 1.0).size();
+        let missing = room - area(size);
         if missing.x <= 0.0 && missing.y <= 0.0 {
             break;
         }

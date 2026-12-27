@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use gpui::{
-    BoxShadow, Context, Entity, EventEmitter, FocusHandle, FontWeight, Pixels, Render, SharedString, StyledText, Task,
+    BoxShadow, Context, Entity, EventEmitter, FocusHandle, FontWeight, Render, SharedString, StyledText, Task,
     WeakFocusHandle, Window, deferred, div, point, prelude::*, px,
 };
 use olivin_agent_api::{Answer, Ask};
@@ -100,6 +100,9 @@ impl Workspace {
     }
 }
 
+/// A longer rule scrolls.
+const RULE_HEIGHT: f32 = 160.;
+
 pub(super) struct AgentAskDialog {
     pub(super) focus: FocusHandle,
     heading: SharedString,
@@ -109,6 +112,7 @@ pub(super) struct AgentAskDialog {
     marked: Option<usize>,
     arm_timer: Option<Task<()>>,
     more: usize,
+    scroll: gpui::ScrollHandle,
     #[cfg(test)]
     drawn_client: Option<gpui::TextLayout>,
     #[cfg(test)]
@@ -128,32 +132,12 @@ impl AgentAskDialog {
             marked: None,
             arm_timer: None,
             more,
+            scroll: gpui::ScrollHandle::new(),
             #[cfg(test)]
             drawn_client: None,
             #[cfg(test)]
             drawn_rule: gpui::TextLayout::default(),
         }
-    }
-
-    /// Wrap first, then fit the ellipsis on line three. Truncating at three times the width
-    /// would leave an arbitrary amount of text hidden when an earlier line wraps at a word.
-    fn truncated_rule(&self, width: Pixels, window: &Window) -> Option<SharedString> {
-        let style = window.text_style();
-        let text_system = window.text_system();
-        let run = style.to_run(self.rule.len());
-        let shaped = text_system.shape_text(self.rule.clone(), FONT_UI_SMALL, &[run], Some(width), Some(4)).ok()?;
-        let line = shaped.first()?;
-        let [second, third, fourth, ..] = line.wrap_boundaries() else { return None };
-        let index = |boundary: &gpui::WrapBoundary| {
-            line.runs().get(boundary.run_ix)?.glyphs.get(boundary.glyph_ix).map(|glyph| glyph.index)
-        };
-        let (second, third, fourth) = (index(second)?, index(third)?, index(fourth)?);
-        let (first, second, third) =
-            (self.rule.get(..second)?, self.rule.get(second..third)?, self.rule.get(third..fourth)?);
-        let last: SharedString = format!("{}…", third.trim_end()).into();
-        let mut runs = vec![style.to_run(last.len())];
-        let last = text_system.line_wrapper(style.font(), FONT_UI_SMALL).truncate_line(last, width, "…", &mut runs);
-        Some(format!("{first}\n{second}\n{last}").into())
     }
 }
 
@@ -173,9 +157,7 @@ impl Render for AgentAskDialog {
         }
         let colors = theme(cx).clone();
         let width = f32::from(window.viewport_size().width - px(32.)).clamp(0., modal::WIDTH);
-        let rule = self.truncated_rule(px((width - 2. * HEADING_PADDING - 2.).max(0.)), window);
-        let manually_wrapped = rule.is_some();
-        let rule = StyledText::new(rule.unwrap_or_else(|| self.rule.clone()));
+        let rule = StyledText::new(self.rule.clone());
         let client = self.client.clone().map(StyledText::new);
         #[cfg(test)]
         {
@@ -246,17 +228,20 @@ impl Render for AgentAskDialog {
                     })
                     .child(div().mt_3().child(self.summary))
                     .child(
-                        named(div(), "agent-ask-rule")
+                        // The whole rule can be read before it is allowed; a long one scrolls, the answers stay in view.
+                        div()
                             .mt_1()
-                            .text_color(colors.text_muted)
-                            .when_else(
-                                manually_wrapped,
-                                |rule| rule.whitespace_nowrap(),
-                                |rule| rule.whitespace_normal().text_ellipsis(),
+                            .relative()
+                            .child(
+                                named(div(), "agent-ask-rule")
+                                    .max_h(px(RULE_HEIGHT))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.scroll)
+                                    .text_color(colors.text_muted)
+                                    .whitespace_normal()
+                                    .child(rule),
                             )
-                            .line_clamp(3)
-                            .overflow_hidden()
-                            .child(rule),
+                            .child(olivin_ui::scrollbar("agent-ask-rule-bar", gpui::Axis::Vertical, &self.scroll)),
                     ),
             )
             .child(div().px_2().pt_2().children(rows))

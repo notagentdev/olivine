@@ -134,7 +134,7 @@ fn get(rules: &Rules, url: &str, headers: &[(&str, &str)]) -> Result<Reply, Stri
 }
 
 fn loopback() -> Rules {
-    Rules { loopback: true, names: Vec::new() }
+    Rules { loopback: true, ..Rules::default() }
 }
 
 fn wait_until(mut condition: impl FnMut() -> bool) {
@@ -153,6 +153,7 @@ fn addresses_that_are_not_https_hold_a_password_or_are_local_are_refused_before_
             ("evil.test".into(), "10.1.2.3".parse().unwrap()),
             ("evil6.test".into(), "fd00::1".parse().unwrap()),
         ],
+        ..Rules::default()
     };
     let refused = |url: &str| get(&rules, url, &[]).unwrap_err();
     assert!(refused("http://example.org/").contains("https:"));
@@ -186,7 +187,8 @@ fn addresses_that_are_not_https_hold_a_password_or_are_local_are_refused_before_
 #[test]
 fn a_name_connects_to_exactly_the_address_it_was_checked_with() {
     let server = Server::serve(|_, socket| ok(socket));
-    let rules = Rules { loopback: true, names: vec![("api.test".into(), "127.0.0.1".parse().unwrap())] };
+    let rules =
+        Rules { loopback: true, names: vec![("api.test".into(), "127.0.0.1".parse().unwrap())], ..Rules::default() };
     // `api.test` is in no name server: the request reaches the server only through the checked address.
     let reply = get(&rules, &format!("http://api.test:{}/named", server.port()), &[]).unwrap();
     assert_eq!(reply.status, 200);
@@ -244,7 +246,8 @@ fn redirects_are_checked_again_lose_authorization_to_another_host_and_end_after_
         };
         response(socket, "302 Found", &format!("Location: {location}\r\nContent-Length: 0\r\n"), b"");
     });
-    let rules = Rules { loopback: true, names: vec![("other.test".into(), "127.0.0.1".parse().unwrap())] };
+    let rules =
+        Rules { loopback: true, names: vec![("other.test".into(), "127.0.0.1".parse().unwrap())], ..Rules::default() };
     assert_eq!(get(&rules, &server.url("/private"), &[]).unwrap_err(), LOCAL);
     assert_eq!(get(&rules, &server.url("/localhost"), &[]).unwrap_err(), LOCAL);
 
@@ -261,17 +264,34 @@ fn redirects_are_checked_again_lose_authorization_to_another_host_and_end_after_
 }
 
 #[test]
-fn an_answer_larger_than_10_mb_is_refused_by_its_length_and_while_it_loads() {
+fn an_answer_of_more_than_10_mb_arrives_whole() {
+    const LONG: usize = 11 * 1024 * 1024;
     let server = Server::serve(|target, mut socket| match target {
-        "/said" => response(socket, "200 OK", &format!("Content-Length: {}\r\n", FETCH_MAX + 1), b""),
+        "/said" => response(socket, "200 OK", &format!("Content-Length: {LONG}\r\n"), &vec![b'a'; LONG]),
         _ => {
-            let _ = write!(socket, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n", FETCH_MAX + 1);
-            let _ = socket.write_all(&vec![b'a'; FETCH_MAX + 1]);
+            let _ = write!(socket, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{LONG:x}\r\n");
+            let _ = socket.write_all(&vec![b'a'; LONG]);
             let _ = socket.write_all(b"\r\n0\r\n\r\n");
         }
     });
-    assert_eq!(get(&loopback(), &server.url("/said"), &[]).unwrap_err(), TOO_LARGE);
-    assert_eq!(get(&loopback(), &server.url("/chunked"), &[]).unwrap_err(), TOO_LARGE);
+    for target in ["/said", "/chunked"] {
+        assert_eq!(get(&loopback(), &server.url(target), &[]).unwrap().body.len(), LONG.div_ceil(3) * 4, "{target}");
+    }
+}
+
+#[test]
+fn a_slow_server_may_go_on_sending_and_a_silent_one_ends_the_request() {
+    let server = Server::serve(|target, mut socket| {
+        let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 8\r\n\r\n");
+        for _ in 0..if target == "/slow" { 8 } else { 1 } {
+            let _ = socket.write_all(b"a");
+            thread::sleep(Duration::from_millis(150));
+        }
+        thread::sleep(Duration::from_millis(if target == "/slow" { 0 } else { 900 }));
+    });
+    let rules = Rules { silence: Duration::from_millis(600), ..loopback() };
+    assert_eq!(get(&rules, &server.url("/slow"), &[]).unwrap().body, STANDARD.encode("aaaaaaaa"));
+    assert_eq!(get(&rules, &server.url("/silent"), &[]).unwrap_err(), "The server gave no answer");
 }
 
 fn open<'a>(cx: &'a mut TestAppContext, fixture: &Fixture) -> (Entity<Workspace>, &'a mut VisualTestContext) {

@@ -239,6 +239,9 @@ impl Workspace {
         if call.method().name == "widgets.run" {
             return self.api_widgets_run(call, cx);
         }
+        if call.method().name == "search.query" {
+            return self.api_search_query(call, cx);
+        }
         let result = self.dispatch_agent_call(&call, window, cx);
         call.reply(result);
     }
@@ -263,7 +266,6 @@ impl Workspace {
             "files.move" => self.api_files_move(call, cx),
             "files.delete" => self.api_files_delete(call, window, cx),
             "folders.create" => self.api_folders_create(call, cx),
-            "search.query" => self.api_search_query(call),
             "search.files" => self.api_search_files(call),
             "links.outgoing" => self.api_links_outgoing(call),
             "links.backlinks" => self.api_links_backlinks(call),

@@ -17,7 +17,6 @@ use crate::blocks::{code, content_start};
 use crate::buffer::Buffer;
 use crate::inline::Tone;
 
-const MAX_LINES: usize = 5_000;
 type Tones = Vec<(Range<usize>, Tone)>;
 
 struct ColouredRow {
@@ -266,7 +265,7 @@ impl Block {
                 .lines
                 .get(last)
                 .is_some_and(|line| line.kind == LineKind::Code && line.range.end == start + self.body.end)
-            && (self.lines > MAX_LINES || syntax.lines.get(last + 1).is_none_or(|line| line.kind != LineKind::Code))
+            && syntax.lines.get(last + 1).is_none_or(|line| line.kind != LineKind::Code)
     }
 
     fn edit(&mut self, old: Range<usize>, new_len: usize) {
@@ -430,8 +429,7 @@ impl Cache {
         block.language = name.filter(|name| grammars.language(name).is_some()).map(str::to_owned);
         if block.language.is_some() {
             let first = index + 1;
-            let mut rows =
-                syntax.lines.iter().skip(first).take(MAX_LINES + 1).take_while(|line| line.kind == LineKind::Code);
+            let mut rows = syntax.lines.iter().skip(first).take_while(|line| line.kind == LineKind::Code);
             if let Some(row) = rows.next() {
                 let prefixed = !line.prefix.is_empty();
                 block.body.start = row.range.start - start;
@@ -443,15 +441,12 @@ impl Cache {
                     }
                 }
                 block.end = block.body.end;
-                if block.lines <= MAX_LINES
-                    && let Some(close) =
-                        syntax.lines.get(first + block.lines).filter(|line| line.kind == LineKind::Fence)
-                {
+                if let Some(close) = syntax.lines.get(first + block.lines).filter(|line| line.kind == LineKind::Fence) {
                     block.end = close.range.end - start;
                 }
             }
         }
-        block.pending = (1..=MAX_LINES).contains(&block.lines);
+        block.pending = block.lines > 0;
         if block.pending {
             if block.running.is_none() {
                 self.queued.push(block.key.clone());

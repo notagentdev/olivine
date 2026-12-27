@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, AnyView, Bounds, Context, ElementId, Pixels, div, px, size};
+use gpui::{AnyElement, AnyView, AvailableSpace, Bounds, Context, ElementId, Pixels, div, px, size};
 use olivin_markdown::syntax::{Line, LineKind, Syntax};
 
 use super::{Caret, Own, code};
@@ -15,6 +15,49 @@ use crate::{Editor, EditorEvent, Mode};
 pub struct HostView {
     pub view: AnyView,
     pub height: Pixels,
+    /// The view is as high as its content, and at least this high; `height` holds until it was drawn once.
+    pub fit: Option<Pixels>,
+}
+
+impl HostView {
+    /// Starts with the height the view in this place had, so a new answer does not move the text.
+    pub(crate) fn keep_height(&mut self, old: Option<&Self>) {
+        if let Some(old) = old
+            && self.fit.is_some()
+            && old.fit.is_some()
+        {
+            self.height = old.height;
+        }
+    }
+
+    /// Whether `height`, the height of the content, changes the height of this view.
+    pub(crate) fn measured(&mut self, height: Pixels) -> bool {
+        let Some(least) = self.fit else { return false };
+        let height = height.max(least).ceil();
+        let changed = self.height != height;
+        self.height = height;
+        changed
+    }
+}
+
+/// Where the editor draws a view of the host.
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    Lead,
+    /// The embed of the line that starts here.
+    Embed(usize),
+    /// The block with this index.
+    Fence(usize),
+}
+
+impl Place {
+    fn id(self) -> ElementId {
+        match self {
+            Self::Lead => "editor-lead".into(),
+            Self::Embed(start) => ("embed-host-view", start).into(),
+            Self::Fence(index) => ("fence-host-view", index).into(),
+        }
+    }
 }
 
 /// A fenced code block the host draws.
@@ -38,6 +81,8 @@ pub(crate) struct State {
     languages: Vec<String>,
     blocks: Vec<Block>,
     views: Vec<Option<HostView>>,
+    /// The last answers, also while the blocks wait for new ones: their heights are kept.
+    heights: Vec<Option<HostView>>,
 }
 
 pub(crate) fn scan(syntax: &Syntax, text: &str, languages: &[String]) -> Vec<Block> {
@@ -123,11 +168,18 @@ impl Editor {
     }
 
     /// One answer for each block of [`Editor::host_blocks`], in its order. `None` leaves it as code.
-    pub fn set_host_views(&mut self, views: Vec<Option<HostView>>, cx: &mut Context<Self>) {
+    pub fn set_host_views(&mut self, mut views: Vec<Option<HostView>>, cx: &mut Context<Self>) {
         if self.is_input() || self.passages.is_child() {
             return;
         }
-        self.state.borrow_mut().host.views = views;
+        let host = &mut self.state.borrow_mut().host;
+        for (view, old) in views.iter_mut().zip(&host.heights) {
+            if let Some(view) = view {
+                view.keep_height(old.as_ref());
+            }
+        }
+        host.heights.clone_from(&views);
+        host.views = views;
         cx.notify();
     }
 
@@ -169,38 +221,68 @@ impl Editor {
         Some(passage::layer(move |bounds, window, cx| {
             let viewport = bounds.intersect(&window.content_mask().bounds);
             let views = entity.read(cx).host_view_slots(viewport, has_blocks);
-            views
+            let mut changed = false;
+            let items = views
                 .into_iter()
-                .map(|(id, view, slot)| {
-                    let is_lead = id == ElementId::from("editor-lead");
+                .map(|(place, view, slot)| {
+                    let fit = view.fit.is_some();
+                    // The wheel over a view that shows all of its content scrolls the note.
+                    let scrolls = fit || place == Place::Lead;
                     let element = div()
-                        .id(id)
+                        .id(place.id())
                         .size_full()
-                        .grid()
-                        .grid_cols(1)
-                        .grid_rows(1)
-                        .when(is_lead, |element| element.block_mouse_except_scroll())
-                        .when(!is_lead, |element| element.occlude())
+                        .map(
+                            |element| {
+                                if fit { element.flex().flex_col() } else { element.grid().grid_cols(1).grid_rows(1) }
+                            },
+                        )
+                        .when(scrolls, |element| element.block_mouse_except_scroll())
+                        .when(!scrolls, |element| element.occlude())
                         .child(view.view);
+                    let mut element = element.into_any_element();
+                    if fit {
+                        let space = size(AvailableSpace::Definite(slot.size.width), AvailableSpace::MinContent);
+                        let height = element.layout_as_root(space, window, cx).height;
+                        changed |= entity.read(cx).host_view_measured(place, height);
+                    }
                     let clip = slot.intersect(&viewport);
-                    LayerItem::prepaint_clipped(element.into_any_element(), slot, clip, window, cx)
+                    LayerItem::prepaint_clipped(element, slot, clip, window, cx)
                 })
-                .collect()
+                .collect();
+            if changed {
+                let entity = entity.clone();
+                window.defer(cx, move |_, cx| entity.update(cx, |_, cx| cx.notify()));
+            }
+            items
         }))
     }
 
-    fn host_view_slots(
-        &self,
-        viewport: Bounds<Pixels>,
-        has_blocks: bool,
-    ) -> Vec<(ElementId, HostView, Bounds<Pixels>)> {
+    /// Keeps the height the content of a view needs. Whether it is another one than before.
+    fn host_view_measured(&self, place: Place, height: Pixels) -> bool {
+        let mut state = self.state.borrow_mut();
+        match place {
+            Place::Lead => false,
+            Place::Embed(start) => state.embed.view_measured(start, height),
+            Place::Fence(index) => {
+                let host = &mut state.host;
+                let Some(Some(view)) = host.views.get_mut(index) else { return false };
+                let changed = view.measured(height);
+                if let Some(kept) = host.heights.get_mut(index) {
+                    *kept = Some(view.clone());
+                }
+                changed
+            }
+        }
+    }
+
+    fn host_view_slots(&self, viewport: Bounds<Pixels>, has_blocks: bool) -> Vec<(Place, HostView, Bounds<Pixels>)> {
         let column = self.column.get();
         let origin = self.text_origin(column);
         let mut views = Vec::new();
         if let Some(lead) = &self.lead {
             let slot = Bounds::new(origin, size(column.size.width, lead.height));
             if slot.intersects(&viewport) {
-                views.push(("editor-lead".into(), lead.clone(), slot));
+                views.push((Place::Lead, lead.clone(), slot));
             }
         }
         if !has_blocks {
@@ -211,12 +293,12 @@ impl Editor {
         if state.embed.has_views() {
             views.extend(layout.embed_slots(origin, viewport, None).into_iter().filter_map(|(start, slot)| {
                 let (view, bounds) = state.embed.view_at(start, slot)?;
-                bounds.intersects(&viewport).then_some((("embed-host-view", start).into(), view, bounds))
+                bounds.intersects(&viewport).then_some((Place::Embed(start), view, bounds))
             }));
         }
         views.extend(layout.host_slots(origin, viewport).into_iter().filter_map(|(start, slot)| {
             let (index, view) = state.host.view_at(start)?;
-            Some((("fence-host-view", index).into(), view, slot))
+            Some((Place::Fence(index), view, slot))
         }));
         views
     }

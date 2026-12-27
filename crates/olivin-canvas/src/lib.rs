@@ -427,8 +427,6 @@ pub struct History {
 }
 
 impl History {
-    const MAX_STEPS: usize = 100;
-
     pub fn new() -> Self {
         Self::default()
     }
@@ -436,9 +434,6 @@ impl History {
     /// Call before changing `doc`: remembers its current state and clears redo.
     pub fn record(&mut self, doc: &CanvasDoc) {
         self.undo.push(doc.clone());
-        if self.undo.len() > Self::MAX_STEPS {
-            self.undo.remove(0);
-        }
         self.redo.clear();
     }
 
@@ -1077,7 +1072,7 @@ mod tests {
     }
 
     #[test]
-    fn history_keeps_at_most_100_steps() {
+    fn history_keeps_every_step() {
         let mut history = History::new();
         let mut doc = CanvasDoc::default();
         for _ in 0..150 {
@@ -1088,8 +1083,8 @@ mod tests {
         while history.undo(&mut doc) {
             undone += 1;
         }
-        assert_eq!(undone, 100);
-        assert_eq!(doc.nodes.len(), 50);
+        assert_eq!(undone, 150);
+        assert!(doc.nodes.is_empty());
     }
 
     #[test]

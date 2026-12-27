@@ -22,7 +22,11 @@ fn order(index: &SearchIndex, query: &str) -> Vec<String> {
 }
 
 fn scores(index: &SearchIndex, query: &Query, weights: FieldWeights) -> Vec<f64> {
-    index.data.ranked.scores(&query.text_terms(), &mut VocabularyMatches::default(), &[], &index.data, weights).scores
+    index
+        .data
+        .ranked
+        .scores(&query.text_terms(), &mut VocabularyMatches::default(), &[], &index.data, weights, &Budget::new())
+        .scores
 }
 
 fn set_aliases(index: &mut SearchIndex, path: &VaultPath, values: &[&str]) {

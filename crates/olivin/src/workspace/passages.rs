@@ -19,8 +19,6 @@ use super::{AUTOSAVE, SaveState, Tab, TabKind, Target, Workspace};
 use crate::embeds::{self, Part};
 use crate::suggest::fresh_id;
 
-const MENTION_LIMIT: usize = 500;
-
 #[derive(Default)]
 pub(super) struct Passages {
     pending: HashMap<VaultPath, Pending>,
@@ -625,9 +623,6 @@ fn collect_mentions(root: PathBuf, daily: &DailyNotes, mut requests: Vec<Mention
                     text: passage.to_owned(),
                 },
             });
-            if mentions.len() == MENTION_LIMIT {
-                return mentions;
-            }
         }
     }
     mentions

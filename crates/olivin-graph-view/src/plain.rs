@@ -14,8 +14,6 @@ pub const MIN_SCREEN_RADIUS: f32 = 0.75;
 pub const HIT_TOLERANCE: f32 = 6.0;
 /// The visible world is grown by this many view pixels before culling.
 pub const CULL_MARGIN: f32 = 64.0;
-/// Most labels drawn in one frame.
-pub const LABEL_CAP: usize = 220;
 /// Labels start to appear at this zoom …
 pub const LABEL_ZOOM_MIN: f32 = 0.9;
 /// … and are fully faded in at this one.
@@ -263,19 +261,12 @@ pub fn label_order(degrees: &[u32]) -> Vec<u32> {
 
 /// Up to `cap` nodes whose labels to draw: visible, best first, plus the
 /// hovered node's label even past the cap.
-pub fn select_labels(order: &[u32], positions: &[Vec2], visible: Rect, hovered: Option<u32>, cap: usize) -> Vec<u32> {
-    let mut labels = Vec::with_capacity(cap.min(order.len()) + 1);
-    for &index in order {
-        if labels.len() >= cap {
-            break;
-        }
-        if positions.get(index as usize).is_some_and(|&position| visible.contains(position)) {
-            labels.push(index);
-        }
-    }
+pub fn select_labels(order: &[u32], positions: &[Vec2], visible: Rect, hovered: Option<u32>) -> Vec<u32> {
+    let seen = |index: u32| positions.get(index as usize).is_some_and(|&position| visible.contains(position));
+    let mut labels: Vec<u32> = order.iter().copied().filter(|&index| seen(index)).collect();
     if let Some(hovered) = hovered
         && !labels.contains(&hovered)
-        && positions.get(hovered as usize).is_some_and(|&position| visible.contains(position))
+        && seen(hovered)
     {
         labels.push(hovered);
     }
@@ -616,15 +607,23 @@ mod tests {
     }
 
     #[test]
-    fn label_selection_respects_the_cap_and_keeps_the_hovered_node() {
+    fn every_node_in_view_has_its_label() {
+        let world = Rect::new(Vec2::ZERO, Vec2::new(1000.0, 10.0));
+        let positions: Vec<Vec2> = (0..1000).map(|x| Vec2::new(x as f32, 5.0)).collect();
+        let order: Vec<u32> = (0..1000).collect();
+        assert_eq!(select_labels(&order, &positions, world, None).len(), 1000);
+    }
+
+    #[test]
+    fn labels_come_in_their_order_and_only_for_nodes_in_view() {
         let world = Rect::new(Vec2::new(-50.0, -50.0), Vec2::new(50.0, 50.0));
         let positions = [Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0), Vec2::new(500.0, 500.0)];
         let order = label_order(&[0, 0, 0, 9]);
         // The far node has the highest degree but is off screen.
-        assert_eq!(select_labels(&order, &positions, world, None, 2), vec![0, 1]);
-        assert_eq!(select_labels(&order, &positions, world, Some(2), 2), vec![0, 1, 2]);
+        assert_eq!(select_labels(&order, &positions, world, None), vec![0, 1, 2]);
+        assert_eq!(select_labels(&order, &positions, world, Some(2)), vec![0, 1, 2]);
         // Off-screen hovered node: no label.
-        assert_eq!(select_labels(&order, &positions, world, Some(3), 4), vec![0, 1, 2]);
+        assert_eq!(select_labels(&order, &positions, world, Some(3)), vec![0, 1, 2]);
     }
 
     #[test]

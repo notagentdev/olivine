@@ -58,7 +58,7 @@ fn minimize_and_zoom_target_the_active_window(cx: &mut TestAppContext) {
 }
 
 #[test]
-fn dock_lists_ten_recent_vaults_after_new_window() {
+fn dock_lists_every_vault_after_new_window() {
     let vaults: Vec<_> =
         (0..12).map(|i| KnownVault { path: PathBuf::from("vaults").join(i.to_string()), last_opened: i }).collect();
     let items = dock_menu(&vaults);
@@ -67,7 +67,7 @@ fn dock_lists_ten_recent_vaults_after_new_window() {
     };
     assert_eq!(name.as_ref(), "New window");
     assert!(action.partial_eq(&NewWindow));
-    assert_eq!(recent.len(), 10);
+    assert_eq!(recent.len(), 12);
     for (item, vault) in recent.iter().zip(vaults.iter().rev()) {
         let MenuItem::Action { name, action, .. } = item else { panic!("expected a vault") };
         assert_eq!(name.as_ref(), vault.last_opened.to_string());

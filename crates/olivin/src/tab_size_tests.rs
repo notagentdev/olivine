@@ -5,7 +5,7 @@ use gpui::{Bounds, Entity, Pixels, SharedString, TestAppContext, VisualTestConte
 
 use crate::root::Launch;
 use crate::settings::WindowFrame;
-use crate::tabs::{DrawnTabTitles, MAX_WIDTH, MIN_WIDTH};
+use crate::tabs::{DrawnTabTitles, MIN_WIDTH};
 use crate::title_bar::{Platform, TitleBar};
 use crate::title_bar_tests::start;
 use crate::ui_tests::{Fixture, active_path, bounds, click, opening, repaint, titles, workspace};
@@ -77,7 +77,7 @@ fn tabs_give_way_down_to_the_least_width_and_take_the_place_back(cx: &mut TestAp
     let fixture = fixture();
     let (ws, cx) = open(cx, &fixture, &[LONG[0], LONG[1], LONG[2]]);
     let first = tabs_inside(cx, None, 3);
-    assert!(first.iter().all(|tab| tab.size.width == px(MAX_WIDTH)), "{first:?}");
+    assert!(first.iter().all(|tab| tab.size.width > px(MIN_WIDTH)), "{first:?}");
 
     // Too little room, but enough for every tab at the least width: each one gives way.
     resize(cx, 1000.);
@@ -157,9 +157,10 @@ fn a_click_on_a_narrowed_tab_activates_it_and_its_close_button_closes_it(cx: &mu
     assert_eq!(active_path(cx, &ws).as_deref(), Some("a-note-with-a-long-name.md"));
 
     // A pinned tab gives way by the same rule.
+    let narrowed = tabs_inside(cx, None, 3);
     command(cx, "Toggle pin of the tab");
     let pinned = tabs_inside(cx, None, 3);
-    assert!(pinned.iter().all(|tab| tab.size.width < px(MAX_WIDTH)), "{pinned:?}");
+    assert!((pinned[2].right() - narrowed[2].right()).abs() < px(1.), "{pinned:?}");
 
     click(cx, "tab-1-close");
     repaint(cx);
@@ -184,4 +185,35 @@ fn two_strips_side_by_side_give_way_each_in_its_own_group(cx: &mut TestAppContex
             assert!(now.size.width >= px(MIN_WIDTH), "group {group}: {now:?} is under the least width");
         }
     }
+}
+
+#[gpui::test]
+fn a_long_name_is_shown_whole_while_there_is_room(cx: &mut TestAppContext) {
+    cx.set_global(DrawnTabTitles::default());
+    let name = "a note with a name that is much longer than two hundred points of a tab can hold";
+    let file = format!("{name}.md");
+    let fixture = Fixture::new(&[(file.as_str(), "one")]);
+    let (_, cx) = open(cx, &fixture, &[name]);
+    resize(cx, 2000.);
+    assert_eq!(drawn_title(cx, 0).as_ref(), name);
+}
+
+#[gpui::test]
+fn a_long_name_gives_way_before_a_short_one(cx: &mut TestAppContext) {
+    cx.set_global(DrawnTabTitles::default());
+    let long = "a note with a name that is much longer than two hundred points of a tab can hold";
+    let files = [format!("{long}.md"), "Prose.md".to_owned(), "Plan.md".to_owned()];
+    let fixture = Fixture::new(&files.each_ref().map(|file| (file.as_str(), "one")));
+    let (_, cx) = open(cx, &fixture, &[long, "Prose", "Plan"]);
+    resize(cx, 1100.);
+    tabs_inside(cx, None, 3);
+    assert!(drawn_title(cx, 0).ends_with('…'));
+    assert_eq!(drawn_title(cx, 1).as_ref(), "Prose");
+    assert_eq!(drawn_title(cx, 2).as_ref(), "Plan");
+
+    // Every tab is as wide as its name when there is room, and the rest of the strip stays free.
+    resize(cx, 2400.);
+    assert_eq!(drawn_title(cx, 0).as_ref(), long);
+    let last = tab(cx, None, 2);
+    assert!(last.size.width < px(120.), "{last:?}");
 }

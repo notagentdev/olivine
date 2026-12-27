@@ -23,10 +23,6 @@ use crate::reading;
 /// The text a `<details>` without a `<summary>` draws.
 pub(crate) const DETAILS: &str = "Details";
 
-/// The most lines a block may hold. A block that is longer is drawn as its
-/// source: a tag that never closes must not cost a frame.
-const MAX_LINES: usize = 1_000;
-
 /// A run of lines of HTML, and whether it may be drawn without its tags.
 pub(crate) struct Block {
     /// The index of the first line of the block.
@@ -92,10 +88,6 @@ impl Block {
         let mut end = start;
         let mut range = first.range.start..first.range.start;
         while let Some(line) = syntax.lines.get(end).filter(|line| line.kind == LineKind::Html) {
-            if lines.len() >= MAX_LINES {
-                reader.unsupported = true;
-                break;
-            }
             let text = note.get(line.range.clone())?;
             lines.push(reader.line(end, text, line.range.start));
             range.end = line.range.end;

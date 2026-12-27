@@ -75,7 +75,7 @@ fn wikilinks_show_the_first_or_named_view_and_a_missing_name_has_a_diagnostic(cx
     let (ws, cx) = open(cx, &fixture, &["First.md"]);
     assert_eq!(rows(cx, &ws, "First.md"), ["Alpha.md"]);
     bounds(cx, "base-value:string:Alpha.md");
-    assert_eq!(bounds(cx, "base-embed").size.height, px(400.));
+    assert!(bounds(cx, "base-embed").size.height < px(150.), "one row");
     activate(cx, &ws, "Named.md");
     assert_eq!(rows(cx, &ws, "Named.md"), ["Beta.md"]);
     activate(cx, &ws, "Missing.md");
@@ -86,7 +86,7 @@ fn wikilinks_show_the_first_or_named_view_and_a_missing_name_has_a_diagnostic(cx
     fs::write(fixture.root.join("X.base"), TWO_VIEWS.replace("Numbers", "Unknown")).unwrap();
     apply(cx, &ws, vec![VaultEvent::Changed(path("X.base"))]);
     assert_eq!(rows(cx, &ws, "Missing.md"), ["Beta.md"]);
-    assert_eq!(bounds(cx, "base-embed").size.height, px(400.));
+    assert!(bounds(cx, "base-embed").size.height < px(150.), "one row");
 }
 
 #[gpui::test]
@@ -329,4 +329,35 @@ fn insert_command_creates_numbered_bases_beside_the_note_at_its_caret(cx: &mut T
     command(cx);
     assert!(!fixture.root.join("Untitled.base").exists());
     assert_eq!(titles(cx, &ws), ["Host", "X"]);
+}
+
+#[gpui::test]
+fn a_base_in_a_note_is_as_high_as_its_rows_and_the_wheel_scrolls_the_note(cx: &mut TestAppContext) {
+    let names: Vec<String> = (0..40).map(|n| format!("Row {n:02}.md")).collect();
+    for kind in ["table", "list", "cards", "kanban"] {
+        let group = if kind == "kanban" { ", groupBy: {property: file.folder, direction: ASC}" } else { "" };
+        let host = format!(
+            "Host\n\n```base\nfilters: 'file.name.startsWith(\"Row\")'\nviews: [{{type: {kind}, order: [file.name]{group}}}]\n```\n{}",
+            "More\n".repeat(80)
+        );
+        let mut files = vec![("Host.md", host.as_str())];
+        files.extend(names.iter().map(|name| (name.as_str(), "text")));
+        let fixture = Fixture::new(&files);
+        let (_, cx) = open(cx, &fixture, &["Host.md"]);
+        repaint(cx);
+        repaint(cx);
+        let embed = bounds(cx, "base-embed");
+        assert!(embed.size.height > px(500.), "{kind}: {embed:?}");
+        let last = bounds(cx, "base-value:string:Row 39.md");
+        assert!(last.bottom() <= embed.bottom() + px(1.), "{kind}: {last:?} in {embed:?}");
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: point(embed.center().x, embed.top() + px(100.)),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-50.))),
+            modifiers: gpui::Modifiers::none(),
+            touch_phase: gpui::TouchPhase::Moved,
+        });
+        repaint(cx);
+        assert_eq!(bounds(cx, "base-embed").top(), embed.top() - px(50.), "{kind}");
+        assert_eq!(bounds(cx, "base-embed").size, embed.size, "{kind}");
+    }
 }

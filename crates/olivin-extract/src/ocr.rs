@@ -8,9 +8,11 @@ use rten::Model;
 use tempfile::NamedTempFile;
 use ureq::Agent;
 
-use crate::{ExtractError, MAX_BYTES, unreadable};
+use crate::{ExtractError, unreadable};
 
 const MODELS_URL: &str = "https://ocrs-models.s3-accelerate.amazonaws.com/";
+/// More than a model has, in bytes: a longer answer is not the model.
+const MODEL_MAX: u64 = 50 * 1024 * 1024;
 
 pub struct Ocr {
     engine: OcrEngine,
@@ -51,7 +53,7 @@ impl Ocr {
             let body = response.into_body();
             let length = body
                 .content_length()
-                .filter(|len| (1..=MAX_BYTES).contains(len))
+                .filter(|len| (1..=MODEL_MAX).contains(len))
                 .ok_or_else(|| download_error(name, "missing or invalid Content-Length"))?;
             total += length;
             responses.push((name, body));

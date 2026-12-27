@@ -451,6 +451,7 @@ impl Ranked {
         found: &[Candidate<'_>],
         data: &SearchData,
         weights: FieldWeights,
+        budget: &Budget,
     ) -> Scoring {
         let FieldWeights { name, aliases: alias_weight, directory, tags, heading1, heading2, heading3, body } = weights;
         let weights = [name, alias_weight, directory, tags, heading1, heading2, heading3, body].map(f64::from);
@@ -460,7 +461,7 @@ impl Ranked {
         let mut counts = has_index_counts(terms).then(|| vec![0u32; self.slots.len()]);
         let mut frequencies = vec![Frequencies::default(); self.slots.len()];
         let mut touched = Vec::new();
-        let budget = Budget::new();
+        let budget = budget.fresh();
         for term in terms {
             let df = if let Some((lower, variants)) = lexical_term(term) {
                 // Alternatives share one document frequency; only their term frequencies are discounted.

@@ -76,6 +76,7 @@ pub mod workspace;
 pub(crate) mod embeds;
 pub(crate) mod graph_groups;
 pub(crate) mod history;
+mod large_picture;
 mod modal;
 pub(crate) mod settings;
 pub(crate) mod settings_view;

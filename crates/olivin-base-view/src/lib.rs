@@ -60,7 +60,14 @@ pub struct BaseView {
     cards: cards::Cards,
     list: list::Lines,
     board: kanban::Board,
+    /// The view is as high as its content: the note around it scrolls.
+    fit: bool,
 }
+
+/// A view as high as its content draws this many rows of a list whole.
+const FIT_ROWS: usize = 200;
+/// A longer list scrolls in this room.
+const FIT_HEIGHT: gpui::Pixels = px(6000.);
 
 impl BaseView {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
@@ -77,6 +84,31 @@ impl BaseView {
             cards: cards::Cards::default(),
             list: list::Lines::default(),
             board: kanban::Board::default(),
+            fit: false,
+        }
+    }
+
+    /// Makes the view as high as its content, for a note that scrolls around it.
+    pub fn set_fit(&mut self) {
+        self.fit = true;
+    }
+
+    /// The rows of a list: only the ones near the viewport, or all of them in a view as high as its content.
+    fn rows(
+        &self,
+        state: &gpui::ListState,
+        cx: &Context<Self>,
+        row: impl Fn(&Self, usize, &Context<Self>) -> gpui::AnyElement + 'static,
+    ) -> gpui::AnyElement {
+        let count = state.item_count();
+        if self.fit && count <= FIT_ROWS {
+            return div().children((0..count).map(|index| row(self, index, cx))).into_any_element();
+        }
+        let rows = gpui::list(state.clone(), cx.processor(move |this: &mut Self, index, _, cx| row(this, index, cx)));
+        if self.fit {
+            div().h(FIT_HEIGHT).occlude().child(rows.size_full()).into_any_element()
+        } else {
+            rows.size_full().into_any_element()
         }
     }
 

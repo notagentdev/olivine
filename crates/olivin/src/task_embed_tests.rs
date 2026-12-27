@@ -30,7 +30,6 @@ fn tasknotes_filters_use_board_values_and_report_every_unknown_line() {
 fn open<'a>(cx: &'a mut TestAppContext, fixture: &Fixture) -> (Entity<Workspace>, &'a mut VisualTestContext) {
     let (root, cx) = start(cx, fixture, Launch { open: vec!["Host.md".into()], ..opening(fixture) });
     repaint(cx);
-    assert_eq!(bounds(cx, "tasknotes-view").size.height, px(360.));
     (workspace(cx, &root), cx)
 }
 
@@ -66,7 +65,7 @@ fn tasknotes_matrix_drag_and_click_use_the_filtered_task(cx: &mut TestAppContext
 }
 
 fn calendar_click(cx: &mut TestAppContext, view: &str, day: chrono::NaiveDate) {
-    let host = format!("Host\n\n```tasknotes\nview: {view}\nstatus: open\n```\n");
+    let host = format!("Host\n\n```tasknotes\nview: {view}\nstatus: open\n```\n{}", "More\n".repeat(80));
     let task = TASK.replace("title:", &format!("scheduled: {day}\ntitle:"));
     let fixture = Fixture::new(&[("Host.md", &host), ("Task.md", &task)]);
     let (ws, cx) = open(cx, &fixture);
@@ -81,8 +80,10 @@ fn calendar_click(cx: &mut TestAppContext, view: &str, day: chrono::NaiveDate) {
             touch_phase: TouchPhase::Moved,
         });
         repaint(cx);
-        assert!(bounds(cx, &card).center().y < from.y);
-        assert_eq!(bounds(cx, "tasknotes-view"), host);
+        // The calendar shows all of its content: the wheel over it scrolls the note.
+        let moved = bounds(cx, "tasknotes-view").origin.y - host.origin.y;
+        assert!(moved < px(0.));
+        assert_eq!(bounds(cx, &card).center().y - from.y, moved);
     }
     click(cx, &card);
     assert_eq!(active_path(cx, &ws).as_deref(), Some("Task.md"));
@@ -96,4 +97,34 @@ fn tasknotes_calendar_opens_the_task(cx: &mut TestAppContext) {
 #[gpui::test]
 fn tasknotes_agenda_opens_the_task(cx: &mut TestAppContext) {
     calendar_click(cx, "agenda", Local::now().date_naive());
+}
+
+#[gpui::test]
+fn a_task_view_in_a_note_is_as_high_as_its_content(cx: &mut TestAppContext) {
+    let names: Vec<String> = (0..40).map(|n| format!("Task {n:02}.md")).collect();
+    let mut heights = Vec::new();
+    for count in [1, 20, 40] {
+        let mut files = vec![("Host.md", "Host\n\n```tasknotes\nview: kanban\n```\n")];
+        files.extend(names.iter().take(count).map(|name| (name.as_str(), TASK)));
+        let fixture = Fixture::new(&files);
+        let (_, cx) = open(cx, &fixture);
+        repaint(cx);
+        repaint(cx);
+        heights.push(f32::from(bounds(cx, "tasknotes-view").size.height));
+    }
+    let [one, twenty, forty] = heights[..] else { panic!("{heights:?}") };
+    assert!(one < 250. && twenty > 600. && forty > 1.8 * twenty, "{heights:?}");
+}
+
+#[gpui::test]
+fn a_long_task_list_scrolls_in_its_own_room(cx: &mut TestAppContext) {
+    let names: Vec<String> = (0..201).map(|n| format!("Task {n:03}.md")).collect();
+    let mut files = vec![("Host.md", "Host\n\n```tasknotes\nview: kanban\n```\n")];
+    files.extend(names.iter().map(|name| (name.as_str(), TASK)));
+    let fixture = Fixture::new(&files);
+    let (_, cx) = open(cx, &fixture);
+    repaint(cx);
+    repaint(cx);
+    let height = f32::from(bounds(cx, "tasknotes-view").size.height);
+    assert!((200. * 72. ..200. * 72. + 200.).contains(&height), "{height}");
 }

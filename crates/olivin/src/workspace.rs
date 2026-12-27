@@ -156,7 +156,7 @@ use olivin_canvas::{CanvasDoc, NodeType, Shape};
 use olivin_core::{FileKind, GraphData, Link, VaultPath};
 use olivin_editor::{Editor, EditorEvent, EditorOptions, Mode, SuggestKind, VimMode};
 use olivin_graph_view::{GraphView, GraphViewEvent, NodeGroup};
-use olivin_index::{GraphOptions, LinkFormat, LinkIndex, LinkStyle, NewLink, Query};
+use olivin_index::{GraphOptions, LinkFormat, LinkIndex, LinkStyle, NewLink, Query, Stop};
 use olivin_terminal_view::TerminalView;
 use olivin_ui::{self, Theme, theme};
 use olivin_ui::{
@@ -168,7 +168,7 @@ use olivin_whiteboard::{Tool, WhiteboardEvent, WhiteboardView};
 use crate::Change;
 use crate::Session;
 use crate::footnotes::{self, Footnotes, FootnotesEvent};
-use crate::graph_bar::{self, GraphBar, GraphBarEvent, GraphMode, GraphSwitch};
+use crate::graph_bar::{GraphBar, GraphBarEvent, GraphMode, GraphSwitch};
 use crate::graph_groups::{self, GraphFile, GraphGroup, GraphSettings};
 use crate::history::History;
 use crate::keys;
@@ -223,7 +223,7 @@ pub(crate) const FLOAT_GAP: f32 = 8.;
 /// with 4 on each side of it that also take the pointer.
 const SPLITTER_WIDTH: f32 = 9.;
 /// The least width the document keeps while a panel is dragged wider.
-const DOCUMENT_MIN_WIDTH: f32 = 320.;
+const DOCUMENT_MIN_WIDTH: f32 = 40.;
 /// How long after the last change a tab is written to disk.
 const AUTOSAVE: Duration = Duration::from_secs(1);
 /// How long after the last change the outline of the note is worked out again.
@@ -236,8 +236,6 @@ const GRAPH_SEARCH_DELAY: Duration = Duration::from_millis(200);
 const MODAL_TOP: f32 = 96.;
 /// How many commands are promoted after being run from the palette.
 const RECENT_COMMANDS: usize = 5;
-/// How many files the quick switcher is offered at most.
-const SWITCHER_LIMIT: usize = 50;
 
 /// What the workspace tells the rest of the app.
 pub enum WorkspaceEvent {
@@ -549,6 +547,12 @@ pub struct Workspace {
     graph_matches: BTreeSet<String>,
     /// Bumped by every key, so only the last search reaches the graph.
     graph_search_job: u64,
+    /// Ends the search of the graph that runs, when a newer one takes its place.
+    graph_search_stop: Stop,
+    /// The nodes of the groups whose term has a regular expression, by term: they
+    /// are searched off the main thread.
+    graph_group_found: HashMap<String, Vec<String>>,
+    graph_group_stop: Stop,
     /// The file of those settings, and whether a write is waiting.
     graph_file: GraphFile,
     /// The graph's node menu, while it is on screen.
@@ -835,6 +839,9 @@ impl Workspace {
             graph_applied: String::new(),
             graph_matches: BTreeSet::new(),
             graph_search_job: 0,
+            graph_search_stop: Stop::default(),
+            graph_group_found: HashMap::new(),
+            graph_group_stop: Stop::default(),
             graph_file,
             graph_menu: None,
             graph_mode: GraphMode::Vault,
@@ -1481,6 +1488,7 @@ impl Workspace {
     fn set_graph_view(&mut self, view: &Entity<GraphView>, graph: GraphData, cx: &mut Context<Self>) {
         self.graph_key = Some(self.current_graph_key());
         self.graph_counts = (graph.nodes.len(), graph.edges.len());
+        self.search_groups(cx);
         let groups = self.group_nodes(cx);
         #[cfg(test)]
         {
@@ -1546,6 +1554,8 @@ impl Workspace {
         self.graph_settings.term = term.clone();
         self.graph_search_job += 1;
         let job = self.graph_search_job;
+        std::mem::take(&mut self.graph_search_stop).stop();
+        let stop = self.graph_search_stop.clone();
         self.graph_saved(cx);
         if term.is_empty() {
             self.graph_applied.clear();
@@ -1565,7 +1575,11 @@ impl Workspace {
                 .background_executor()
                 .spawn(async move {
                     let query = Query::parse(&term);
-                    index.matching(&query).iter().map(|path| path.as_str().to_string()).collect::<BTreeSet<String>>()
+                    index
+                        .matching_until(&query, &stop)
+                        .iter()
+                        .map(|path| path.as_str().to_string())
+                        .collect::<BTreeSet<String>>()
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -1645,7 +1659,7 @@ impl Workspace {
                 }
             }
             GraphBarEvent::Mode(mode) => self.graph_mode = *mode,
-            GraphBarEvent::Depth(depth) => self.graph_depth = (*depth).clamp(1, graph_bar::DEPTH_MAX),
+            GraphBarEvent::Depth(depth) => self.graph_depth = (*depth).max(1),
             GraphBarEvent::Search(term) => return self.graph_searched(term.clone(), cx),
             GraphBarEvent::Arrows(on) => self.graph_settings.display.arrows = *on,
             GraphBarEvent::Value(knob, value) => {
@@ -1704,6 +1718,52 @@ impl Workspace {
 
     /// Works out the nodes of every group again and gives them to the graph view.
     fn set_groups(&mut self, cx: &mut Context<Self>) {
+        self.search_groups(cx);
+        self.show_groups(cx);
+    }
+
+    /// Searches the groups whose term has a regular expression off the main thread
+    /// and shows their nodes when they are found; until then the last ones stay.
+    fn search_groups(&mut self, cx: &mut Context<Self>) {
+        std::mem::take(&mut self.graph_group_stop).stop();
+        let queries: HashMap<String, Query> = self
+            .graph_settings
+            .groups
+            .iter()
+            .map(|group| (group.query.clone(), Query::parse(&group.query)))
+            .filter(|(_, query)| query.has_expression())
+            .collect();
+        self.graph_group_found.retain(|term, _| queries.contains_key(term));
+        if queries.is_empty() {
+            return;
+        }
+        let stop = self.graph_group_stop.clone();
+        let (index, files) = (self.session.matching_index(), self.session.file_paths().to_vec());
+        let search = stop.clone();
+        let found = cx.background_executor().spawn(async move {
+            let nodes = |query| {
+                crate::session::matching_until(&index, &files, query, &search)
+                    .iter()
+                    .map(|path| path.as_str().to_owned())
+                    .collect()
+            };
+            queries.iter().map(|(term, query)| (term.clone(), nodes(query))).collect()
+        });
+        cx.spawn(async move |this, cx| {
+            let found = found.await;
+            this.update(cx, |this, cx| {
+                if !stop.is_stopped() {
+                    this.graph_group_found = found;
+                    this.show_groups(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Gives the graph view the nodes of every group.
+    fn show_groups(&mut self, cx: &mut Context<Self>) {
         let Some(index) = self.index_of(&Target::Graph) else { return };
         let Some(Tab { kind: TabKind::Graph(view), .. }) = self.tabs.get(index) else { return };
         let view = view.clone();
@@ -1717,16 +1777,16 @@ impl Workspace {
         self.graph_settings
             .groups
             .iter()
-            .map(|group| NodeGroup {
-                color: theme.hue(group.hue),
-                ids: self
-                    .session
-                    .matching(&Query::parse(&group.query))
-                    .iter()
-                    .map(|path| path.as_str().to_string())
-                    .collect(),
-            })
+            .map(|group| NodeGroup { color: theme.hue(group.hue), ids: self.group_ids(&group.query) })
             .collect()
+    }
+
+    fn group_ids(&self, term: &str) -> Vec<String> {
+        let query = Query::parse(term);
+        if query.has_expression() {
+            return self.graph_group_found.get(term).cloned().unwrap_or_default();
+        }
+        self.session.matching(&query).iter().map(|path| path.as_str().to_string()).collect()
     }
 
     /// Flips between the whole vault and the note in the centre.
@@ -2139,7 +2199,7 @@ impl Workspace {
             && switcher.read(cx).is_quick()
         {
             let query = switcher.read(cx).query(cx);
-            let matches = self.session.switcher_matches(&query, SWITCHER_LIMIT);
+            let matches = self.session.switcher_matches(&query, usize::MAX);
             switcher.update(cx, |switcher, cx| switcher.set_matches(matches, cx));
         }
         if let Some(view) = &self.settings_view {
@@ -2152,7 +2212,7 @@ impl Workspace {
     }
 
     fn apply_font_size(&mut self, size: u32, cx: &mut Context<Self>) {
-        self.font_size = size.clamp(settings::MIN_FONT_SIZE, settings::MAX_FONT_SIZE);
+        self.font_size = size.max(settings::MIN_FONT_SIZE);
         let scale = self.note_scale();
         for tab in &self.tabs {
             if let TabKind::Note(view) = &tab.kind {
@@ -2189,7 +2249,7 @@ impl Workspace {
     /// Gives every open note the strict line breaks and the width of a tab.
     fn apply_line_settings(&mut self, strict: bool, width: u8, cx: &mut Context<Self>) {
         self.strict_line_breaks = strict;
-        self.indent_visual_width = width.clamp(settings::MIN_INDENT_WIDTH, settings::MAX_INDENT_WIDTH);
+        self.indent_visual_width = width.max(settings::MIN_INDENT_WIDTH);
         let width = self.indent_visual_width;
         for tab in &self.tabs {
             if let TabKind::Note(view) = &tab.kind {
@@ -2808,7 +2868,7 @@ impl Workspace {
     fn switcher_event(&mut self, event: &SwitcherEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             SwitcherEvent::Query(text) => {
-                let matches = self.session.switcher_matches(text, SWITCHER_LIMIT);
+                let matches = self.session.switcher_matches(text, usize::MAX);
                 if let Some(switcher) = self.switcher.clone() {
                     switcher.update(cx, |switcher, cx| switcher.set_matches(matches, cx));
                 }

@@ -439,9 +439,6 @@ fn with_changes(event: Event, changes: Vec<Change>, before: bool) -> Vec<Event> 
     if before { vec![Event::Changed(changes), event] } else { vec![event, Event::Changed(changes)] }
 }
 
-/// The largest file a `Change` reads.
-const MAX_FILE: u64 = 16 * 1024 * 1024;
-
 /// One line through the translation. The files it names are read first, without the lock that `send` and
 /// `answer` on the main thread need; the pictures it gives are written after it.
 fn translate(state: &Mutex<Box<dyn Driver>>, home: Option<&Home>, line: &str) -> (Vec<Event>, Vec<String>) {
@@ -458,19 +455,27 @@ fn translate(state: &Mutex<Box<dyn Driver>>, home: Option<&Home>, line: &str) ->
     (events, writes)
 }
 
-/// The text of a regular file of 16 MB at most; a pipe, a device or a larger file gives nothing.
+/// How much of a file is looked at to tell a film or a disk image from a text before all of it is read.
+const PROBE: usize = 8 * 1024;
+
+/// The text of a regular file; a pipe, a device or a file that is no text gives nothing.
 pub(crate) fn read_regular(path: &Path) -> Option<String> {
-    let regular = |meta: std::fs::Metadata| meta.is_file() && meta.len() <= MAX_FILE;
-    if !std::fs::metadata(path).is_ok_and(regular) {
+    if !std::fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
         return None;
     }
-    let file = std::fs::File::open(path).ok()?;
-    if !file.metadata().is_ok_and(regular) {
+    let mut file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok().filter(std::fs::Metadata::is_file)?;
+    let mut bytes = Vec::new();
+    Read::by_ref(&mut file).take(PROBE as u64).read_to_end(&mut bytes).ok()?;
+    // A character may be cut at the end of the probe: that is no error of the text.
+    if std::str::from_utf8(&bytes).is_err_and(|error| error.error_len().is_some())
+        || (meta.len() > 1024 * 1024 && bytes.contains(&0))
+    {
         return None;
     }
-    let mut text = String::new();
-    file.take(MAX_FILE).read_to_string(&mut text).ok()?;
-    Some(text)
+    // The file may have grown since: what it had is enough.
+    file.take(meta.len().saturating_sub(bytes.len() as u64)).read_to_end(&mut bytes).ok()?;
+    String::from_utf8(bytes).ok()
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

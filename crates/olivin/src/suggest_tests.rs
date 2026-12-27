@@ -61,7 +61,24 @@ fn answers_cover_link_alias_heading_block_tag_and_command() {
 }
 
 #[test]
-fn link_answers_are_capped() {
+fn a_block_is_offered_with_its_whole_first_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let line = "a long line of words ".repeat(20);
+    write(dir.path(), "Note.md", &line);
+    let session = Session::load(dir.path()).unwrap().0;
+    let rows = Cache::default().answer(
+        &session,
+        &path("Note.md"),
+        &SuggestRequest { kind: SuggestKind::Block { target: String::new() }, query: String::new() },
+        &[],
+        NewLink::default(),
+        |p| session.read_note(p).ok(),
+    );
+    assert_eq!(rows[0].label, line.trim());
+}
+
+#[test]
+fn every_matching_file_is_offered_for_a_link() {
     let dir = tempfile::tempdir().unwrap();
     for i in 0..200 {
         write(dir.path(), &format!("match{i}.md"), "");
@@ -76,7 +93,7 @@ fn link_answers_are_capped() {
         NewLink::default(),
         |_| None,
     );
-    assert_eq!(rows.len(), 50);
+    assert_eq!(rows.len(), 200);
 }
 
 #[gpui::test]

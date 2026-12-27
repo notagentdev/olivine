@@ -16,6 +16,8 @@ mod board_tests;
 
 type Note = (VaultPath, TaskNote);
 const ORDER: &str = "tasknotes_manual_order";
+/// A board as high as its content draws this many rows of a list whole; a longer list scrolls in this room.
+const FIT_ROWS: usize = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Layout {
@@ -307,6 +309,8 @@ pub struct TaskBoard {
     pending: Vec<Note>,
     undo: Vec<(Note, TaskNote)>,
     inline: bool,
+    /// The board is as high as its content: the note around it scrolls.
+    pub fit: bool,
 }
 impl EventEmitter<TaskEvent> for TaskBoard {}
 impl Focusable for TaskBoard {
@@ -343,6 +347,7 @@ impl TaskBoard {
             pending: vec![],
             undo: vec![],
             inline: true,
+            fit: false,
         };
         board.set_notes(notes, today, cx);
         board
@@ -1237,7 +1242,14 @@ impl TaskBoard {
         };
         let scroll = self.scrolls.get(&key).cloned().unwrap_or_default();
         let handle = scroll.0.borrow().base_handle.clone();
-        let virtualized = items.len() >= if card { 30 } else { 100 };
+        let virtualized = items.len()
+            > if self.fit {
+                FIT_ROWS
+            } else if card {
+                29
+            } else {
+                99
+            };
         if self.reveal
             && let Some(cursor) = &self.cursor
             && let Some(i) = items.iter().position(|item| matches!(item,Item::Task(r) if r==cursor))
@@ -1278,7 +1290,7 @@ impl TaskBoard {
         } else {
             50.
         };
-        d.flex_1()
+        d.map(|d| if self.fit { d.flex_none().h(px(height * FIT_ROWS as f32)).occlude() } else { d.flex_1() })
             .overflow_hidden()
             .child(
                 uniform_list("virtual", items.len(), move |range, _, cx| {
@@ -1351,7 +1363,7 @@ impl TaskBoard {
                 .flex()
                 .gap(px(12.))
                 .when(o.lane.is_none(), |d| d.flex_1().min_h_0())
-                .when(o.lane.is_some(), |d| d.flex_none().h(px(f32::from(o.lane_height.clamp(300, 1200)))));
+                .when(o.lane.is_some(), |d| d.flex_none().h(px(f32::from(o.lane_height))));
             for column in &self.columns {
                 let cell = Cell { column: column.clone(), lane: lane.clone() };
                 let closed = self.closed(o.group, column);
@@ -1361,7 +1373,7 @@ impl TaskBoard {
                     .flex_none()
                     .flex()
                     .flex_col()
-                    .w(px(if closed { 40. } else { f32::from(o.width.clamp(200, 500)) }))
+                    .w(px(if closed { 40. } else { f32::from(o.width) }))
                     .child(self.head(cell.clone(), false, self.count(column), cx));
                 let target = Target::Cell(cell.clone());
                 if !closed {

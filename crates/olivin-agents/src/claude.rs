@@ -9,8 +9,8 @@ use serde_json::{Map, Value, json};
 
 use crate::picture;
 use crate::{
-    AgentError, Answer, Ask, Change, Command, Doing, Event, Image, Model, OUTPUT_MAX, Question, QuestionOption,
-    Request, Rights, StartOptions, StepKind, TurnEnd,
+    AgentError, Answer, Ask, Change, Command, Doing, Event, Image, Model, Question, QuestionOption, Request, Rights,
+    StartOptions, StepKind, TurnEnd,
 };
 
 /// The lines the drivers had before the widgets, then the guide to them.
@@ -467,8 +467,7 @@ impl Claude {
     }
 }
 
-/// What a step has written, for `Event::Output`: without the control sequences of a terminal, its last
-/// `OUTPUT_MAX` bytes at most, cut at a character boundary.
+/// What a step has written, for `Event::Output`: without the control sequences of a terminal.
 pub(crate) fn output_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -506,11 +505,7 @@ pub(crate) fn output_text(text: &str) -> String {
             char => out.push(char),
         }
     }
-    let mut start = out.len().saturating_sub(OUTPUT_MAX);
-    while !out.is_char_boundary(start) {
-        start += 1;
-    }
-    out.split_off(start)
+    out
 }
 
 /// The text of a `tool_result` block: a string, or text blocks.

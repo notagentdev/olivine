@@ -56,10 +56,10 @@ fn a_tab_has_two_click_boundaries_and_one_selected_byte(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn tab_width_clamps_and_reshapes_once(cx: &mut TestAppContext) {
+fn any_tab_width_from_one_is_taken_and_reshapes_once(cx: &mut TestAppContext) {
     let (view, cx) = open("one\ttwo", cx);
     assert_eq!(view.read_with(cx, |editor, _| editor.tab_width()), 4);
-    for (requested, width, shapes) in [(0, 1, 1), (200, 16, 1), (16, 16, 0)] {
+    for (requested, width, shapes) in [(0, 1, 1), (200, 200, 1), (200, 200, 0)] {
         timing::take();
         view.update(cx, |editor, cx| editor.set_tab_width(requested, cx));
         paint(&view, cx);

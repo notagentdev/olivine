@@ -118,6 +118,16 @@ fn global_choices_validation_and_templates(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn every_template_is_offered(cx: &mut TestAppContext) {
+    let (form, cx) = setup(cx);
+    let names = (0..30).map(|n| format!("Template {n}")).collect();
+    cx.update(|_, app| form.update(app, |f, cx| f.set_templates(names, cx)));
+    click(&form, cx, TEMPLATE);
+    paint(&form, cx);
+    assert!(cx.debug_bounds("template-29").is_some());
+}
+
+#[gpui::test]
 fn priorities_reorder_edit_remove_and_cancel(cx: &mut TestAppContext) {
     let (form, cx) = setup(cx);
     for tag in ["a", "b"] {

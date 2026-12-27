@@ -1161,6 +1161,11 @@ fn the_note_graph_shows_the_centre_and_the_depth(cx: &mut TestAppContext) {
     assert_eq!(graph_ids(cx, &workspace), ["a.md", "b.md", "c.md", "d.md"]);
     click(cx, "graph-depth-3");
     assert_eq!(graph_ids(cx, &workspace), ["a.md", "b.md", "c.md", "d.md"]);
+    for _ in 0..4 {
+        click(cx, "graph-depth-more");
+    }
+    bounds(cx, "graph-depth-7");
+    assert_eq!(cx.read(|app| workspace.read(app).graph_bar_for_test().read(app).depth_for_test()), 7);
 
     // Another note in front moves the centre; the graph follows once shown.
     click(cx, "graph-depth-1");
@@ -2465,16 +2470,23 @@ fn the_left_splitter_resizes_the_sidebar(cx: &mut TestAppContext) {
     assert_eq!(bounds(cx, "header-left").size.width, header + px(100.), "the header comes along");
     assert_eq!(bounds(cx, "splitter-left").center().x, splitter.x + px(100.));
 
-    // The panel keeps its least width, and the document its own.
+    // The user makes the panel and the document as narrow as they want, down to what can still be grabbed.
     cx.simulate_resize(size(px(1000.), px(800.)));
     repaint(cx);
     let splitter = bounds(cx, "splitter-left").center();
-    drag(cx, splitter, point(px(60.), splitter.y));
-    assert_eq!(panel_widths(cx, &workspace), (180, 240));
+    drag(cx, splitter, point(splitter.x - px(260.), splitter.y));
+    assert_eq!(panel_widths(cx, &workspace), (100, 240));
     let splitter = bounds(cx, "splitter-left").center();
-    drag(cx, splitter, point(px(900.), splitter.y));
-    assert_eq!(panel_widths(cx, &workspace), (378, 240), "the document keeps 320");
-    assert_eq!(document_width(cx), px(320.));
+    drag(cx, splitter, point(px(60.), splitter.y));
+    assert_eq!(panel_widths(cx, &workspace), (40, 240));
+    let splitter = bounds(cx, "splitter-left").center();
+    drag(cx, splitter, point(splitter.x + px(498.), splitter.y));
+    assert_eq!(panel_widths(cx, &workspace), (538, 240));
+    repaint(cx);
+    assert_eq!(document_width(cx), px(160.), "the document stays as narrow as the user made it");
+    let splitter = bounds(cx, "splitter-left").center();
+    drag(cx, splitter, point(px(990.), splitter.y));
+    assert_eq!(document_width(cx), px(40.));
 
     // A double click gives the panel its default width back.
     double_click(cx, "splitter-left");
@@ -2504,11 +2516,10 @@ fn the_right_splitter_resizes_the_links_panel(cx: &mut TestAppContext) {
     repaint(cx);
     let splitter = bounds(cx, "splitter-right").center();
     drag(cx, splitter, point(px(990.), splitter.y));
-    assert_eq!(panel_widths(cx, &workspace), (260, 180), "the panel keeps its least width");
+    assert_eq!(panel_widths(cx, &workspace), (260, 40));
     let splitter = bounds(cx, "splitter-right").center();
     drag(cx, splitter, point(px(100.), splitter.y));
-    assert_eq!(panel_widths(cx, &workspace), (260, 358), "the document keeps 320");
-    assert_eq!(document_width(cx), px(320.));
+    assert_eq!(document_width(cx), px(40.));
 
     double_click(cx, "splitter-right");
     repaint(cx);
@@ -2562,7 +2573,7 @@ fn a_panel_is_as_wide_as_the_user_wants_and_gives_way_in_a_narrow_window(cx: &mu
     cx.simulate_resize(size(px(1000.), px(800.)));
     repaint(cx);
     let (left, from, to) = shown(cx);
-    assert_eq!(from - left, px(320.), "the document keeps its least width");
+    assert_eq!(from - left, px(40.), "the document keeps its least width");
     assert!(px(1000.) - to >= px(180.));
     assert_eq!(panel_widths(cx, &ws), (260, 1140), "the width of the user is kept");
 
@@ -2675,4 +2686,22 @@ fn an_opened_note_gets_what_its_embeds_show(cx: &mut TestAppContext) {
     cx.simulate_input("![[doc.pdf#page=3&height=375]] ");
     repaint(cx);
     assert!(matches!(embeds(cx, &workspace).first(), Some(Embed::View(view)) if view.height == gpui::px(375.)));
+}
+
+#[gpui::test]
+fn the_quick_switcher_and_the_palette_offer_every_match(cx: &mut TestAppContext) {
+    let names: Vec<String> = (0..120).map(|i| format!("match{i:03}.md")).collect();
+    let files: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), "")).collect();
+    let fixture = Fixture::new(&files);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let workspace = workspace(cx, &root);
+    cx.simulate_keystrokes("secondary-o");
+    repaint(cx);
+    cx.simulate_input("match");
+    repaint(cx);
+    assert_eq!(cx.read(|app| workspace.read(app).switcher_for_test().unwrap().read(app).count_for_test()), 120);
+    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("secondary-p");
+    repaint(cx);
+    assert!(cx.read(|app| workspace.read(app).palette_for_test().unwrap().read(app).rows_for_test().len()) > 50);
 }

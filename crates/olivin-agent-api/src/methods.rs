@@ -310,7 +310,11 @@ const METHODS: &[Method] = &[
         name: "web.snapshot",
         access: Access::Control,
         summary: "Read a web page as an outline with element refs",
-        params: &[PAGE, param("full", ParamKind::Flag, false, None, "Also headings, list items, cells and regions")],
+        params: &[
+            PAGE,
+            param("full", ParamKind::Flag, false, None, "Also headings, list items, cells and regions"),
+            param("from", ParamKind::Integer, false, None, "Element to start with: the `next` of the answer before"),
+        ],
     },
     Method {
         name: "web.click",

@@ -56,7 +56,7 @@ impl Workspace {
         let workspace = cx.weak_entity();
         let view =
             cx.new(|_| TaskEmbed { workspace, block: parse(source), tab: None, scroll: gpui::ScrollHandle::new() });
-        HostView { view: view.into(), height: px(360.) }
+        HostView { view: view.into(), height: px(360.), fit: Some(px(0.)) }
     }
 }
 

@@ -199,16 +199,16 @@ fn math_after_a_line_break_reserves_its_width_on_the_new_row(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn oversized_formulas_show_an_error_without_typesetting(cx: &mut TestAppContext) {
-    let source = format!("before\n$$\n{}\n$$", "x".repeat(16_385));
+fn a_formula_of_more_than_16_kilobytes_is_typeset(cx: &mut TestAppContext) {
+    let source = format!("before\n$$\n{}x\n$$", "x + ".repeat(4_200));
     let (view, cx) = open(&source, cx);
     settle(&view, cx);
     view.read_with(cx, |editor, _| {
         let layout = editor.layout.borrow();
-        assert_eq!(layout.math_error(3).unwrap(), "Formula is too long to typeset");
+        assert!(layout.math_error(3).is_none());
         assert_eq!(editor.text(), source);
     });
-    assert_eq!(counts(&view, cx), (0, 0));
+    assert_eq!(counts(&view, cx).0, 1);
 }
 
 #[gpui::test]

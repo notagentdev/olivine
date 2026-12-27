@@ -6,9 +6,6 @@ use unicode_segmentation::GraphemeCursor;
 
 use crate::carets::{self, Caret};
 
-/// How many undo steps are kept.
-pub const MAX_UNDO: usize = 200;
-
 /// One replacement, at its offset when the edit was made.
 #[derive(Clone, Debug)]
 struct Change {
@@ -261,9 +258,6 @@ impl Buffer {
     fn push_undo(&mut self, caret: Caret) {
         self.insert_undo = self.insert_undo.map(|_| true);
         self.undo.push(Step { changes: Vec::new(), anchor: caret.anchor, head: caret.head });
-        if self.undo.len() > MAX_UNDO {
-            self.undo.remove(0);
-        }
         self.redo.clear();
     }
 
@@ -761,15 +755,15 @@ mod tests {
     }
 
     #[test]
-    fn undo_is_capped() {
+    fn every_edit_can_be_undone() {
         let mut buffer = buffer("");
-        for _ in 0..(MAX_UNDO + 50) {
+        for _ in 0..1_000 {
             buffer.move_to(buffer.text().len(), false);
             assert!(buffer.insert("x"));
         }
-        assert_eq!(buffer.undo_depth(), MAX_UNDO);
+        assert_eq!(buffer.undo_depth(), 1_000);
         while buffer.undo() {}
-        assert_eq!(buffer.text().len(), 50);
+        assert_eq!(buffer.text(), "");
     }
 
     #[test]
@@ -1026,7 +1020,8 @@ mod tests {
     fn history_retains_only_the_replaced_bytes() {
         let note = "x".repeat(32_768);
         let mut buffer = buffer(&note);
-        for _ in 0..MAX_UNDO {
+        const STEPS: usize = 200;
+        for _ in 0..STEPS {
             buffer.move_to(1, false);
             assert!(buffer.insert("a"));
         }
@@ -1039,8 +1034,8 @@ mod tests {
         let payload = |steps: &[Step]| {
             steps.iter().flat_map(|step| &step.changes).map(|change| change.old.len() + change.new.len()).sum::<usize>()
         };
-        assert_eq!(buffer.undo_depth(), MAX_UNDO);
-        assert_eq!(payload(&buffer.undo), MAX_UNDO + 2);
+        assert_eq!(buffer.undo_depth(), STEPS + 1);
+        assert_eq!(payload(&buffer.undo), STEPS + 3);
         assert!(buffer.undo());
         assert_eq!(payload(&buffer.redo), 3);
         assert_eq!(buffer.cursor(), 2);

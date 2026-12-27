@@ -1,8 +1,5 @@
 //! Where the user has been: what back and forward walk through.
 
-/// How many places are remembered; the oldest is forgotten first.
-const LIMIT: usize = 100;
-
 pub(crate) struct History<T> {
     places: Vec<T>,
     /// The place in view, an index into `places`.
@@ -28,9 +25,6 @@ impl<T: PartialEq> History<T> {
         let keep = self.at.map_or(0, |at| at.saturating_add(1));
         self.places.truncate(keep);
         self.places.push(place);
-        if self.places.len() > LIMIT {
-            self.places.remove(0);
-        }
         self.at = self.places.len().checked_sub(1);
     }
 
@@ -117,14 +111,13 @@ mod tests {
     }
 
     #[test]
-    fn the_oldest_place_falls_out_when_the_list_is_full() {
+    fn every_place_is_remembered() {
         let mut history = History::new();
-        for number in 0..LIMIT + 5 {
+        for number in 0..500 {
             history.push(number);
         }
-        assert_eq!(history.back(), Some(&(LIMIT + 3)));
-        for _ in 0..LIMIT {
-            history.back();
+        for number in (0..499).rev() {
+            assert_eq!(history.back(), Some(&number));
         }
         assert!(!history.can_back());
     }

@@ -161,8 +161,9 @@ impl Default for Camera {
 }
 
 impl Camera {
-    pub const MIN_ZOOM: f32 = 0.02;
-    pub const MAX_ZOOM: f32 = 8.0;
+    /// The zooms between which places and letters can still be computed and drawn.
+    pub const MIN_ZOOM: f32 = 0.001;
+    pub const MAX_ZOOM: f32 = 64.0;
 
     pub fn world_to_view(&self, world: Vec2, viewport: Vec2) -> Vec2 {
         (world - self.center) * self.zoom + viewport * 0.5
@@ -230,6 +231,19 @@ mod tests {
         camera.zoom_about(anchor, viewport, 1000.0);
         assert_eq!(camera.zoom, Camera::MAX_ZOOM);
         assert!(close(camera.world_to_view(world, viewport), anchor));
+    }
+
+    #[test]
+    fn the_zoom_goes_past_8_and_below_2_percent() {
+        let viewport = Vec2::new(800.0, 600.0);
+        let mut camera = Camera::default();
+        camera.zoom_about(Vec2::ZERO, viewport, 32.0);
+        assert_eq!(camera.zoom, 32.0);
+        camera.zoom_about(Vec2::ZERO, viewport, 0.005 / 32.0);
+        assert!((camera.zoom - 0.005).abs() < 1e-6);
+        // A board of 100,000 units fits whole.
+        camera.fit(Rect::new(Vec2::ZERO, Vec2::new(100_000.0, 100.0)), viewport, 0.0);
+        assert!(camera.visible_world(viewport).width() >= 99_999.0);
     }
 
     #[test]

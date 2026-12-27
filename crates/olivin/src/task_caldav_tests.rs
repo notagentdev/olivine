@@ -369,3 +369,16 @@ fn a_renamed_note_keeps_its_link_unless_two_notes_could_be_it() {
         put.starts_with("PUT /tasks/item.ics") && put.contains("if-match: \"a\"") && put.contains("SUMMARY:Renamed")
     );
 }
+
+#[test]
+fn a_listing_of_more_than_16_mb_syncs() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let sync = fixture(&dir, &listener);
+    let (status, body) = listing("one", "Original");
+    let long = body.replace("</multistatus>", &format!("{}</multistatus>", " ".repeat(17 * 1024 * 1024)));
+    let server = serve(listener, vec![(status, long)]);
+    assert_eq!(run(&sync), Ok(vec![]));
+    assert!(sync.vault.read(&VaultPath::new("Tasks/Original.md").unwrap()).is_ok());
+    server.join().unwrap();
+}
