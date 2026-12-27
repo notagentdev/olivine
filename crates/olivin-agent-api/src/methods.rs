@@ -86,7 +86,26 @@ pub struct Method {
     pub params: &'static [Param],
 }
 
-pub const EVENT_KINDS: &[&str] = &["file.created", "file.changed", "file.deleted", "file.renamed", "tab.active"];
+pub const EVENT_KINDS: &[&str] = &[
+    "file.created",
+    "file.changed",
+    "file.deleted",
+    "file.renamed",
+    "tab.active",
+    "task.created",
+    "task.updated",
+    "task.deleted",
+    "task.completed",
+    "task.archived",
+    "task.unarchived",
+    "task.instance_completed",
+    "task.instance_skipped",
+    "time.started",
+    "time.stopped",
+    "pomodoro.started",
+    "pomodoro.completed",
+    "pomodoro.interrupted",
+];
 
 const fn param(
     name: &'static str,
@@ -96,6 +115,15 @@ const fn param(
     summary: &'static str,
 ) -> Param {
     Param { name, kind, required, resource, summary }
+}
+
+const TASK: Param = param("path", ParamKind::Text, true, Some(Resource::Path), "Path of the task note");
+const ANY_TASK: Param = param("path", ParamKind::Text, false, Some(Resource::Path), "Path of a task note");
+const DAY: Param = param("date", ParamKind::Text, false, None, "Day as YYYY-MM-DD");
+const TEXT: Param = param("text", ParamKind::Text, true, None, "A task in words");
+
+const fn task(name: &'static str, access: Access, summary: &'static str, params: &'static [Param]) -> Method {
+    Method { name, access, summary, params }
 }
 
 const PAGE: Param = param("url", ParamKind::Text, true, Some(Resource::Url), "Address of the page");
@@ -397,6 +425,109 @@ const METHODS: &[Method] = &[
             param("value", ParamKind::Json, true, None, "Setting value"),
         ],
     },
+    task(
+        "tasks.list",
+        Access::Read,
+        "List task notes",
+        &[
+            param("limit", ParamKind::Integer, false, None, "Most tasks to return"),
+            param("offset", ParamKind::Integer, false, None, "Tasks to leave out first"),
+        ],
+    ),
+    task(
+        "tasks.query",
+        Access::Read,
+        "Query tasks in the Tasks language or with a TaskNotes filter",
+        &[
+            param("source", ParamKind::Text, false, None, "Query of the Tasks language"),
+            param("filter", ParamKind::Json, false, None, "TaskNotes filter group"),
+        ],
+    ),
+    task("tasks.get", Access::Read, "Read one task note with its body", &[TASK]),
+    task(
+        "tasks.create",
+        Access::Write,
+        "Create a task note",
+        &[param("task", ParamKind::Json, true, None, "Fields as TaskNotes names them, title required")],
+    ),
+    task(
+        "tasks.capture",
+        Access::Write,
+        "Create a task note from words",
+        &[
+            TEXT,
+            param("literal", ParamKind::Flag, false, None, "Take the text as the title"),
+            param("task", ParamKind::Json, false, None, "Fields that win over the words"),
+        ],
+    ),
+    task("tasks.parse", Access::Read, "Parse words to a task without writing", &[TEXT]),
+    task(
+        "tasks.update",
+        Access::Write,
+        "Change fields of a task note",
+        &[TASK, param("task", ParamKind::Json, true, None, "Fields to change; null clears")],
+    ),
+    task("tasks.delete", Access::Write, "Delete a task note", &[TASK]),
+    task("tasks.toggle", Access::Write, "Move a task to its next status", &[TASK]),
+    task("tasks.archive", Access::Write, "Archive or restore a task note", &[TASK]),
+    task("tasks.complete", Access::Write, "Complete one instance of a recurring task", &[TASK, DAY]),
+    task("tasks.materialize", Access::Write, "Create the note of one occurrence", &[TASK, DAY]),
+    task("tasks.relations", Access::Read, "Projects, subtasks and dependencies of a task", &[TASK]),
+    task(
+        "tasks.start",
+        Access::Write,
+        "Start time tracking",
+        &[TASK, param("description", ParamKind::Text, false, None, "What the time is for")],
+    ),
+    task("tasks.stop", Access::Write, "Stop time tracking", &[ANY_TASK]),
+    task("tasks.status", Access::Read, "Running time tracking, or the time of one task", &[ANY_TASK]),
+    task(
+        "tasks.summary",
+        Access::Read,
+        "Tracked time of a period",
+        &[
+            param("period", ParamKind::Text, false, None, "today, week, month or all"),
+            param("from", ParamKind::Text, false, None, "First day"),
+            param("to", ParamKind::Text, false, None, "Last day"),
+        ],
+    ),
+    task(
+        "tasks.pomodoro_start",
+        Access::Write,
+        "Start or go on with a Pomodoro",
+        &[ANY_TASK, param("duration", ParamKind::Integer, false, None, "Minutes")],
+    ),
+    task("tasks.pomodoro_pause", Access::Write, "Pause the Pomodoro", &[]),
+    task("tasks.pomodoro_resume", Access::Write, "Resume a paused Pomodoro", &[]),
+    task("tasks.pomodoro_stop", Access::Write, "Stop the Pomodoro", &[]),
+    task(
+        "tasks.pomodoro_break",
+        Access::Write,
+        "Start a break",
+        &[param("long", ParamKind::Flag, false, None, "The long break")],
+    ),
+    task("tasks.pomodoro_status", Access::Read, "State of the Pomodoro", &[]),
+    task(
+        "tasks.pomodoro_sessions",
+        Access::Read,
+        "Past Pomodoro sessions",
+        &[param("limit", ParamKind::Integer, false, None, "Most sessions"), DAY],
+    ),
+    task("tasks.pomodoro_stats", Access::Read, "Pomodoro statistics of a day", &[DAY]),
+    task("tasks.calendars", Access::Read, "Connected calendars and subscriptions", &[]),
+    task(
+        "tasks.events",
+        Access::Read,
+        "Events of the calendars",
+        &[
+            param("start", ParamKind::Text, false, None, "First day or time"),
+            param("end", ParamKind::Text, false, None, "Last day or time"),
+        ],
+    ),
+    task("tasks.model", Access::Read, "Statuses, priorities and fields of task notes", &[]),
+    task("tasks.stats", Access::Read, "Counts of tasks", &[]),
+    task("tasks.filters", Access::Read, "Values a filter can ask for", &[]),
+    task("tasks.bases", Access::Write, "Write the default Base files of task notes", &[]),
     Method {
         name: "events.subscribe",
         access: Access::Read,

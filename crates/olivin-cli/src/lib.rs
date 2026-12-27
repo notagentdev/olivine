@@ -11,6 +11,7 @@ use olivin_agent_api::{
 use serde_json::{Map, Value, json};
 
 mod mcp;
+mod tasks;
 
 const CLIENT_NAME: &str = "olivin-cli";
 
@@ -102,6 +103,7 @@ enum Request {
     Events(Vec<String>),
     Mcp,
     Call { method: &'static Method, params: Map<String, Value> },
+    Words(tasks::Words),
 }
 
 fn execute(
@@ -119,7 +121,7 @@ fn execute(
     let surroundings = surroundings.merged(&options);
     match request {
         Request::Help => {
-            let _ = write!(stdout, "{USAGE}");
+            let _ = write!(stdout, "{USAGE}{}", tasks::USAGE);
             Ok(())
         }
         Request::Methods => {
@@ -132,6 +134,10 @@ fn execute(
         }
         Request::Events(kinds) => events(run_dir, agents_file, &surroundings, &kinds, stdout),
         Request::Mcp => mcp::serve(run_dir, agents_file, &surroundings, stdin, stdout).map_err(io_failure),
+        Request::Words(words) => {
+            let mut client = client_for(run_dir, agents_file, &surroundings)?;
+            tasks::run(&words, &mut client, stdout)
+        }
         Request::Call { method, params } => {
             let mut client = client_for(run_dir, agents_file, &surroundings)?;
             let result = client.call(method.name, params).map_err(client_failure)?;
@@ -171,6 +177,7 @@ fn parse(args: &[String], stdin: &mut dyn Read) -> Result<(Options, Request), Fa
         "methods" => Ok((options, Request::Methods)),
         "vaults" => Ok((options, Request::Vaults)),
         "events" => Ok((options, Request::Events(rest.to_vec()))),
+        "task" | "time" | "pomodoro" => Ok((options, Request::Words(tasks::parse(name, rest)?))),
         "mcp" if rest.is_empty() => Ok((options, Request::Mcp)),
         "mcp" => Err(wrong_use("mcp takes no arguments")),
         other => {

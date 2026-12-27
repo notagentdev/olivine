@@ -519,7 +519,7 @@ fn built_in_methods_and_event_filtering_and_queuing() {
     let mut client = h.connect();
 
     let list = client.call("app.methods", Map::new()).unwrap();
-    assert_eq!(list.as_array().unwrap().len(), 47);
+    assert_eq!(list.as_array().unwrap().len(), 78);
 
     // Unknown event kind refused.
     assert!(matches!(
@@ -527,9 +527,9 @@ fn built_in_methods_and_event_filtering_and_queuing() {
         Err(ClientError::Api(ApiError { code: ErrorCode::InvalidParams, .. }))
     ));
 
-    // Missing or empty `kinds` subscribes to all 5 event kinds; a later call replaces it.
+    // Missing or empty `kinds` subscribes to all event kinds; a later call replaces it.
     let sub_all = client.call("events.subscribe", Map::new()).unwrap();
-    assert_eq!(sub_all["kinds"].as_array().unwrap().len(), 5);
+    assert_eq!(sub_all["kinds"], json!(crate::methods::EVENT_KINDS));
 
     // Subscribe to file.changed only.
     let sub = client.call("events.subscribe", params(&[("kinds", json!(["file.changed"]))])).unwrap();
@@ -588,7 +588,7 @@ fn changed_agents_file_takes_effect_without_restart() {
     agents.save_to(&h.agents_file).unwrap();
 
     let list = client.call("app.methods", Map::new()).unwrap();
-    assert_eq!(list.as_array().unwrap().len(), 47);
+    assert_eq!(list.as_array().unwrap().len(), 78);
 
     agents.profiles.clear();
     agents.save_to(&h.agents_file).unwrap();

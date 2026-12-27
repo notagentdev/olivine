@@ -1,11 +1,11 @@
 use std::collections::HashSet;
 
-use crate::{EVENT_KINDS, ParamKind, method, methods};
+use crate::{Decision, EVENT_KINDS, ParamKind, method, methods};
 
 #[test]
 fn method_list_matches_contract_invariants() {
     let all = methods();
-    assert_eq!(all.len(), 47);
+    assert_eq!(all.len(), 78);
 
     let mut seen = HashSet::new();
     for entry in all {
@@ -30,5 +30,27 @@ fn method_list_matches_contract_invariants() {
 
     assert!(method("nonexistent.method").is_none());
     assert!(method("auth").is_none());
-    assert_eq!(EVENT_KINDS, &["file.created", "file.changed", "file.deleted", "file.renamed", "tab.active"]);
+    assert_eq!(&EVENT_KINDS[..5], ["file.created", "file.changed", "file.deleted", "file.renamed", "tab.active"]);
+    assert_eq!(EVENT_KINDS.len(), 18);
+}
+
+#[test]
+fn task_methods_need_read_access_for_reading_and_write_access_for_writing() {
+    use crate::{Access, Otherwise, Profile};
+    let reader = Profile {
+        name: "r".into(),
+        token: "t".repeat(32),
+        allow: vec!["@read".into()],
+        ask: vec![],
+        deny: vec![],
+        otherwise: Otherwise::Deny,
+    };
+    let writer = Profile { allow: vec!["@read".into(), "@write".into()], ..reader.clone() };
+    let tasks: Vec<_> = methods().iter().filter(|m| m.name.starts_with("tasks.")).collect();
+    assert_eq!(tasks.len(), 31);
+    for m in tasks {
+        let reads = m.access == Access::Read;
+        assert_eq!(reader.decide(m.name, None) == Decision::Allow, reads, "{}", m.name);
+        assert_eq!(writer.decide(m.name, None), Decision::Allow, "{}", m.name);
+    }
 }

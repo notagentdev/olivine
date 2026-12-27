@@ -121,7 +121,15 @@ fn modern_discovery_and_tool_list_do_not_need_an_app_or_handshake() {
         assert!(result["ttlMs"].as_u64().unwrap() > 0);
     }
     let tools = list["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 45);
+    assert_eq!(tools.len(), 76);
+    let tasks: Vec<_> =
+        tools.iter().filter(|tool| tool["name"].as_str().is_some_and(|name| name.starts_with("tasks_"))).collect();
+    assert_eq!(tasks.len(), 31);
+    let get = tool_named(&list["tools"], "tasks_get");
+    assert_eq!(get["inputSchema"]["required"], json!(["path"]));
+    assert_eq!(get["inputSchema"]["properties"]["path"]["type"], "string");
+    let delete = tool_named(&list["tools"], "tasks_delete");
+    assert_eq!(delete["inputSchema"]["required"], json!(["path"]));
     let exposed = methods().iter().filter(|entry| !matches!(entry.name, "events.subscribe" | "app.methods"));
     for (tool, entry) in tools.iter().zip(exposed) {
         assert_eq!(tool["name"], entry.name.replace('.', "_"));

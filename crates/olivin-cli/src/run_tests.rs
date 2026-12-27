@@ -267,7 +267,7 @@ fn methods_prints_the_list_that_needs_no_app() {
     assert_eq!(outcome.code, 0);
     let lines: Vec<&str> = outcome.stdout.lines().collect();
     assert_eq!(lines.len(), methods().len());
-    assert_eq!(lines.len(), 47);
+    assert_eq!(lines.len(), 78);
     for entry in methods() {
         let line = lines.iter().find(|line| line.starts_with(entry.name)).unwrap();
         assert!(line.contains(entry.summary), "summary missing in {line}");
@@ -795,4 +795,119 @@ fn events_prints_one_line_per_event_of_the_kinds_it_asked_for() {
         assert_eq!(event.get("paths"), Some(&json!(["Notes/a.md"])));
     }
     assert!(stderr.text().is_empty(), "{}", stderr.text());
+}
+
+/// An app with two task notes that answers `tasks.list` with them and every other call with its method and params.
+fn task_app() -> App {
+    App::start(Arc::new(|call: &Call| {
+        if call.method().name == "tasks.list" {
+            return Ok(json!({"tasks": [
+                {"path": "T/Write notes.md", "title": "Write notes", "status": "open"},
+                {"path": "T/Write mail.md", "title": "Write mail", "status": "done"},
+            ]}));
+        }
+        let mut out = Map::new();
+        out.insert("method".into(), call.method().name.into());
+        for param in call.method().params {
+            if let Some(value) = call.json(param.name) {
+                out.insert(param.name.into(), value.clone());
+            }
+        }
+        Ok(Value::Object(out))
+    }))
+}
+
+fn words(app: &App, line: &[&str]) -> (i32, Value, String) {
+    let mut args = vec!["--token".to_string(), app.tester.clone()];
+    args.extend(line.iter().map(|s| (*s).to_string()));
+    let surroundings = Surroundings { cwd: app.vault.clone(), ..Default::default() };
+    let (mut out, mut err) = (vec![], vec![]);
+    let code = run(&args, &surroundings, &app.agents_file, &app.run_dir, &mut &b""[..], &mut out, &mut err);
+    let out = String::from_utf8(out).unwrap();
+    let json = serde_json::from_str(&out).unwrap_or(Value::String(out));
+    (code, json, String::from_utf8(err).unwrap())
+}
+
+#[test]
+fn each_word_of_task_time_and_pomodoro_is_one_method() {
+    let app = task_app();
+    let notes = "T/Write notes.md";
+    for (line, expected) in [
+        (
+            vec!["task", "capture", "Call", "mum", "literal"],
+            json!({"method": "tasks.capture", "text": "Call mum", "literal": true}),
+        ),
+        (
+            vec![
+                "task",
+                "capture",
+                "text=Ship tomorrow",
+                "priority=high",
+                "tags=a,b",
+                "estimate=30",
+                "reminders=due:-PT1H;at:2026-04-02T09:00",
+            ],
+            json!({"method": "tasks.capture", "text": "Ship tomorrow", "task": {"priority": "high", "tags": ["a", "b"], "timeEstimate": 30,
+                "reminders": [{"id": "rem-0", "type": "relative", "relatedTo": "due", "offset": "-PT1H"},
+                    {"id": "rem-1", "type": "absolute", "absoluteTime": "2026-04-02T09:00"}]}}),
+        ),
+        (
+            vec!["task", "query", "not done", "sort by due"],
+            json!({"method": "tasks.query", "source": "not done\nsort by due"}),
+        ),
+        (
+            vec!["task", "query", "filter={\"type\":\"group\"}"],
+            json!({"method": "tasks.query", "filter": {"type": "group"}}),
+        ),
+        (vec!["task", "show", "title=write notes"], json!({"method": "tasks.get", "path": notes})),
+        (
+            vec!["task", "update", "query=notes", "status=done"],
+            json!({"method": "tasks.update", "path": notes, "task": {"status": "done"}}),
+        ),
+        (
+            vec!["task", "done", "path=T/x.md", "date=2026-01-02"],
+            json!({"method": "tasks.complete", "path": "T/x.md", "date": "2026-01-02"}),
+        ),
+        (vec!["task", "archive", "Write", "notes"], json!({"method": "tasks.archive", "path": notes})),
+        (vec!["task", "delete", "T/x.md"], json!({"method": "tasks.delete", "path": "T/x.md"})),
+        (
+            vec!["time", "start", "notes", "description=draft"],
+            json!({"method": "tasks.start", "path": notes, "description": "draft"}),
+        ),
+        (vec!["time", "stop"], json!({"method": "tasks.stop"})),
+        (vec!["time", "status", "path=T/x.md"], json!({"method": "tasks.status", "path": "T/x.md"})),
+        (vec!["pomodoro", "status"], json!({"method": "tasks.pomodoro_status"})),
+        (
+            vec!["pomodoro", "start", "notes", "duration=10"],
+            json!({"method": "tasks.pomodoro_start", "path": notes, "duration": 10}),
+        ),
+        (vec!["pomodoro", "pause"], json!({"method": "tasks.pomodoro_pause"})),
+        (vec!["pomodoro", "resume"], json!({"method": "tasks.pomodoro_resume"})),
+        (vec!["pomodoro", "stop"], json!({"method": "tasks.pomodoro_stop"})),
+        (vec!["pomodoro", "short-break"], json!({"method": "tasks.pomodoro_break"})),
+        (vec!["pomodoro", "long-break"], json!({"method": "tasks.pomodoro_break", "long": true})),
+    ] {
+        let mut line = line.clone();
+        line.push("--json");
+        let (code, out, err) = words(&app, &line);
+        assert_eq!((code, out), (0, expected), "{line:?} {err}");
+    }
+}
+
+#[test]
+fn task_words_print_lines_and_name_what_is_wrong() {
+    let app = task_app();
+    let (code, out, _) = words(&app, &["task", "list"]);
+    assert_eq!(code, 0);
+    assert!(out.as_str().unwrap().contains("[open] Write notes (T/Write notes.md)"), "{out}");
+    for (line, part, expected) in [
+        (vec!["task", "show", "query=write"], "more than one", 1),
+        (vec!["task", "show", "title=nothing"], "no task matches", 1),
+        (vec!["task", "fly"], "needs one of", 2),
+        (vec!["task", "capture"], "needs a text", 2),
+        (vec!["task", "update", "T/x.md"], "at least one", 2),
+    ] {
+        let (code, _, err) = words(&app, &line);
+        assert!(code == expected && err.contains(part), "{line:?}: {code} {err}");
+    }
 }
