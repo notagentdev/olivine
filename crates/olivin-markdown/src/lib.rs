@@ -211,10 +211,11 @@ fn walk(text: &str) -> Vec<NoteLine<'_>> {
     }
 
     let mut fence: Option<(char, usize)> = None;
-    // Where the text of the list item begins that the open fence is in.
+    // The column where the text of the list item begins that the open fence is in.
     let mut item = 0;
     for line in lines.iter_mut().skip(body) {
         let indent = line.text.len() - line.text.trim_start().len();
+        let indent = columns(line.text.get(..indent).unwrap_or_default());
         if indent < item && !line.text.trim().is_empty() {
             // The list item is over, and its code with it.
             fence = None;
@@ -232,7 +233,7 @@ fn walk(text: &str) -> Vec<NoteLine<'_>> {
                 if let Some(opened) = line.text.get(content..).and_then(fence_open) {
                     line.kind = NoteLineKind::FenceOpen;
                     fence = Some(opened);
-                    item = content;
+                    item = columns(line.text.get(..content).unwrap_or_default());
                 }
             }
         }
@@ -421,6 +422,11 @@ fn fence_open(line: &str) -> Option<(char, usize)> {
     // Backticks behind the fence make it code inside the line: "```code``` and text".
     let inline = ch == '`' && rest.get(count..).is_some_and(|info| info.contains('`'));
     (count >= 3 && !inline).then_some((ch, count))
+}
+
+/// How wide the start of a line is: a tab goes to the next multiple of four.
+fn columns(text: &str) -> usize {
+    text.chars().fold(0, |at, ch| if ch == '\t' { at + 4 - at % 4 } else { at + 1 })
 }
 
 /// Where the text behind the markers of list items begins; 0 without a marker.
