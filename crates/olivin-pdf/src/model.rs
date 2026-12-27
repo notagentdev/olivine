@@ -52,12 +52,23 @@ pub enum LinkTarget {
     /// A named destination that could not be resolved.
     Named(String),
     Uri(String),
+    /// Another file (`GoToR`, `Launch`): its path as written, relative to the folder of this file, and the
+    /// 0-based page of a `GoToR`.
+    File {
+        path: String,
+        page: Option<usize>,
+        /// The untransformed point from a remote XYZ destination. Only the target file
+        /// knows the crop and rotation of the page it belongs to.
+        at: Option<(f32, f32)>,
+    },
     /// Any other action (launch, JavaScript, …): shown, never run.
     Unsupported(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PageLink {
+    /// The link's object number in the file, for changing it (`engine::inline_annotations` for one without).
+    pub id: u32,
     pub rect: PdfRect,
     pub target: LinkTarget,
 }
@@ -84,4 +95,17 @@ pub struct Annotation {
     pub author: Option<String>,
     /// RGB 0..=1.
     pub color: Option<[f32; 3]>,
+    /// Whether a new colour can be seen: the look of this kind can be written again (`engine::recolorable`).
+    pub recolor: bool,
+}
+
+/// One range of page labels (ISO 32000-1, 12.4.2): from page `start` (0-based) on, until the next range.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LabelRange {
+    pub start: usize,
+    /// `D` decimal, `r` `R` Roman, `a` `A` letters, `None` the prefix alone.
+    pub style: Option<char>,
+    pub prefix: String,
+    /// The number of the first page of the range, 1 or more.
+    pub first: usize,
 }

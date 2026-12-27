@@ -9,7 +9,7 @@ use image::{Frame, RgbaImage};
 use olivin_core::Vec2;
 use olivin_pdf::engine::{Document, OpenError, PageSpace, Rgba};
 use olivin_pdf::layout::{Layout, Spread, Zoom};
-use olivin_pdf::model::{Annotation, OutlineItem, PageInfo, PageLink};
+use olivin_pdf::model::{Annotation, LabelRange, OutlineItem, PageInfo, PageLink};
 use olivin_pdf::text::PageText;
 use olivin_ui::{Appearance, theme};
 
@@ -64,6 +64,10 @@ impl Contents {
 pub struct Session {
     generation: u64,
     encrypted: Option<Vec<u8>>,
+    /// The password that opened the document: a change of the file needs it, and so does opening it again.
+    password: Option<String>,
+    /// The bytes this view shows, as they were when the document opened.
+    source: Vec<u8>,
     document: Option<Document>,
     contents: Contents,
     viewport: Vec2,
@@ -127,6 +131,20 @@ impl Session {
 
     pub fn outline(&self) -> &[OutlineItem] {
         &self.contents.outline
+    }
+
+    /// The page labels the file has, as ranges (W6).
+    pub(crate) fn label_ranges(&self) -> Vec<LabelRange> {
+        self.document.as_ref().map(|document| document.label_ranges()).unwrap_or_default()
+    }
+
+    /// The bytes the open document was made from; empty while it opens or after an error.
+    pub fn source(&self) -> &[u8] {
+        &self.source
+    }
+
+    pub fn password(&self) -> Option<&str> {
+        self.password.as_deref()
     }
 
     pub fn needs_password(&self) -> bool {
@@ -228,8 +246,8 @@ fn render_image(mut rgba: Rgba, dark: bool) -> Result<Arc<RenderImage>, String> 
 }
 
 /// Starts opening the document; sets `view.layout` or `view.error` when done.
-pub fn open(view: &mut PdfView, bytes: Vec<u8>, cx: &mut Context<PdfView>) {
-    start(view, bytes, None, cx);
+pub fn open(view: &mut PdfView, bytes: Vec<u8>, password: Option<String>, cx: &mut Context<PdfView>) {
+    start(view, bytes, password, cx);
 }
 
 fn start(view: &mut PdfView, bytes: Vec<u8>, password: Option<String>, cx: &mut Context<PdfView>) {
@@ -248,7 +266,7 @@ fn start(view: &mut PdfView, bytes: Vec<u8>, password: Option<String>, cx: &mut 
             // The original is kept for a password retry.
             let document = Document::open(bytes.clone(), password.as_deref())?;
             let contents = Contents::read(&document)?;
-            Ok((document, contents))
+            Ok((document, contents, password))
         })
         .unwrap_or_else(|_| Err(OpenError::Damaged("Could not read document".into())));
         (result, bytes)
@@ -260,7 +278,9 @@ fn start(view: &mut PdfView, bytes: Vec<u8>, password: Option<String>, cx: &mut 
                 return;
             }
             match result {
-                Ok((document, contents)) => {
+                Ok((document, contents, password)) => {
+                    view.session.password = password;
+                    view.session.source = bytes;
                     view.session.document = Some(document);
                     view.session.contents = contents;
                     refresh(view, view.session.viewport, cx);

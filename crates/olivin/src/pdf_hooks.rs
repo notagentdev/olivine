@@ -11,7 +11,11 @@ use super::{TabKind, Workspace};
 use crate::embeds;
 
 #[derive(Default)]
-pub(crate) struct Readers(Vec<Hosted>);
+pub(crate) struct Readers {
+    hosted: Vec<Hosted>,
+    /// What the app knows about each PDF it changed in this session.
+    pub(super) edits: super::pdf_tab::pdf_edit::Edits,
+}
 
 struct Hosted {
     host: Option<(EntityId, usize)>,
@@ -21,7 +25,7 @@ struct Hosted {
 
 impl Readers {
     pub(super) fn live(&self) -> impl Iterator<Item = Entity<FileView>> + '_ {
-        self.0.iter().filter_map(|entry| entry.file.upgrade())
+        self.hosted.iter().filter_map(|entry| entry.file.upgrade())
     }
 }
 
@@ -42,11 +46,11 @@ impl Workspace {
         host: Option<(EntityId, usize)>,
         cx: &mut Context<Self>,
     ) -> Entity<FileView> {
-        self.pdf.0.retain(|entry| entry.file.upgrade().is_some());
+        self.pdf.hosted.retain(|entry| entry.file.upgrade().is_some());
         if host.is_some()
             && let Some(file) = self
                 .pdf
-                .0
+                .hosted
                 .iter()
                 .filter(|entry| entry.host == host && entry.heading.as_deref() == heading)
                 .filter_map(|entry| entry.file.upgrade())
@@ -62,7 +66,7 @@ impl Workspace {
             }
         });
         self.connect_pdf(&file, cx);
-        self.pdf.0.push(Hosted { host, heading: heading.map(str::to_owned), file: file.downgrade() });
+        self.pdf.hosted.push(Hosted { host, heading: heading.map(str::to_owned), file: file.downgrade() });
         file
     }
 
@@ -91,6 +95,10 @@ impl Workspace {
     }
 
     pub(super) fn refresh_pdf_highlights(&mut self, cx: &mut Context<Self>) {
+        // A PDF that was renamed or moved is not this entry any more: it starts again, so that a new file with the old
+        // name never gets the undo of another one.
+        let entries = self.session.entries();
+        self.pdf.edits.prune(|path| entries.iter().any(|entry| &entry.path == path));
         for file in self.pdf_files() {
             self.update_pdf_highlights(&file, cx);
         }

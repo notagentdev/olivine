@@ -11,7 +11,7 @@ use hayro::kurbo::{Affine, BezPath, Rect, Shape};
 use hayro::vello_cpu::peniko::{ImageAlphaType, color::palette::css::WHITE};
 use lopdf::{Dictionary, LoadOptions, Object, ObjectId, decode_text_string};
 
-use crate::{Annotation, Destination, Glyph, LinkTarget, OutlineItem, PageInfo, PageLink, PdfRect};
+use crate::{Annotation, Destination, Glyph, LabelRange, LinkTarget, OutlineItem, PageInfo, PageLink, PdfRect};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum OpenError {
@@ -26,6 +26,81 @@ pub struct Rgba {
     pub pixels: Vec<u8>,
 }
 
+/// The annotations written inside a page, which have no object number of their own: the number each is named by,
+/// its page and its place in `Annots`. They count down from the top, where no object of a file is.
+pub fn inline_annotations(doc: &lopdf::Document, pages: &[ObjectId]) -> Vec<(u32, ObjectId, usize)> {
+    let mut out = Vec::new();
+    for &page in pages {
+        let annots = doc.get_dictionary(page).and_then(|p| p.get_deref(b"Annots", doc)).and_then(Object::as_array);
+        for (index, item) in annots.map(Vec::as_slice).unwrap_or_default().iter().enumerate() {
+            if item.as_dict().is_ok() {
+                let id = u32::MAX - u32::try_from(out.len()).unwrap_or_default();
+                out.push((id, page, index));
+            }
+        }
+    }
+    out
+}
+
+/// The number after the last `key` of a file: where its last table, or the stream of a hybrid file, begins.
+pub fn last_number(bytes: &[u8], key: &str) -> Option<i64> {
+    let at = bytes.windows(key.len()).rposition(|window| window == key.as_bytes())?;
+    let digits: Vec<u8> = bytes
+        .get(at + key.len()..)?
+        .iter()
+        .copied()
+        .skip_while(u8::is_ascii_whitespace)
+        .take_while(u8::is_ascii_digit)
+        .collect();
+    std::str::from_utf8(&digits).ok()?.parse().ok()
+}
+
+/// The objects of a file. `lopdf` reads the `XRefStm` of a hybrid file (ISO 32000-1, 7.5.8.4) only when its trailer
+/// has a `Prev`; without one, an empty section that has one is put behind the bytes that are parsed.
+pub fn load(bytes: &[u8], password: &str) -> lopdf::Result<lopdf::Document> {
+    let doc = lopdf::Document::load_mem_with_options(bytes, LoadOptions::with_password(password))?;
+    if !doc.trailer.has(b"XRefStm") {
+        return Ok(doc);
+    }
+    let word = b"trailer";
+    let trailer = bytes.windows(word.len()).rposition(|window| window == word).and_then(|at| {
+        let rest = bytes.get(at + word.len()..)?;
+        let open = rest.windows(2).position(|window| window == b"<<")?;
+        let end = rest.windows(9).position(|window| window == b"startxref")?;
+        rest.get(open + 2..end)
+    });
+    let (Some(trailer), Some(start)) = (trailer, last_number(bytes, "startxref")) else { return Ok(doc) };
+    let header = bytes.windows(5).position(|window| window == b"%PDF-").unwrap_or(0);
+    let mut longer = bytes.to_vec();
+    longer.extend_from_slice(b"\n");
+    let at = longer.len() - header;
+    longer.extend_from_slice(format!("xref\n0 1\n0000000000 65535 f \ntrailer\n<< /Prev {start} ").as_bytes());
+    longer.extend_from_slice(trailer);
+    longer.extend_from_slice(format!("startxref\n{at}\n%%EOF\n").as_bytes());
+    lopdf::Document::load_mem_with_options(&longer, LoadOptions::with_password(password))
+}
+
+/// Whether the look of an annotation can be drawn anew in another colour: markup over text, and the shapes without
+/// a border or line ends of a special form.
+pub fn recolorable(doc: &lopdf::Document, mark: &Dictionary) -> bool {
+    let plain_ends = || {
+        mark.get_deref(b"LE", doc).map_or(true, |ends| {
+            let none = |end: &Object| end.as_name().is_ok_and(|name| name == b"None");
+            ends.as_array().is_ok_and(|ends| ends.iter().all(none))
+        })
+    };
+    let has = |key| mark.has(key);
+    match mark.get(b"Subtype").and_then(Object::as_name) {
+        Ok(b"Highlight" | b"Underline" | b"StrikeOut" | b"Squiggly") => true,
+        Ok(b"Square" | b"Circle") => !has(b"BE"),
+        Ok(b"Ink") => has(b"InkList"),
+        Ok(b"Line") => has(b"L") && plain_ends(),
+        Ok(b"Polygon") => has(b"Vertices") && !has(b"BE"),
+        Ok(b"PolyLine") => has(b"Vertices") && plain_ends(),
+        _ => false,
+    }
+}
+
 pub struct Document {
     pdf: Pdf,
     objects: lopdf::Document,
@@ -33,6 +108,7 @@ pub struct Document {
     indices: HashMap<ObjectId, usize>,
     labels: BTreeMap<usize, Label>,
     names: HashMap<String, Destination>,
+    inline: HashMap<(ObjectId, usize), u32>,
 }
 
 impl Document {
@@ -42,14 +118,15 @@ impl Document {
             LoadPdfError::Decryption(_) => OpenError::Encrypted,
             LoadPdfError::Invalid => OpenError::Damaged(error.to_string()),
         })?;
-        let objects = lopdf::Document::load_mem_with_options(pdf.data().as_ref(), LoadOptions::with_password(password))
-            .map_err(|error| OpenError::Damaged(error.to_string()))?;
+        let objects = load(pdf.data().as_ref(), password).map_err(|error| OpenError::Damaged(error.to_string()))?;
         let pages: Vec<_> = objects.page_iter().collect();
         if pages.is_empty() || pages.len() != pdf.pages().len() {
             return Err(OpenError::Damaged("Invalid PDF page tree".into()));
         }
         let indices = pages.iter().enumerate().map(|(i, id)| (*id, i)).collect();
-        let mut doc = Self { pdf, objects, pages, indices, labels: BTreeMap::new(), names: HashMap::new() };
+        let inline = inline_annotations(&objects, &pages).into_iter().map(|(id, page, at)| ((page, at), id)).collect();
+        let labels = BTreeMap::new();
+        let mut doc = Self { pdf, objects, pages, indices, labels, names: HashMap::new(), inline };
         let catalog = doc.objects.catalog().map_err(|error| OpenError::Damaged(error.to_string()))?;
         if let Some(root) = doc.dict(catalog, b"PageLabels") {
             doc.labels = doc
@@ -226,6 +303,27 @@ impl Document {
                         LinkTarget::Unsupported(uri)
                     });
                 }
+                kind @ (b"GoToR" | b"Launch") => {
+                    let path = action.get_deref(b"F", &self.objects).ok().and_then(|file| self.file_name(file));
+                    let Some(path) = path else {
+                        return Some(LinkTarget::Unsupported(String::from_utf8_lossy(kind).into_owned()));
+                    };
+                    let place = action
+                        .get_deref(b"D", &self.objects)
+                        .and_then(Object::as_array)
+                        .ok()
+                        .filter(|_| kind == b"GoToR");
+                    let page = place.and_then(|d| usize::try_from(d.first()?.as_i64().ok()?).ok());
+                    let at = place.and_then(|d| {
+                        let [_, mode, x, y, ..] = d.as_slice() else { return None };
+                        if mode.as_name().ok()? != b"XYZ" {
+                            return None;
+                        }
+                        let (x, y) = (x.as_float().ok()?, y.as_float().ok()?);
+                        (x.is_finite() && y.is_finite()).then_some((x, y))
+                    });
+                    return Some(LinkTarget::File { path, page, at });
+                }
                 name => return Some(LinkTarget::Unsupported(String::from_utf8_lossy(name).into_owned())),
             }
         };
@@ -235,6 +333,45 @@ impl Document {
             _ => return self.destination(dest).map(LinkTarget::Internal),
         };
         Some(self.named(&name).map(LinkTarget::Internal).unwrap_or(LinkTarget::Named(name)))
+    }
+
+    // A file specification: a string, or a dictionary with `/UF` or `/F` (ISO 32000-1, 7.11).
+    fn file_name(&self, file: &Object) -> Option<String> {
+        let name = match file {
+            Object::Dictionary(dict) => {
+                dict.get_deref(b"UF", &self.objects).or_else(|_| dict.get_deref(b"F", &self.objects)).ok()?
+            }
+            _ => file,
+        };
+        decode_text_string(name).ok().filter(|name| !name.is_empty())
+    }
+
+    /// The page label ranges of the file, in page order.
+    pub fn label_ranges(&self) -> Vec<LabelRange> {
+        self.labels
+            .iter()
+            .map(|(&start, label)| LabelRange {
+                start,
+                style: label.style.map(char::from),
+                prefix: label.prefix.clone(),
+                first: label.start,
+            })
+            .collect()
+    }
+
+    /// Whether the file is signed, however much of it the signature covers: a change would break it.
+    pub fn signed(&self) -> bool {
+        fn signature(object: &Object) -> bool {
+            match object {
+                Object::Array(items) => items.iter().any(signature),
+                Object::Dictionary(dict) => {
+                    dict.get(b"ByteRange").and_then(Object::as_array).is_ok_and(|range| range.len() >= 4)
+                        || dict.iter().any(|(_, value)| signature(value))
+                }
+                _ => false,
+            }
+        }
+        self.objects.objects.values().any(signature)
     }
 
     pub fn outline(&self) -> Vec<OutlineItem> {
@@ -267,20 +404,22 @@ impl Document {
             .and_then(|page| page.get_deref(b"Annots", &self.objects).ok()?.as_array().ok())
             .into_iter()
             .flatten()
-            .filter_map(move |object| {
+            .enumerate()
+            .filter_map(move |(at, object)| {
                 let (id, object) = self.objects.dereference(object).ok()?;
                 let mark = object.as_dict().ok()?;
                 let kind = mark.get(b"Subtype").ok()?.as_name().ok()?;
                 let transform = self.pdf.pages().get(i)?.initial_transform(false).to_kurbo();
                 let rect = bounds(mark.get_deref(b"Rect", &self.objects).ok()?.as_array().ok()?, transform)?;
-                Some((id.unwrap_or_default().0, mark, kind, rect, transform))
+                let inline = || self.inline.get(&(*self.pages.get(i)?, at)).copied();
+                Some((id.map(|id| id.0).or_else(inline)?, mark, kind, rect, transform))
             })
     }
 
     pub fn links(&self, i: usize) -> Vec<PageLink> {
         self.marks(i)
             .filter(|(_, _, kind, _, _)| *kind == b"Link")
-            .filter_map(|(_, mark, _, rect, _)| Some(PageLink { rect, target: self.target(mark)? }))
+            .filter_map(|(id, mark, _, rect, _)| Some(PageLink { id, rect, target: self.target(mark)? }))
             .collect()
     }
 
@@ -306,6 +445,7 @@ impl Document {
                     contents,
                     author,
                     color,
+                    recolor: recolorable(&self.objects, mark),
                 }
             })
             .collect()
@@ -324,6 +464,12 @@ impl PageSpace {
     pub fn pdf(self, r: PdfRect) -> [f32; 4] {
         let rect: PdfRect = self.0.inverse().transform_rect_bbox(Rect::from_points((r.x0, r.y0), (r.x1, r.y1))).into();
         [rect.x0, rect.y0, rect.x1, rect.y1].map(f32::round)
+    }
+
+    /// A point as shown to the same point in the coordinates of the file, not rounded.
+    pub fn to_pdf(self, x: f32, y: f32) -> (f32, f32) {
+        let point = self.0.inverse() * hayro::kurbo::Point::new(x.into(), y.into());
+        (point.x as f32, point.y as f32)
     }
 }
 

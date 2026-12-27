@@ -637,3 +637,32 @@ fn mixed_case_card_fences_dispatch_tasks_and_save_the_right_base(cx: &mut TestAp
     assert!(edited.contains("name: Table"));
     assert!(disk(&fixture, "board.canvas").contains("name: Table"));
 }
+
+#[gpui::test]
+fn a_pdf_card_shows_only_highlights_for_its_file(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[
+        (
+            "board.canvas",
+            r#"{"nodes":[{"id":"pdf","x":0,"y":0,"width":400,"height":480,"type":"file","file":"book.pdf"}],"edges":[]}"#,
+        ),
+        ("book.pdf", "%PDF-1.4\n"),
+        ("other.pdf", "%PDF-1.4\n"),
+        (
+            "quote.md",
+            "[[book.pdf#page=1&annotation=1&color=yellow]] [[book.pdf#page=2]] [[other.pdf#page=1&annotation=2]]",
+        ),
+    ]);
+    let (root, cx) = start(cx, &fixture, opened(&fixture));
+    let workspace = workspace(cx, &root);
+    let view = board(cx, &workspace);
+    repaint(cx);
+    repaint(cx);
+    view.read_with(cx, |view, app| {
+        let card = view.card_views()["pdf"].clone().downcast::<FileView>().ok().expect("a PDF reader");
+        let file = card.read(app);
+        assert!(file.options.embedded);
+        assert_eq!(file.highlights.len(), 1);
+        assert_eq!(file.highlights[0].source, "quote.md");
+        assert!(file.highlights[0].fragment.annotation.is_some());
+    });
+}

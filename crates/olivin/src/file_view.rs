@@ -374,10 +374,18 @@ impl FileView {
     }
 
     fn reader(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) -> gpui::Entity<PdfView> {
+        let old = self.pdf().cloned();
+        // An edit can replace the reader before its debounced scroll event reaches the tab.
+        let position = old.as_ref().and_then(|view| view.read(cx).current_position()).or(self.position);
+        let password = old.as_ref().and_then(|reader| reader.read(cx).password().map(str::to_owned));
         let reader = cx.new(|cx| {
-            let mut reader = PdfView::new(self.path.stem().to_owned(), bytes, self.options.clone(), cx);
+            let name = self.path.stem().to_owned();
+            let mut reader = PdfView::with_password(name, bytes, password, self.options.clone(), cx);
             reader.set_highlights(self.highlights.clone(), cx);
-            if let Some(position) = self.position {
+            if let Some(old) = &old {
+                old.update(cx, |old, _| reader.take_over(old));
+            }
+            if let Some(position) = position {
                 reader.set_position(position, cx);
             }
             if let Some(fragment) = self.pending.take() {

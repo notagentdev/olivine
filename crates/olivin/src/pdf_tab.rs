@@ -10,6 +10,9 @@ use super::file_view::{FileView, is_pdf};
 use super::{TabKind, Workspace};
 use crate::commands::Command;
 
+#[path = "pdf_edit.rs"]
+pub(super) mod pdf_edit;
+
 #[cfg(test)]
 #[path = "pdf_tab_tests.rs"]
 mod pdf_tab_tests;
@@ -24,6 +27,8 @@ enum Operation {
     ZoomIn,
     ZoomOut,
     FocusPage,
+    Undo,
+    Redo,
 }
 
 #[derive(Debug, Clone, PartialEq, gpui::Action)]
@@ -50,6 +55,8 @@ pub(crate) static COMMANDS: &[Command] = &[
     pdf_command!("zoom-in", "Zoom in", ZoomIn),
     pdf_command!("zoom-out", "Zoom out", ZoomOut),
     pdf_command!("focus-page", "Focus page field", FocusPage),
+    pdf_command!("undo", "Undo the last change of the file", Undo),
+    pdf_command!("redo", "Do the last change again", Redo),
 ];
 
 pub(crate) const DEFAULT_PALETTE: &str = "Yellow=#FFDC42, Red=#FF6060, Green=#50CE80, Blue=#6699FF";
@@ -86,6 +93,11 @@ impl Workspace {
 
     pub(super) fn pdf_actions(root: Div, cx: &Context<Self>) -> Div {
         root.on_action(cx.listener(|this, action: &PdfCommand, window, cx| {
+            match action.0 {
+                Operation::Undo => return this.pdf_undo(cx),
+                Operation::Redo => return this.pdf_redo(cx),
+                _ => {}
+            }
             let Some(reader) = this.active_pdf_file().and_then(|file| file.read(cx).pdf()).cloned() else {
                 return;
             };
@@ -102,6 +114,7 @@ impl Workspace {
                         surface::set_zoom(view, zoom, cx);
                     }
                 }
+                Operation::Undo | Operation::Redo => {}
             });
         }))
     }
@@ -114,6 +127,7 @@ impl Workspace {
             embedded: view.read(cx).options.embedded,
             adapt_to_theme: flag("adapt_to_theme"),
             highlight_all: flag("highlight_all"),
+            can_change: flag("change_files"),
             palette: get("palette")
                 .and_then(Value::as_str)
                 .and_then(palette)
@@ -168,6 +182,9 @@ impl Workspace {
                         }
                     }
                     PdfEvent::PositionChanged(position) => view.update(cx, |file, _| file.position = Some(*position)),
+                    PdfEvent::Change(change) => this.pdf_change(&view, change.clone(), window, cx),
+                    PdfEvent::PasteLink { at, text } => this.pdf_paste_link(&view, at.clone(), text, window, cx),
+                    PdfEvent::PickFile(request) => this.pdf_pick(&view, *request, window, cx),
                     PdfEvent::OpenInDefaultApp => view.update(cx, FileView::open_default),
                 });
             });

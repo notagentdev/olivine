@@ -16,7 +16,7 @@ use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, IconName, RADIUS_S, icon, icon_b
 
 use crate::{PdfEvent, PdfView, surface};
 
-#[derive(Default, Debug, PartialEq)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
 enum Tab {
     #[default]
     Thumbnails,
@@ -58,8 +58,32 @@ impl Field {
     }
 }
 
+impl State {
+    /// Drops the popup of a copied link, which a right click of an edit row replaces.
+    pub(crate) fn clear_copy(&mut self) {
+        self.copy = None;
+    }
+
+    /// The sidebar, its tab and its scroll places, for the reader that shows the file again after a change.
+    pub(crate) fn take_over(&mut self, old: &State) {
+        self.sidebar = old.sidebar;
+        self.tab = old.tab;
+        self.kind.clone_from(&old.kind);
+        self.thumbnails = old.thumbnails.clone();
+        self.outline = old.outline.clone();
+        self.annotations = old.annotations.clone();
+        self.shown_page = old.shown_page;
+    }
+
+    /// Closes the display menu, after a row of it opened a dialog.
+    pub(crate) fn hide_display(&mut self) {
+        self.display = false;
+    }
+}
+
 pub fn show_outline(view: &mut PdfView, _: &mut Window, cx: &mut Context<PdfView>) {
-    if !view.options.embedded && !view.session.outline().is_empty() {
+    // An empty outline is shown where an entry can be added to it.
+    if !view.options.embedded && (view.options.can_change || !view.session.outline().is_empty()) {
         view.chrome.sidebar = true;
         view.chrome.tab = Tab::Outline;
         cx.notify();
@@ -310,12 +334,13 @@ fn display(view: &PdfView, defer: bool, cx: &Context<PdfView>) -> AnyElement {
             cx.notify();
         })));
     }
-    let panel =
-        panel.child(row("Adapt to theme", view.options.adapt_to_theme, cx).on_click(cx.listener(|v, _, _, cx| {
+    let panel = panel
+        .child(row("Adapt to theme", view.options.adapt_to_theme, cx).on_click(cx.listener(|v, _, _, cx| {
             v.chrome.display = false;
             v.options.adapt_to_theme = !v.options.adapt_to_theme;
             cx.notify();
-        })));
+        })))
+        .children(crate::edit::labels_row(view, cx));
     if defer { deferred(panel).into_any_element() } else { panel.into_any_element() }
 }
 
@@ -388,6 +413,22 @@ pub fn toolbar(view: &mut PdfView, window: &mut Window, cx: &mut Context<PdfView
     }
 }
 
+/// The fragment and the alias of a copied link to a page, or to the section of an outline entry.
+fn link_of(view: &PdfView, dest: &Destination, section: Option<&str>) -> (Fragment, String) {
+    let page = dest.page + 1;
+    let alias = section.map_or_else(|| format!("{}, page {page}", view.file), str::to_owned);
+    (Fragment::from(dest), alias)
+}
+
+/// Copies such a link, for a row of a menu.
+pub(crate) fn copy_link(view: &mut PdfView, dest: &Destination, section: Option<&str>, cx: &mut Context<PdfView>) {
+    let (fragment, alias) = link_of(view, dest, section);
+    if let Some(file) = VaultPath::new(&format!("{}.pdf", view.file)) {
+        cx.emit(PdfEvent::Copy(fragment.link(&file, &alias, view.options.use_wikilinks)));
+    }
+    cx.notify();
+}
+
 fn target(row: Stateful<Div>, dest: Destination, section: Option<String>, cx: &Context<PdfView>) -> Stateful<Div> {
     let jump = dest.clone();
     let outline = section.is_some();
@@ -402,14 +443,11 @@ fn target(row: Stateful<Div>, dest: Destination, section: Option<String>, cx: &C
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |v, e: &gpui::MouseDownEvent, _, cx| {
-                let page = dest.page + 1;
-                let offset = [dest.left, dest.top, dest.zoom];
-                let fragment = Fragment {
-                    page: Some(page),
-                    offset: offset.iter().any(Option::is_some).then_some(offset),
-                    ..Default::default()
-                };
-                let alias = section.clone().unwrap_or_else(|| format!("{}, page {page}", v.file));
+                // A right click of a row that changes the file opens the menu of the row instead.
+                if v.options.can_change {
+                    return;
+                }
+                let (fragment, alias) = link_of(v, &dest, section.as_deref());
                 let label = if outline { "Copy section link" } else { "Copy page link" };
                 v.chrome.copy = Some((e.position, fragment, alias, label));
                 cx.stop_propagation();
@@ -421,11 +459,15 @@ fn target(row: Stateful<Div>, dest: Destination, section: Option<String>, cx: &C
 fn outline(view: &PdfView, current: usize, cx: &Context<PdfView>) -> AnyElement {
     let items = view.session.outline();
     let selected = current_outline(items, current);
-    let mut pending: Vec<_> = items.iter().rev().map(|item| (item, 0)).collect();
+    let mut pending: Vec<_> = items.iter().enumerate().rev().map(|(index, item)| (item, 0, vec![index])).collect();
     let mut list = div().id("outline-list").size_full().overflow_y_scroll().track_scroll(&view.chrome.outline);
     let mut i = 0usize;
-    while let Some((item, depth)) = pending.pop() {
-        pending.extend(item.children.iter().rev().map(|child| (child, depth + 1)));
+    while let Some((item, depth, path)) = pending.pop() {
+        pending.extend(item.children.iter().enumerate().rev().map(|(index, child)| {
+            let mut path = path.clone();
+            path.push(index);
+            (child, depth + 1, path)
+        }));
         let t = theme(cx);
         let mut line = div()
             .id(("section", i))
@@ -440,13 +482,16 @@ fn outline(view: &PdfView, current: usize, cx: &Context<PdfView>) -> AnyElement 
         if let Some(LinkTarget::Internal(dest)) = &item.target {
             line = target(line, dest.clone(), Some(item.title.clone()), cx);
         }
+        line = crate::edit::outline_row(view, &path, line, cx);
         list = list.child(line);
         i += 1;
     }
     div()
+        .id("outline-panel")
         .relative()
         .flex_1()
         .min_h_0()
+        .children(crate::edit::add_place_row(view, cx))
         .child(list)
         .child(olivin_ui::scrollbar("outline-bar", gpui::Axis::Vertical, &view.chrome.outline))
         .into_any_element()
@@ -481,11 +526,13 @@ fn thumbnails(view: &mut PdfView, current: usize, cx: &Context<PdfView>) -> AnyE
                         .flex_col()
                         .items_center()
                         .h(px(188.))
+                        .when(view.edit.pages.contains(&page), |d| d.bg(t.selection))
                         .text_size(FONT_UI_SMALLER)
                         .text_color(t.text_faint)
                         .child(preview)
                         .child((page + 1).to_string());
-                    target(row, Destination { page, left: None, top: None, zoom: None }, None, cx)
+                    let row = target(row, Destination { page, left: None, top: None, zoom: None }, None, cx);
+                    crate::edit::thumb(view, page, row, cx)
                 })
                 .collect()
         })
@@ -493,6 +540,7 @@ fn thumbnails(view: &mut PdfView, current: usize, cx: &Context<PdfView>) -> AnyE
     .track_scroll(handle)
     .size_full();
     div()
+        .id("thumbnails-panel")
         .relative()
         .flex_1()
         .min_h_0()
@@ -576,6 +624,7 @@ pub fn sidebar(view: &mut PdfView, _: &mut Window, cx: &mut Context<PdfView>) ->
     }
     let current = surface::current_page(view).unwrap_or_default();
     let list = match view.chrome.tab {
+        _ if view.session.pages().is_empty() => div().flex_1().into_any_element(),
         Tab::Outline => outline(view, current, cx),
         Tab::Thumbnails => thumbnails(view, current, cx),
         Tab::Annotations => annotations(view, cx),
@@ -616,7 +665,9 @@ pub fn sidebar(view: &mut PdfView, _: &mut Window, cx: &mut Context<PdfView>) ->
         .text_size(FONT_UI_SMALL)
         .text_color(t.text_muted)
         .child(tabs)
-        .child(list);
+        .child(list)
+        .children(crate::edit::page_menu_panel(view, cx))
+        .children(crate::edit::outline_menu_panel(view, cx));
     Some(
         panel
             .when_some(view.chrome.copy.as_ref(), |d, (position, _, _, label)| {

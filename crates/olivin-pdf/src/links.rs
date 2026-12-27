@@ -191,6 +191,55 @@ impl fmt::Display for Fragment {
     }
 }
 
+/// Whether a link goes out of the vault: `http`, `https` or `mailto`.
+pub fn is_address(target: &str) -> bool {
+    target
+        .split_once(':')
+        .is_some_and(|(scheme, _)| ["http", "https", "mailto"].iter().any(|s| s.eq_ignore_ascii_case(scheme)))
+}
+
+/// The file and fragment of a copied link: `[[file#page=2|alias]]`, `![[…]]` or `[alias](file#page=2)`, as `link`
+/// writes them. The path of a Markdown link is percent-decoded; the fragment is taken as written.
+pub fn parse_link(text: &str) -> Option<(String, Fragment)> {
+    let text = text.trim();
+    let text = text.strip_prefix('!').unwrap_or(text);
+    if is_address(text) && !text.contains(char::is_whitespace) {
+        return Some((text.to_owned(), Fragment::default()));
+    }
+    let (target, markdown) = if let Some(inner) = text.strip_prefix("[[").and_then(|t| t.strip_suffix("]]")) {
+        (inner.split_once('|').map_or(inner, |(target, _)| target), false)
+    } else {
+        let start = text.rfind("](")?;
+        let target = text.get(start + 2..)?.strip_suffix(')')?;
+        (target, true)
+    };
+    if is_address(target) {
+        return Some((target.to_owned(), Fragment::default()));
+    }
+    let (file, fragment) = target.split_once('#').unwrap_or((target, ""));
+    let file = if markdown { percent_decode(file)? } else { file.to_owned() };
+    (!file.is_empty()).then(|| (file, Fragment::parse(fragment)))
+}
+
+fn percent_decode(input: &str) -> Option<String> {
+    let mut bytes = Vec::new();
+    let mut rest = input.bytes();
+    while let Some(byte) = rest.next() {
+        if byte == b'%' {
+            let pair = [rest.next()?, rest.next()?];
+            bytes.push(u8::from_str_radix(std::str::from_utf8(&pair).ok()?, 16).ok()?);
+        } else {
+            bytes.push(byte);
+        }
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// A path as the destination of a Markdown link holds it.
+pub fn escape_path(path: &str) -> String {
+    escape(path, true)
+}
+
 // The Markdown parser percent-decodes paths, but passes headings through unchanged.
 fn escape(input: &str, path: bool) -> String {
     let mut out = String::new();
@@ -275,6 +324,21 @@ impl CopyText<'_> {
 #[cfg(test)]
 mod links_tests {
     use super::*;
+
+    #[test]
+    fn a_copied_pdf_link_is_parsed_in_both_forms() {
+        let file = VaultPath::new("A folder/Pa per.pdf").unwrap();
+        let fragment = Fragment { page: Some(3), selection: Some([1, 0, 2, 4]), ..Default::default() };
+        for wiki in [true, false] {
+            let link = fragment.link(&file, "Pa per, page 3", wiki);
+            let (path, parsed) = parse_link(&link).unwrap();
+            assert_eq!((path.as_str(), parsed.page, parsed.selection), (file.as_str(), Some(3), fragment.selection));
+            assert_eq!(parse_link(&format!("!{link}")).map(|(_, f)| f.page), Some(Some(3)));
+        }
+        assert_eq!(parse_link("[[Other.pdf]]").map(|(path, f)| (path, f.page)), Some(("Other.pdf".into(), None)));
+        assert_eq!(parse_link("plain text"), None);
+        assert_eq!(parse_link("[a](%ZZ)"), None);
+    }
 
     #[test]
     fn passage_link_and_quote_in_both_forms() {

@@ -5286,6 +5286,7 @@ dependencies = [
  "image",
  "keyring",
  "log",
+ "lopdf",
  "olivin-agent-api",
  "olivin-agent-view",
  "olivin-agents",
@@ -5304,6 +5305,7 @@ dependencies = [
  "olivin-layout",
  "olivin-markdown",
  "olivin-pdf",
+ "olivin-pdf-edit",
  "olivin-pdf-view",
  "olivin-task-view",
  "olivin-tasks",
@@ -5568,6 +5570,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "olivin-pdf-edit"
+version = "0.1.0"
+dependencies = [
+ "lopdf",
+ "olivin-core",
+ "olivin-pdf",
+]
+
+[[package]]
 name = "olivin-pdf-view"
 version = "0.1.0"
 dependencies = [
@@ -5576,6 +5587,7 @@ dependencies = [
  "lopdf",
  "olivin-core",
  "olivin-pdf",
+ "olivin-pdf-edit",
  "olivin-ui",
 ]
 

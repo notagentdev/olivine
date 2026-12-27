@@ -139,8 +139,8 @@ fn reopening_discards_pending_rasters_and_failed_opens(cx: &mut TestAppContext) 
     let view = reader(fixture(1, false), cx);
     view.update(cx, |v, cx| {
         assert!(v.session.thumbnail(0, cx).is_none());
-        open(v, vec![], cx);
-        open(v, fixture(2, false), cx);
+        open(v, vec![], None, cx);
+        open(v, fixture(2, false), None, cx);
     });
     cx.run_until_parked();
     view.read_with(cx, |v, _| {
@@ -193,7 +193,7 @@ fn password_can_be_retried_and_damage_is_not_a_password_prompt(cx: &mut TestAppC
         assert!(!view.session.needs_password());
         assert!(view.error.is_none());
         assert!(view.session.image(0).is_some());
-        open(view, b"not a PDF".to_vec(), cx);
+        open(view, b"not a PDF".to_vec(), None, cx);
     });
     cx.run_until_parked();
     reader.read_with(cx, |view, _| {

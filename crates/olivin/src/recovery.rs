@@ -135,6 +135,22 @@ impl Recovery {
         }
     }
 
+    /// Keeps a version that has no text form, such as a PDF, before it is changed.
+    pub(super) fn keep_bytes(&self, path: &VaultPath, bytes: &[u8], _cx: &App) -> Result<(), String> {
+        let unavailable = "cannot keep the version on disk: file recovery is unavailable";
+        let queue = self.queue.as_ref().ok_or(unavailable)?;
+        let (path, bytes, now) = (path.clone(), bytes.to_vec(), self.now());
+        let receive = queue.run(move |store| store.take_bytes(&path, &bytes, now));
+        #[cfg(not(test))]
+        let result = receive.recv_blocking();
+        #[cfg(test)]
+        let result = _cx.background_executor().block(receive.recv());
+        result
+            .map_err(|_| unavailable.to_owned())?
+            .map(|_| ())
+            .map_err(|error| format!("cannot keep the version on disk in file recovery: {error}"))
+    }
+
     fn now(&self) -> u64 {
         #[cfg(test)]
         if let Some(now) = self.now {
@@ -212,6 +228,9 @@ impl Workspace {
                 RecoveryEvent::Error(message) => this.report(format!("File recovery: {message}"), cx),
                 RecoveryEvent::Restore(path, text) => {
                     this.restore_snapshot(view, path.clone(), text.clone(), window, cx)
+                }
+                RecoveryEvent::RestoreBytes(path, bytes) => {
+                    this.restore_snapshot_bytes(view, path.clone(), bytes.clone(), window, cx)
                 }
             }
         })
@@ -362,6 +381,47 @@ impl Workspace {
         self.close_recovery(window, cx);
         self.open_path(path, window, cx);
     }
+
+    fn restore_snapshot_bytes(
+        &mut self,
+        view: &Entity<RecoveryView>,
+        path: VaultPath,
+        bytes: Arc<Vec<u8>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if view.read(cx).restoring {
+            return;
+        }
+        let current = match self.session.vault().read_bytes(&path) {
+            Ok(current) => Some(current),
+            Err(VaultError::Io(error)) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return self.report(format!("Cannot restore {path}: {error}"), cx),
+        };
+        if current.as_deref() == Some(bytes.as_slice()) {
+            self.close_recovery(window, cx);
+            return self.open_path(&path, window, cx);
+        }
+        if let Some(current) = &current
+            && let Err(error) = self.recovery.keep_bytes(&path, current, cx)
+        {
+            return self.report(format!("Cannot protect {path} before restoring: {error}"), cx);
+        }
+        let change = match self
+            .session
+            .vault()
+            .write_bytes(&path, &bytes)
+            .map_err(Into::into)
+            .and_then(|()| self.session.apply(&VaultEvent::Changed(path.clone())))
+        {
+            Ok(change) => change,
+            Err(error) => return self.report(format!("Cannot restore {path}: {error}"), cx),
+        };
+        self.reload_file_tabs(&path, cx);
+        self.changed(change, cx);
+        self.close_recovery(window, cx);
+        self.open_path(&path, window, cx);
+    }
 }
 
 fn protect_source(store: &Snapshots, path: &VaultPath, text: Option<&str>, mut now: u64) -> Result<(), VaultError> {
@@ -373,6 +433,12 @@ fn protect_source(store: &Snapshots, path: &VaultPath, text: Option<&str>, mut n
         }
     }
     store.take(path, text, now, 0).map(|_| ())
+}
+
+/// A kept version, as the recovery view shows it: the text of a note, or the bytes of a PDF.
+enum Kept {
+    Text(String),
+    Bytes(Vec<u8>),
 }
 
 struct SnapshotRow {
@@ -397,6 +463,7 @@ enum RecoveryEvent {
     Close,
     Error(String),
     Restore(VaultPath, SharedString),
+    RestoreBytes(VaultPath, Arc<Vec<u8>>),
 }
 
 pub(crate) struct RecoveryView {
@@ -408,6 +475,7 @@ pub(crate) struct RecoveryView {
     snapshots: Rc<Vec<SnapshotRow>>,
     taken: Option<u64>,
     text: Option<SharedString>,
+    bytes: Option<Arc<Vec<u8>>>,
     code_font: Option<SharedString>,
     loading: bool,
     restoring: bool,
@@ -470,6 +538,7 @@ impl RecoveryView {
             snapshots: Rc::default(),
             taken: None,
             text: None,
+            bytes: None,
             code_font,
             restoring: false,
             selection_job: 0,
@@ -520,6 +589,7 @@ impl RecoveryView {
         self.snapshot_scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.taken = None;
         self.text = None;
+        self.bytes = None;
         self.selection_job += 1;
         let job = self.selection_job;
         let receive = queue.run(move |store| Ok(store.of(&path)?.into_iter().map(SnapshotRow::from).collect()));
@@ -552,10 +622,15 @@ impl RecoveryView {
         }
         self.taken = Some(snapshot.taken);
         self.text = None;
+        self.bytes = None;
         self.text_scroll.set_offset(point(px(0.), px(0.)));
         self.selection_job += 1;
         let job = self.selection_job;
-        let receive = queue.run(move |store| store.text(&snapshot));
+        // A PDF has no text to show, so its version is kept and restored as bytes.
+        let keep_bytes = super::file_view::is_pdf(&snapshot.path);
+        let receive = queue.run(move |store| {
+            if keep_bytes { Ok(Kept::Bytes(store.bytes(&snapshot)?)) } else { Ok(Kept::Text(store.text(&snapshot)?)) }
+        });
         cx.spawn(async move |this, cx| {
             let Ok(result) = receive.recv().await else { return };
             let _ = this.update(cx, |this, cx| {
@@ -563,7 +638,8 @@ impl RecoveryView {
                     return;
                 }
                 match result {
-                    Ok(text) => this.text = Some(text.into()),
+                    Ok(Kept::Text(text)) => this.text = Some(text.into()),
+                    Ok(Kept::Bytes(bytes)) => this.bytes = Some(Arc::new(bytes)),
                     Err(error) => cx.emit(RecoveryEvent::Error(format!("cannot read snapshot: {error}"))),
                 }
                 cx.notify();
@@ -667,7 +743,8 @@ impl Render for RecoveryView {
         let height = f32::from(viewport.height - px(2. * MARGIN)).clamp(0., HEIGHT);
         let field_focused = self.field.read(cx).focus_handle(cx).is_focused(window);
         let has_text = self.text.is_some();
-        let ready = has_text && !self.restoring;
+        let has_bytes = self.bytes.is_some();
+        let ready = (has_text || has_bytes) && !self.restoring;
         let close = |_: &mut Self, _: &_, _: &mut Window, cx: &mut Context<Self>| cx.emit(RecoveryEvent::Close);
         let mut panel = named(div(), "file-recovery")
             .key_context(CONTEXT)
@@ -781,10 +858,14 @@ impl Render for RecoveryView {
                             )))
                             .child(button("recovery-restore", "Restore", ready, &theme).on_click(cx.listener(
                                 |this, _, _, cx| {
-                                    if !this.restoring
-                                        && let Some((path, text)) = this.selected.clone().zip(this.text.clone())
-                                    {
+                                    if this.restoring {
+                                        return;
+                                    }
+                                    let Some(path) = this.selected.clone() else { return };
+                                    if let Some(text) = this.text.clone() {
                                         cx.emit(RecoveryEvent::Restore(path, text));
+                                    } else if let Some(bytes) = this.bytes.clone() {
+                                        cx.emit(RecoveryEvent::RestoreBytes(path, bytes));
                                     }
                                 },
                             ))),
@@ -846,6 +927,14 @@ impl RecoveryView {
         (self.selected.as_ref(), self.text.as_ref().map(AsRef::as_ref))
     }
 
+    pub(crate) fn bytes_for_test(&self) -> Option<&[u8]> {
+        self.bytes.as_deref().map(Vec::as_slice)
+    }
+
+    pub(crate) fn text_for_test(&self) -> Option<String> {
+        self.text.as_ref().map(ToString::to_string)
+    }
+
     pub(crate) fn preview_offset_for_test(&self) -> gpui::Pixels {
         self.text_scroll.offset().y
     }
@@ -854,7 +943,7 @@ impl RecoveryView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui_tests::{Fixture, disk, opening, path, start, workspace};
+    use crate::ui_tests::{Fixture, click, disk, opening, path, repaint, start, workspace};
 
     #[test]
     fn the_snapshot_location_keeps_the_same_vault_id_across_launches() {
@@ -885,6 +974,43 @@ mod tests {
         });
         assert_eq!(disk(&fixture, "a.md"), "updated");
         assert_eq!(disk(&fixture, "other.xyz"), "other");
+    }
+
+    #[gpui::test]
+    fn a_pdf_snapshot_shows_its_date_and_size_and_restores_its_bytes(cx: &mut gpui::TestAppContext) {
+        let fixture = Fixture::new(&[("a.md", "note")]);
+        let pdf = fixture.root.join("book.pdf");
+        std::fs::write(&pdf, b"%PDF-1.4 changed").unwrap();
+        let (root, cx) = start(cx, &fixture, opening(&fixture));
+        let ws = workspace(cx, &root);
+        let old = b"%PDF-1.4 old".to_vec();
+        ws.update_in(cx, |ws, window, cx| {
+            ws.set_snapshot_folder(fixture.dir.path().join("copies"), 42, cx);
+            ws.recovery.keep_bytes(&path("book.pdf"), &old, cx).expect("a PDF version is kept");
+            ws.open_recovery(window, cx);
+        });
+        repaint(cx);
+        let view = cx.read(|app| ws.read(app).recovery.view.clone()).expect("the recovery view is open");
+        let shown = cx.read(|app| view.read(app).snapshots_for_test());
+        assert_eq!(shown.len(), 1, "the snapshot of the PDF is listed");
+        assert_eq!(shown.first().map(|(taken, _, _)| *taken), Some(42));
+        assert_eq!(
+            shown.first().map(|(_, date, _)| date.to_string()),
+            Some(format(&moment_at(42), "YYYY-MM-DD HH:mm"))
+        );
+        assert_eq!(shown.first().map(|(_, _, size)| size.to_string()), Some("12 B".to_owned()));
+        assert_eq!(cx.read(|app| view.read(app).bytes_for_test().map(<[u8]>::len)), Some(12));
+        assert_eq!(cx.read(|app| view.read(app).text_for_test()), None, "a PDF has no text to preview");
+
+        click(cx, "recovery-restore");
+        assert_eq!(std::fs::read(&pdf).unwrap(), old, "the bytes of the snapshot are back in the file");
+        assert!(!view.read_with(cx, |view, _| view.restoring));
+        assert!(cx.read(|app| ws.read(app).recovery.view.is_none()), "restoring closes the dialog");
+        // The version that was on disk is kept, so the restore itself can be undone.
+        let snapshots = Snapshots::open(fixture.dir.path().join("copies"));
+        let kept: Vec<_> = snapshots.of(&path("book.pdf")).expect("the kept versions");
+        assert_eq!(kept.len(), 2, "the restored-over version is kept too");
+        assert_eq!(snapshots.bytes(&kept[0]).expect("the newer version"), b"%PDF-1.4 changed");
     }
 
     #[gpui::test]

@@ -767,6 +767,29 @@ fn after_word(text: &str, at: usize) -> bool {
     text.get(..at).and_then(|before| before.chars().next_back()).is_some_and(char::is_alphanumeric)
 }
 
+/// Where the parts of a link of `text` are written: the target, and the part after `#` without the `#`. In a table
+/// the backslash before the bar of a wikilink belongs to neither.
+pub fn destination_ranges(text: &str, link: &Link) -> Option<(Range<usize>, Option<Range<usize>>)> {
+    let source = text.get(link.range.clone())?;
+    let source = source.strip_prefix('!').unwrap_or(source);
+    let at = |part: &str| {
+        let start = part.as_ptr() as usize - text.as_ptr() as usize;
+        start..start + part.len()
+    };
+    let dest = match link.kind {
+        LinkKind::Wiki => {
+            let inner = source.strip_prefix("[[")?.strip_suffix("]]")?;
+            inner.split_once('|').map_or(inner, |(dest, _)| dest.strip_suffix('\\').unwrap_or(dest))
+        }
+        LinkKind::Markdown => {
+            let close = matching(source.as_bytes(), 0, b'[', b']')?;
+            destination(source.get(close + 2..source.len().checked_sub(1)?)?)?
+        }
+    };
+    let (target, heading) = dest.split_once('#').map_or((dest, None), |(target, heading)| (target, Some(heading)));
+    Some((at(target.trim()), heading.map(|heading| at(heading.trim()))))
+}
+
 /// `#tag` at `start`: a `#` at the start of the line or after whitespace, then tag characters.
 fn tag_at(text: &str, start: usize, to: usize) -> Option<(&str, usize)> {
     if !text.get(..start)?.chars().next_back().is_none_or(char::is_whitespace) {
@@ -951,4 +974,29 @@ fn hex(byte: u8) -> Option<u8> {
 fn value(part: &str) -> Option<&str> {
     let trimmed = part.trim();
     (!trimmed.is_empty()).then_some(trimmed)
+}
+
+#[cfg(test)]
+mod destination_ranges_tests {
+    use super::{destination_ranges, parse};
+
+    #[test]
+    fn destination_ranges_name_the_target_and_the_heading_of_every_form() {
+        for (note, target, heading) in [
+            ("[[Paper.pdf#page=2|Paper.pdf]]", "Paper.pdf", Some("page=2")),
+            ("äöü ![[ Paper.pdf #page=2 ]]", "Paper.pdf", Some("page=2")),
+            ("| [[Paper.pdf#page=2\\|text]] |", "Paper.pdf", Some("page=2")),
+            ("[[Paper.pdf\\|text]]", "Paper.pdf", None),
+            ("[C# guide](Paper.pdf#page=3)", "Paper.pdf", Some("page=3")),
+            ("[Paper.pdf](Paper.pdf#page=3 \"a # title\")", "Paper.pdf", Some("page=3")),
+            ("ü [x](<My Paper.pdf#page=3>)", "My Paper.pdf", Some("page=3")),
+            ("![x](My%20Paper.pdf)", "My%20Paper.pdf", None),
+        ] {
+            let links = parse(note).links;
+            let ranges = links.first().and_then(|link| destination_ranges(note, link));
+            let (at, hash) = ranges.unwrap_or_else(|| panic!("no ranges in {note}"));
+            assert_eq!(note.get(at), Some(target), "{note}");
+            assert_eq!(hash.and_then(|range| note.get(range)), heading, "{note}");
+        }
+    }
 }

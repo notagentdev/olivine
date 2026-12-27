@@ -8,4 +8,4 @@ pub mod links;
 pub mod model;
 pub mod text;
 
-pub use model::{Annotation, Destination, Glyph, LinkTarget, OutlineItem, PageInfo, PageLink, PdfRect};
+pub use model::{Annotation, Destination, Glyph, LabelRange, LinkTarget, OutlineItem, PageInfo, PageLink, PdfRect};

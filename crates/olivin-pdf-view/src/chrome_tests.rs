@@ -88,10 +88,10 @@ fn find_refreshes_when_the_document_pages_change(cx: &mut TestAppContext) {
     let mut r = Reader::new(cx);
     r.keys("secondary-f h i");
     assert_eq!(r.read(|v| v.find.len()), 3);
-    r.view.update(r.cx, |v, cx| crate::session::open(v, vec![], cx));
+    r.view.update(r.cx, |v, cx| crate::session::open(v, vec![], None, cx));
     r.paint();
     assert!(r.read(|v| v.find.is_empty()));
-    r.view.update(r.cx, |v, cx| crate::session::open(v, document(), cx));
+    r.view.update(r.cx, |v, cx| crate::session::open(v, document(), None, cx));
     r.cx.run_until_parked();
     r.paint();
     assert_eq!(r.read(|v| v.find.len()), 3);

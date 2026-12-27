@@ -105,3 +105,17 @@ fn files_and_links_lists_the_cache_of_web_pictures_and_deletes_one_or_all(cx: &m
     assert!(cx.update(|_, app| Store::cache_list(app)).is_empty());
     assert!(names.iter().all(|name| !cache.join(name).exists()), "all of them are deleted");
 }
+
+#[gpui::test]
+fn changing_pdf_files_is_off_until_a_click_turns_it_on(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[], &[]);
+    open_settings(cx, &setup);
+    section(cx, "files");
+    // Any other switch of this section writes the file, so the default of this one can be read.
+    reveal(cx, "settings-pdf-colored-only");
+    click_on(cx, "settings-pdf-colored-only");
+    assert!(saved(&setup)["pdf"]["change_files"].is_null(), "off by default");
+    reveal(cx, "settings-pdf-change-files");
+    click_on(cx, "settings-pdf-change-files");
+    assert_eq!(saved(&setup)["pdf"]["change_files"], true);
+}

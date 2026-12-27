@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, Bounds, BoxShadow, Context, Div, Hsla, ImageSource, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ObjectFit, Pixels, Rgba, ScrollWheelEvent, Task, Window, canvas, div, img, point, prelude::*, px,
-    rgb,
+    MouseMoveEvent, ObjectFit, Pixels, Rgba, ScrollWheelEvent, Task, Window, anchored, canvas, deferred, div, img,
+    point, prelude::*, px, rgb,
 };
 use olivin_core::{Rect, VaultPath, Vec2};
 use olivin_pdf::layout::{Layout, Position, Spread, Zoom};
@@ -15,6 +15,17 @@ use olivin_pdf::text::Selection;
 use olivin_ui::{FONT_UI_SMALL, RADIUS_M, Theme, theme, to_vec2, tooltip};
 
 use crate::{PdfEvent, PdfView, session};
+
+/// The open menu of a page. What it holds ends with it.
+pub(crate) struct Menu {
+    /// Where it was opened, in the window.
+    at: gpui::Point<Pixels>,
+    /// The annotation and the link of the page under it, when it was opened over one.
+    pub(crate) annotation: Option<u32>,
+    pub(crate) link: Option<u32>,
+    /// The comment of the annotation while it is typed.
+    pub(crate) comment: Option<crate::edit::Input>,
+}
 
 #[derive(Default)]
 pub struct State {
@@ -26,7 +37,7 @@ pub struct State {
     drawing: bool,
     region: Option<(usize, PdfRect)>,
     selection: Vec<(usize, Selection)>,
-    menu: Option<Vec2>,
+    pub(crate) menu: Option<Menu>,
     target: Option<Fragment>,
     restore: Option<Position>,
     settled: Option<Task<()>>,
@@ -36,6 +47,11 @@ pub struct State {
 }
 
 impl State {
+    /// Closes the menu of a page, once a row of it was taken.
+    pub(crate) fn close_menu(&mut self) {
+        self.menu = None;
+    }
+
     pub(crate) fn index_highlights(&mut self, highlights: &[crate::Highlight]) {
         self.highlights.clear();
         for (index, highlight) in highlights.iter().enumerate() {
@@ -208,7 +224,19 @@ pub fn show_pending(view: &mut PdfView, cx: &mut Context<PdfView>) {
         set_position(view, position, cx);
     }
     let Some(fragment) = view.pending.take() else { return };
-    let Some(dest) = fragment.destination() else { return };
+    let Some(mut dest) = fragment.destination() else { return };
+    // A point in a remote PDF travels as a zero-area rectangle in PDF coordinates.
+    // Wait for this file's transform. It can differ from the link's source file.
+    if let Some([x, y, right, bottom]) = fragment.rect
+        && x == right
+        && y == bottom
+        && fragment.offset.is_none()
+        && let Some(space) = view.session.page_space(dest.page)
+    {
+        let point = space.display([x, y, x, y]);
+        dest.left = Some(point.x0);
+        dest.top = Some(point.y0);
+    }
     go_to(view, &dest, cx);
     if let Some(&rect) = passage(view, dest.page, &fragment).first()
         && fragment.offset.is_none()
@@ -247,6 +275,10 @@ fn unlock(view: &mut PdfView, cx: &mut Context<PdfView>) {
 }
 
 pub fn key_down(view: &mut PdfView, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<PdfView>) {
+    if crate::edit::key_down(view, event, cx) {
+        cx.stop_propagation();
+        return;
+    }
     if !view.focus.is_focused(window) {
         return;
     }
@@ -311,17 +343,33 @@ fn hit(view: &PdfView, at: gpui::Point<Pixels>) -> Option<(usize, (f32, f32))> {
     })
 }
 
+/// The screen point of a point of a page, in the display space of the page (x from the left, y from the top).
+#[cfg(test)]
+pub(crate) fn point_at(view: &PdfView, page: usize, at: Vec2) -> Option<gpui::Point<Pixels>> {
+    let layout = view.layout.as_ref()?;
+    let bounds = layout.page(page)?;
+    Some(view.surface.bounds.origin + olivin_ui::to_point(bounds.min + at * layout.scale - view.scroll))
+}
+
 fn press(view: &mut PdfView, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<PdfView>) {
     window.focus(&view.focus);
     if event.button == MouseButton::Right {
-        view.surface.menu = (view.surface.region.is_some() || !view.surface.selection.is_empty())
-            .then(|| to_vec2(event.position - view.surface.bounds.origin));
+        let (annotation, link) = match (view.options.can_change, hit(view, event.position)) {
+            (true, Some((page, point))) => crate::edit::under(view, page, point),
+            _ => (None, None),
+        };
+        view.surface.menu = (annotation.is_some()
+            || link.is_some()
+            || view.surface.region.is_some()
+            || !view.surface.selection.is_empty())
+        .then(|| Menu { at: event.position, annotation, link, comment: None });
     } else {
         view.surface.menu = None;
         view.surface.selection.clear();
         view.surface.region = None;
         view.surface.drawing = event.modifiers.alt;
         view.surface.drag = hit(view, event.position);
+        crate::edit::dismiss_menus(view);
     }
     cx.notify();
 }
@@ -356,8 +404,8 @@ fn drag(view: &mut PdfView, event: &MouseMoveEvent, _: &mut Window, cx: &mut Con
     }
 }
 
-fn copy_menu(view: &PdfView, cx: &Context<PdfView>) -> Option<Div> {
-    let at = view.surface.menu?;
+/// The values of the copy rows of the selection.
+fn copy_rows(view: &PdfView) -> Option<Vec<(&'static str, String)>> {
     let file = VaultPath::new(&format!("{}.pdf", view.file))?;
     let mut texts = Vec::new();
     let mut quotes = Vec::new();
@@ -376,24 +424,7 @@ fn copy_menu(view: &PdfView, cx: &Context<PdfView>) -> Option<Div> {
         links.push(copy.link());
         texts.push(text);
     }
-    let theme = theme(cx);
-    let hover = theme.surface_hover;
-    let max = view.surface.viewport() - Vec2::new(190., 98.);
-    let mut menu = div()
-        .absolute()
-        .left(px(at.x.min(max.x).max(0.)))
-        .top(px(at.y.min(max.y).max(0.)))
-        .w(px(190.))
-        .p(px(6.))
-        .occlude()
-        .bg(theme.surface)
-        .border_1()
-        .border_color(theme.border)
-        .rounded(RADIUS_M)
-        .text_size(FONT_UI_SMALL)
-        .text_color(theme.text)
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-    let actions = if let Some((page, rect)) = view.surface.region {
+    Some(if let Some((page, rect)) = view.surface.region {
         let fragment = Fragment {
             page: Some(page + 1),
             rect: Some(view.session.page_space(page)?.pdf(rect)),
@@ -410,13 +441,36 @@ fn copy_menu(view: &PdfView, cx: &Context<PdfView>) -> Option<Div> {
             ("Copy as quote", quotes.join("\n\n")),
             ("Copy link to selection", links.join(" ")),
         ]
-    };
-    for (label, value) in actions {
+    })
+}
+
+fn context_menu(view: &PdfView, window: &Window, cx: &Context<PdfView>) -> Option<AnyElement> {
+    let open = view.surface.menu.as_ref()?;
+    let theme = theme(cx);
+    let hover = theme.surface_hover;
+    let mut menu = div()
+        .id("pdf-menu")
+        .debug_selector(|| "pdf-menu".into())
+        .w(px(190.))
+        .max_h(window.viewport_size().height - px(8.))
+        .overflow_y_scroll()
+        .p(px(6.))
+        .occlude()
+        .bg(theme.surface)
+        .border_1()
+        .border_color(theme.border)
+        .rounded(RADIUS_M)
+        .text_size(FONT_UI_SMALL)
+        .text_color(theme.text)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+    let selected = view.surface.region.is_some() || !view.surface.selection.is_empty();
+    for (label, value) in selected.then(|| copy_rows(view)).flatten().into_iter().flatten() {
         menu = menu.child(
             div()
                 .id(label)
                 .debug_selector(|| label.into())
                 .h(px(28.))
+                .flex_none()
                 .flex()
                 .items_center()
                 .cursor_pointer()
@@ -429,7 +483,28 @@ fn copy_menu(view: &PdfView, cx: &Context<PdfView>) -> Option<Div> {
                 })),
         );
     }
-    Some(menu)
+    if view.options.can_change {
+        let areas: Vec<_> = view
+            .surface
+            .selection
+            .iter()
+            .filter_map(|&(page, selection)| {
+                let quads = view.session.text(page)?.rects(selection);
+                (!quads.is_empty()).then_some((page, quads))
+            })
+            .collect();
+        if !areas.is_empty() {
+            menu = crate::edit::markup(view, menu, &areas, cx);
+            menu = crate::edit::paste_link(menu, &areas, cx);
+        }
+        if let Some(annotation) = open.annotation {
+            menu = crate::edit::annotation_menu(view, menu, annotation, cx);
+        }
+        if let Some(link) = open.link {
+            menu = crate::edit::link_menu(view, menu, link, selected, cx);
+        }
+    }
+    Some(deferred(anchored().position(open.at).snap_to_window().child(menu)).into_any_element())
 }
 
 fn follow(view: &mut PdfView, target: &LinkTarget, cx: &mut Context<PdfView>) {
@@ -444,6 +519,15 @@ fn follow(view: &mut PdfView, target: &LinkTarget, cx: &mut Context<PdfView>) {
             }) =>
         {
             cx.emit(PdfEvent::OpenExternal(uri.clone()))
+        }
+        // Another file of the vault: the app resolves it, and goes to the page it names.
+        LinkTarget::File { path, page, at } => {
+            let target = match (page, at) {
+                (Some(page), Some((x, y))) => format!("{path}#page={}&rect={x},{y},{x},{y}", page.saturating_add(1)),
+                (Some(page), None) => format!("{path}#page={}", page.saturating_add(1)),
+                (None, _) => path.clone(),
+            };
+            cx.emit(PdfEvent::OpenLink { target, new_tab: false });
         }
         _ => {}
     }
@@ -519,6 +603,10 @@ fn page_element(view: &PdfView, page: usize, bounds: Rect, scale: f32, cx: &Cont
         let target = link.target.clone();
         let label = match &target {
             LinkTarget::Internal(dest) => format!("Page {}", dest.page.saturating_add(1)),
+            LinkTarget::File { path, page, .. } => match page {
+                Some(page) => format!("{path}, page {}", page.saturating_add(1)),
+                None => path.clone(),
+            },
             LinkTarget::Named(s) | LinkTarget::Uri(s) | LinkTarget::Unsupported(s) => s.clone(),
         };
         element = element.child(
@@ -638,7 +726,7 @@ fn page_scroll(axis: gpui::Axis, cx: &Context<PdfView>) -> olivin_ui::ScrollSour
     )
 }
 
-pub fn render(view: &mut PdfView, _: &mut Window, cx: &mut Context<PdfView>) -> AnyElement {
+pub fn render(view: &mut PdfView, window: &mut Window, cx: &mut Context<PdfView>) -> AnyElement {
     let viewport = view.surface.viewport();
     session::refresh(view, viewport, cx);
     show_pending(view, cx);
@@ -711,7 +799,7 @@ pub fn render(view: &mut PdfView, _: &mut Window, cx: &mut Context<PdfView>) -> 
     surface
         .child(olivin_ui::scrollbar("pdf-y", Vertical, page_scroll(Vertical, cx)))
         .child(olivin_ui::scrollbar("pdf-x", Horizontal, page_scroll(Horizontal, cx)))
-        .children(copy_menu(view, cx))
+        .children(context_menu(view, window, cx))
         .into_any_element()
 }
 

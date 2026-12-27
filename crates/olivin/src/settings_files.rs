@@ -253,6 +253,19 @@ impl SettingsView {
                 ),
             ),
             Item::row(
+                "pdf-change-files",
+                "Change PDF files",
+                "Highlight, underline, link, order pages, edit the outline and page labels in the PDF file itself.",
+                self.switch(
+                    "settings-pdf-change-files",
+                    self.pdf_flag("change_files"),
+                    |this, _, cx| {
+                        this.set_feature(Feature::Pdf, "change_files", (!this.pdf_flag("change_files")).into(), cx);
+                    },
+                    cx,
+                ),
+            ),
+            Item::row(
                 "pdf-palette",
                 "PDF highlight colors",
                 "Copy the palette to edit it, then paste names and colors like Yellow=#FFDC42, Red=#FF6060. The first is the default.",
