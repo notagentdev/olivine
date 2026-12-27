@@ -147,6 +147,8 @@ pub enum Drag {
     Move {
         grab: Vec2,
         ids: Vec<String>,
+        /// Everything that moves: `ids` and what lies in the groups among them, decided at the first step.
+        moving: Option<Vec<String>>,
         applied: Vec2,
         start: Rect,
         snap: Snapping,
@@ -234,19 +236,27 @@ impl Drag {
     /// Turns a move into a move of copies of the selection, for an alt drag.
     /// The copies become the selection and the document keeps the originals.
     pub fn copy(&mut self, doc: &mut CanvasDoc, selected: &mut Vec<String>) -> bool {
-        let Self::Move { ids, start, .. } = self else {
+        let Self::Move { ids, moving, start, .. } = self else {
             return false;
         };
         if selected.is_empty() {
             return false;
         }
-        let copies = select::duplicate(doc, selected);
+        // A group is copied with what lies in it.
+        let sources = doc.with_held(&selected.iter().map(String::as_str).collect::<Vec<_>>());
+        let copies = select::duplicate(doc, &sources);
         let Some(copied) = copies.iter().filter_map(|id| doc.node(id)).map(Node::rect).reduce(Rect::union) else {
             return false;
         };
-        *ids = copies.clone();
+        *selected = sources
+            .iter()
+            .zip(&copies)
+            .filter(|(source, _)| selected.contains(source))
+            .map(|(_, copy)| copy.clone())
+            .collect();
+        ids.clone_from(selected);
+        *moving = Some(copies);
         *start = copied;
-        *selected = copies;
         true
     }
 }
@@ -331,6 +341,7 @@ pub fn press(
             Some(Drag::Move {
                 grab: point,
                 ids: selected.clone(),
+                moving: None,
                 applied: Vec2::ZERO,
                 start,
                 snap,
@@ -527,7 +538,7 @@ pub fn redo(doc: &mut CanvasDoc, history: &mut History, selected: &mut Vec<Strin
 /// Applies the drag to the document at `world`.
 fn edit(doc: &mut CanvasDoc, drag: &mut Drag, world: Vec2) {
     match drag {
-        Drag::Move { grab, ids, applied, start, snap, options, .. } => {
+        Drag::Move { grab, ids, moving, applied, start, snap, options, .. } => {
             let mut delta = Vec2::new(world.x - grab.x, world.y - grab.y);
             if options.shift {
                 delta = select::axis(delta);
@@ -541,8 +552,10 @@ fn edit(doc: &mut CanvasDoc, drag: &mut Drag, world: Vec2) {
             let want = Vec2::new((delta.x + offset.x).round(), (delta.y + offset.y).round());
             let step = want - *applied;
             if step != Vec2::ZERO {
-                let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-                doc.move_nodes(&ids, step);
+                // Decided once: a group does not collect the cards it is dragged over.
+                let moving =
+                    moving.get_or_insert_with(|| doc.with_held(&ids.iter().map(String::as_str).collect::<Vec<_>>()));
+                doc.shift_nodes(moving, step);
                 *applied = want;
             }
         }

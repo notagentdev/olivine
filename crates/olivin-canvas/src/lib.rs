@@ -216,6 +216,12 @@ impl CanvasDoc {
     /// Moves the nodes by `delta`. A moved group takes along every node that
     /// lies entirely inside it. No node is moved twice.
     pub fn move_nodes(&mut self, ids: &[&str], delta: Vec2) {
+        let all = self.with_held(ids);
+        self.shift_nodes(&all, delta);
+    }
+
+    /// The nodes `ids` and every node that lies in a group among them, in the order of the document.
+    pub fn with_held(&self, ids: &[&str]) -> Vec<String> {
         let mut moving: Vec<bool> = self.nodes.iter().map(|node| ids.contains(&node.id.as_str())).collect();
         loop {
             let groups: Vec<Rect> = self
@@ -237,9 +243,14 @@ impl CanvasDoc {
                 break;
             }
         }
+        self.nodes.iter().zip(moving).filter(|(_, moves)| *moves).map(|(node, _)| node.id.clone()).collect()
+    }
+
+    /// Moves the nodes `ids` and no other: a group leaves behind what lies in it.
+    pub fn shift_nodes(&mut self, ids: &[String], delta: Vec2) {
         let (dx, dy) = (round(delta.x), round(delta.y));
-        for (node, moves) in self.nodes.iter_mut().zip(moving) {
-            if moves {
+        for node in &mut self.nodes {
+            if ids.contains(&node.id) {
                 node.x = node.x.saturating_add(dx);
                 node.y = node.y.saturating_add(dy);
             }
@@ -710,6 +721,7 @@ mod tests {
         let mut doc = CanvasDoc::default();
         push(&mut doc, "g", NodeType::Group, rect(0.0, 0.0, 400.0, 300.0));
         push(&mut doc, "a", NodeType::Text, rect(50.0, 50.0, 100.0, 60.0));
+        assert_eq!(doc.with_held(&["g"]).len(), doc.with_held(&["g", "a"]).len());
         doc.move_nodes(&["g", "a"], Vec2::new(10.0, 20.0));
         assert_eq!((doc.node("a").unwrap().x, doc.node("a").unwrap().y), (60, 70));
     }
