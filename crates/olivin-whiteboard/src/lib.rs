@@ -1657,9 +1657,10 @@ impl WhiteboardView {
                     camera.set(Some(fitted));
                     fitted
                 });
-                // The cards over the board were chosen for another camera or size: one more frame.
-                if drawn_for != (Some(fitted), viewport) {
-                    window.refresh();
+                // Layout first supplies the viewport during this frame. Refresh is a no-op while
+                // painting, so schedule a new frame for the card editors and hosted views.
+                if base && drawn_for != (Some(fitted), viewport) {
+                    window.request_animation_frame();
                 }
                 let mut cache = text.borrow_mut();
                 let file_texts = file_texts.borrow();

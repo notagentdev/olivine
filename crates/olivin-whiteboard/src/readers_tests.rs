@@ -166,6 +166,23 @@ fn a_web_picture_asked_for_in_a_card_editor_is_asked_for_by_the_board(cx: &mut T
 }
 
 #[gpui::test]
+fn the_first_fit_shows_markdown_cards_without_a_click_or_pan(cx: &mut TestAppContext) {
+    let (doc, ids) = cards(&["# A heading", "- [ ] task"]);
+    let (view, cx) = open(doc, cx);
+    // No calls to paint or place here. The board must ask for the frame after it fits.
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(32));
+    cx.run_until_parked();
+    for id in ids {
+        let card = reader(&view, cx, &id).expect("a visible card after the initial fit");
+        card.read_with(cx, |editor, _| {
+            assert_eq!(editor.mode(), Mode::Reading);
+            assert!(editor.content_height().is_some());
+        });
+    }
+}
+
+#[gpui::test]
 fn a_card_with_markdown_has_an_editor_in_reading_view_while_it_is_in_view_and_readable(cx: &mut TestAppContext) {
     let (doc, ids) = cards(&["# Head\n- [ ] task", "plain words"]);
     let (view, cx) = open(doc, cx);
