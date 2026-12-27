@@ -6915,3 +6915,90 @@ is closed, nothing runs.
   `result` as base64), and the `image` contents of the result of `mcpToolCall` and `dynamicToolCall`. notagent-lite: the `image` contents of the result of a tool. All of them. The session writes bytes to `<StartOptions::data>/pictures/`, named by the hash of the bytes, before the event leaves it; a picture that cannot
   be read is left out without an error.
 - **Kept:** the history has the paths. A file that is gone is drawn as its name.
+
+## Stage 26: the functions that were left out
+
+Every section below replaces the line "Not built" or "Not in the set" of the section it names. A worker leaves nothing of it
+out: what cannot be built is reported with its reason, and stays on the list. Sources: the documentation of Obsidian and of the
+plugin a section names, and for Vim its own help (`/usr/share/vim/vim91/doc` on macOS, <https://vimhelp.org>).
+
+### Vim keys, the second set (olivin-editor, F14)
+
+Each command does what `index.txt`, `motion.txt`, `change.txt`, `insert.txt`, `repeat.txt` and `cmdline.txt` say, with a count
+and with a register where Vim takes one, in Normal, Visual and Visual line mode.
+
+| Group | Keys |
+|---|---|
+| Text objects | `iw aw iW aW is as ip ap`, `i( a( ib ab i[ a[ i{ a{ iB aB i< a<`, `i" a" i' a' `` i` a` ``, `it at`; for the operators and in Visual mode |
+| Motions | `f F t T ; ,`, `W B E ge gE`, `( )`, `%`, `H M L`, `+ - _`, `\|`, `g0 g^ g$ gj gk gm`, `go`, `* # g* g#`, `?`, `gn gN` |
+| Changes | `r R J gJ ~ g~ gu gU g~~ guu gUU`, `X s S Y`, `>> << > <` with a motion, `gp gP ]p [p`, `gv`, `gi gI`, `gq gw` with a motion, `=`: gives the lines the indent of the line above, `&` |
+| Repeat | `.` repeats the last change with its count and register; `@:` |
+| Marks | `m{a-zA-Z}`, `'{mark}`, `` `{mark} ``, and the marks `'' `` ` ` `` `. '. `^ `[ `] `< `>`; a mark moves with the text; `'A` to `'Z` open their note |
+| Registers | `"{a-z}`, `"{A-Z}` adds, `"0` to `"9`, `"-`, `"_`, `"+ "*` the clipboard, `"/ ": ". "%` for reading; without a name the register of the first set |
+| Macros | `q{a-zA-Z0-9}`, `q`, `@{a-z}`, `@@`, with a count; the status shows "recording @a" |
+| View | `zz zt zb z. z- z<enter>`, `zo zc za zO zC zA zR zM zj zk` on the folds of the editor |
+| Search | `/` and `?` with a pattern on the line at the foot, `n N` in its direction, a search as a motion of an operator |
+| Links | `gf gd` and `gx` open the link under the caret (`OpenLink`, `OpenUrl`) |
+| Close | `ZZ ZQ` |
+
+- **The line at the foot.** `:` (in Visual mode with `'<,'>`), `/` and `?` open one line at the foot of the editor, `FONT_CODE`,
+  with the up and down keys for its history of the session; `escape` closes it, `enter` runs it. An error stands there in `error`.
+- **Ranges:** a number, `.`, `$`, `%`, `'m`, `/pattern/`, `?pattern?`, with `+n` and `-n`, joined by `,` or `;`.
+- **Commands of `:`** with their short forms: a range alone; `s` with the flags `& c e g i I n p`, and `&&`; `g` and `v`; `d y m t co j`;
+  `> <`; `norm`; `sort` with `! i n u r`; `pu`; `k ma delm marks`; `reg di`; `u red`; `noh`; `w wa q qa wq x`, each with `!`; `e` and
+  `enew`; `r` with a note; `bn bp`; `sp vs`; `set` for `number wrap ignorecase smartcase tabstop`. What concerns more than the text goes to
+  the host as `EditorEvent::Vim(VimHost)`.
+- A pattern is a pattern of Vim: `\v \m \c \C \< \> \+ \= \{n,m} \| \( \) \1 \zs \ze` are turned into the engine of `fancy_regex`.
+- One command, one macro and one `:` command are one undo step each. A command that changes the text keeps the folds as an edit does.
+- The keys of Vim with Ctrl (`ctrl-r`, `ctrl-d`, `ctrl-v` and others) are not in this set: rule 6 of `AGENTS.md` forbids a key that names
+  `ctrl`. The user decides (Q05).
+
+### Formulas: numbers, macros, chemistry, pictures (olivin-editor, F05)
+
+- **Numbers.** `\tag{x}` and `\tag*{x}` show their text at the right edge of the column, on the axis of the formula. `\label{a}` belongs to
+  the tag of its formula, or of its line in `align` and `gather`. `\ref{a}` gives the text of that tag, `\eqref{a}` gives it in
+  parentheses, in every formula of the note, also above the label; a name that is not there gives `???`. A change of a tag sets the
+  formulas that refer to it again, and no others.
+- **Macros.** `\newcommand`, `\renewcommand`, `\providecommand` (with a number of arguments and a first value), `\def` and `\let`, `\DeclareMathOperator` hold
+  from the formula they stand in to the end of the note, in the order of the text, as MathJax keeps them. A change sets the formulas
+  below it again whose source uses that name, and no others. A macro that calls itself without end gives an error, not a hang.
+- **Chemistry.** `\ce{…}` and `\pu{…}` as the manual of mhchem 4 describes them: formulas, charges, numbers, isotopes, states, bonds, arrows with
+  text above and below, precipitate and gas, precipitation arrows, math inside, units.
+- **A picture.** `Editor::drawn_at(offset) -> Option<Drawn>` gives the formula or the diagram at a place as SVG in the colours of the theme.
+
+### Mermaid: links, pan and zoom, export (olivin-editor, F06)
+
+- **Links.** `click <node> "<url>"`, `click <node> href "<url>"`, both with a tooltip, and the class `internal-link` (`class A,B internal-link;`, the text of the
+  node is the target) make a node a link. A click on it sends `OpenLink` or `OpenUrl`, in Live Preview with `secondary`, in Reading view without; the
+  pointer is a hand over it. A `click` that calls a script does nothing.
+- **Pan and zoom.** Over a diagram three icon buttons appear at its top right: larger, smaller, first size. The wheel with `secondary` and a pinch zoom at the
+  pointer, a drag moves a diagram that is larger than its room; a double click gives the first size. The room keeps its height. The wheel alone scrolls the
+  note. At a larger size the picture is made again, so it stays sharp. Zoom and place are kept while the note is open.
+- **Export** goes through `Editor::drawn_at`: "Copy as picture" (PNG at twice the size), "Copy as SVG", "Save as…" (`.svg` or `.png`) in the menu of the editor and in the command
+  palette (`editor:copy-drawn-picture`, `editor:copy-drawn-svg`, `editor:save-drawn-picture`), for formulas and for diagrams.
+
+### Git: the rest (olivin-vault, olivin, F31)
+
+- **Staging.** The Git tab has two lists, "Staged changes" and "Changes". A row has a button to stage, to unstage and to discard (a discard asks first and goes to
+  file recovery before it is done); the title of a list has the same for all its files. "Commit" commits what is staged, or everything when nothing is staged;
+  "Commit all" commits everything. A field above the lists takes the message; empty, the template is used. `git:amend` changes the last commit.
+- **Difference.** A click on a change opens a tab with the difference: against the index or against the last commit, side by side or in one column, words that changed marked, with a
+  button per hunk to stage, unstage or discard it. Pictures show both versions. `git:open-diff` opens it for the active note.
+- **History.** "Git history" (`git:history`) is a tab of the right panel: commits with subject, author, date and branches, all of them, read in pages while it scrolls; a commit opens to its
+  files, a file to its difference. `git:file-history` shows the commits of the active note, through renames. A version of a file is opened read only and can be restored.
+- **Line authorship.** `git:toggle-line-authorship`: a column at the left of the text with author and date of each line, coloured by age; the pointer over it shows the
+  commit, a click opens it. Lines that are not committed say so.
+- **Branches.** Create, switch, rename, delete, merge, and publish; a switch with changes in the way says which files stop it. The branch in the status bar opens the list.
+- **Clone.** "Clone a repository" on the start screen and in the palette: address and folder, with progress and "Cancel"; the vault opens when it is done.
+- **Submodules** are listed with their state; init, update, and commit and sync go through them when `submodules` is on.
+- **Password.** When Git asks for a name, a password or the passphrase of a key, a dialog of Olivine asks (`GIT_ASKPASS` and `SSH_ASKPASS` with the program of the app itself);
+  "Remember" hands it to the credential helper of Git. Olivine writes it nowhere and prints it nowhere.
+- Conflicts: a file with a conflict opens in the difference with "Take ours", "Take theirs" and "Take both" per place.
+
+### Graph: time-lapse and the links of a local graph (olivin-index, olivin-graph-view, olivin, F17)
+
+- **Time-lapse** (Obsidian, "Graph view"): the button with a wand in the row of the graph and `graph:animate` show the graph grow in the order in which the files were made.
+  A bar at the foot has play, pause, a slider over the time with the date, and the speed. A node comes in with its links as soon as both ends are there, at the place the
+  layout gives it. `escape` ends it and the whole graph is back.
+- **A local graph** has three more switches: "Incoming links", "Outgoing links" (both on) and "Neighbor links" (off): links between the notes around, not only those on a way from the centre.
+  They are kept with the depth. The names are those of Obsidian.
