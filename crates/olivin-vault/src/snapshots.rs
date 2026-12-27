@@ -99,13 +99,25 @@ impl Snapshots {
     }
 
     pub fn take(&self, path: &VaultPath, text: &str, now: u64, every: u64) -> Result<bool, VaultError> {
-        self.take_at(path, text, now, Some(every))
+        if !Self::keeps(path, text) {
+            return Ok(false);
+        }
+        self.keep(path, text.as_bytes(), now, Some(every))
     }
 
     /// Keeps the pre-edit text without waiting for the normal snapshot interval.
     /// Callers serialize writes to a store, as with `take` and `moved`.
     pub fn take_forced(&self, path: &VaultPath, text: &str, now: u64) -> Result<bool, VaultError> {
-        self.take_at(path, text, now, None)
+        if !Self::keeps(path, text) {
+            return Ok(false);
+        }
+        self.keep(path, text.as_bytes(), now, None)
+    }
+
+    /// Keeps the bytes of a file that has no text form, such as a PDF, without waiting for an interval.
+    /// Callers serialize writes to a store, as with the other `take` functions.
+    pub fn take_bytes(&self, path: &VaultPath, bytes: &[u8], now: u64) -> Result<bool, VaultError> {
+        self.keep(path, bytes, now, None)
     }
 
     /// Whether this path holds a document that can be snapshotted and restored as text.
@@ -124,10 +136,7 @@ impl Snapshots {
                 || text.contains("data-olivin-drawing"))
     }
 
-    fn take_at(&self, path: &VaultPath, text: &str, mut now: u64, every: Option<u64>) -> Result<bool, VaultError> {
-        if !Self::keeps(path, text) {
-            return Ok(false);
-        }
+    fn keep(&self, path: &VaultPath, bytes: &[u8], mut now: u64, every: Option<u64>) -> Result<bool, VaultError> {
         if let Some(folder) = self.folder(path, false)? {
             let mut candidates: Vec<_> = entries(&folder)?
                 .into_iter()
@@ -141,9 +150,7 @@ impl Snapshots {
                 if !entry.file_type()?.is_file() {
                     continue;
                 }
-                if every.is_some_and(|every| now.saturating_sub(taken) < every)
-                    || fs::read(entry.path())? == text.as_bytes()
-                {
+                if every.is_some_and(|every| now.saturating_sub(taken) < every) || fs::read(entry.path())? == bytes {
                     return Ok(false);
                 }
                 break;
@@ -162,7 +169,7 @@ impl Snapshots {
                     Err(error) => return Err(error.into()),
                 }
             }
-            atomic_write(&target, text.as_bytes())?;
+            atomic_write(&target, bytes)?;
             return Ok(true);
         }
     }
@@ -179,6 +186,13 @@ impl Snapshots {
             .folder(&snapshot.path, false)?
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "snapshot not found"))?;
         Ok(fs::read_to_string(folder.join(format!("{}.snapshot", snapshot.taken)))?)
+    }
+
+    pub fn bytes(&self, snapshot: &Snapshot) -> Result<Vec<u8>, VaultError> {
+        let folder = self
+            .folder(&snapshot.path, false)?
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "snapshot not found"))?;
+        Ok(fs::read(folder.join(format!("{}.snapshot", snapshot.taken)))?)
     }
 
     pub fn notes(&self) -> Result<Vec<VaultPath>, VaultError> {

@@ -55,6 +55,24 @@ fn base_files_can_be_recovered_as_text() {
 }
 
 #[test]
+fn bytes_of_a_file_without_a_text_form_can_be_kept_and_read_again() {
+    let dir = tempdir().unwrap();
+    let store = Snapshots::open(dir.path());
+    let pdf = path("files/paper.pdf");
+    assert!(store.take_bytes(&pdf, b"%PDF-1.7 old", 100).unwrap());
+    assert!(!store.take_bytes(&pdf, b"%PDF-1.7 old", 101).unwrap());
+    assert!(store.take_bytes(&pdf, b"%PDF-1.7 new", 101).unwrap());
+    let copies = store.of(&pdf).unwrap();
+    assert_eq!(copies.iter().map(|copy| copy.taken).collect::<Vec<_>>(), [101, 100]);
+    assert_eq!(copies[0].bytes, 12);
+    assert_eq!(store.bytes(&copies[0]).unwrap(), b"%PDF-1.7 new");
+    assert_eq!(store.bytes(&copies[1]).unwrap(), b"%PDF-1.7 old");
+    assert_eq!(store.notes().unwrap(), vec![pdf.clone()]);
+    // The text of such a file is not kept as text.
+    assert!(!store.take(&pdf, "text", 200, 0).unwrap());
+}
+
+#[test]
 fn only_olivine_drawings_of_svg_files_are_kept() {
     let dir = tempdir().unwrap();
     let store = Snapshots::open(dir.path());
