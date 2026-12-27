@@ -5,22 +5,15 @@ use serde_json::{Map, Value, json};
 
 use crate::error::{ApiError, ErrorCode};
 
-pub(crate) const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
-
 pub(crate) enum LineOutcome {
     Line(Vec<u8>),
     Eof,
-    TooLong,
     Stopped,
 }
 
-/// Reads one `\n`-terminated line up to `max_bytes`, preserving partial bytes across
+/// Reads one `\n`-terminated line and preserves partial bytes across
 /// read timeouts so callers can check `stopped` without corrupting slow frames.
-pub(crate) fn read_bounded_line<R: BufRead>(
-    reader: &mut R,
-    max_bytes: usize,
-    stopped: &AtomicBool,
-) -> io::Result<LineOutcome> {
+pub(crate) fn read_frame<R: BufRead>(reader: &mut R, stopped: &AtomicBool) -> io::Result<LineOutcome> {
     let mut buf = Vec::new();
     loop {
         if stopped.load(Ordering::Acquire) {
@@ -30,10 +23,7 @@ pub(crate) fn read_bounded_line<R: BufRead>(
             Ok(&[]) => return Ok(LineOutcome::Eof),
             Ok(chunk) => {
                 if let Some(pos) = chunk.iter().position(|&b| b == b'\n') {
-                    if buf.len().saturating_add(pos) > max_bytes {
-                        reader.consume(pos + 1);
-                        return Ok(LineOutcome::TooLong);
-                    }
+                    buf.try_reserve(pos).map_err(io::Error::other)?;
                     if let Some(slice) = chunk.get(..pos) {
                         buf.extend_from_slice(slice);
                     }
@@ -44,10 +34,7 @@ pub(crate) fn read_bounded_line<R: BufRead>(
                     return Ok(LineOutcome::Line(buf));
                 }
                 let len = chunk.len();
-                if buf.len().saturating_add(len) > max_bytes {
-                    reader.consume(len);
-                    return Ok(LineOutcome::TooLong);
-                }
+                buf.try_reserve(len).map_err(io::Error::other)?;
                 buf.extend_from_slice(chunk);
                 reader.consume(len);
             }
@@ -180,13 +167,13 @@ mod tests {
     use std::io::BufReader;
 
     #[test]
-    fn stopped_reader_consumes_nothing_and_unterminated_input_is_bounded() {
+    fn stopped_reader_consumes_nothing_and_discards_unterminated_input() {
         let stopped = AtomicBool::new(true);
         let mut bytes = &b"abcde"[..];
-        assert!(matches!(read_bounded_line(&mut bytes, 4, &stopped).unwrap(), LineOutcome::Stopped));
+        assert!(matches!(read_frame(&mut bytes, &stopped).unwrap(), LineOutcome::Stopped));
         assert_eq!(bytes, b"abcde");
         stopped.store(false, Ordering::Release);
-        assert!(matches!(read_bounded_line(&mut bytes, 4, &stopped).unwrap(), LineOutcome::TooLong));
+        assert!(matches!(read_frame(&mut bytes, &stopped).unwrap(), LineOutcome::Eof));
     }
 
     #[test]
@@ -194,11 +181,13 @@ mod tests {
         let stopped = AtomicBool::new(false);
         let mut reader = BufReader::with_capacity(2, "书\r\n{}".as_bytes());
         assert!(
-            matches!(read_bounded_line(&mut reader, 4, &stopped).unwrap(), LineOutcome::Line(line) if line == "书".as_bytes())
+            matches!(read_frame(&mut reader, &stopped).unwrap(), LineOutcome::Line(line) if line == "书".as_bytes())
         );
-        assert!(matches!(read_bounded_line(&mut reader, 4, &stopped).unwrap(), LineOutcome::Eof));
+        assert!(matches!(read_frame(&mut reader, &stopped).unwrap(), LineOutcome::Eof));
         let mut oversized = BufReader::with_capacity(2, "😀!\n".as_bytes());
-        assert!(matches!(read_bounded_line(&mut oversized, 4, &stopped).unwrap(), LineOutcome::TooLong));
+        assert!(
+            matches!(read_frame(&mut oversized, &stopped).unwrap(), LineOutcome::Line(line) if line == "😀!".as_bytes())
+        );
     }
 
     #[test]

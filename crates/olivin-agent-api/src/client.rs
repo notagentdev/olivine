@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 use serde_json::{Map, Value, json};
 
 use crate::error::{ApiError, ErrorCode};
-use crate::wire::{LineOutcome, MAX_LINE_BYTES, encode_line, read_bounded_line, write_frame};
+use crate::wire::{LineOutcome, encode_line, read_frame, write_frame};
 
 #[derive(Debug)]
 pub enum ClientError {
@@ -140,13 +140,10 @@ impl Client {
 
     fn read_object(&mut self) -> Result<Map<String, Value>, ClientError> {
         static NEVER_STOP: AtomicBool = AtomicBool::new(false);
-        let bytes = match read_bounded_line(&mut self.reader, MAX_LINE_BYTES, &NEVER_STOP)? {
+        let bytes = match read_frame(&mut self.reader, &NEVER_STOP)? {
             LineOutcome::Line(bytes) => bytes,
             LineOutcome::Eof | LineOutcome::Stopped => {
                 return Err(ClientError::Io(io::Error::new(io::ErrorKind::UnexpectedEof, "connection closed")));
-            }
-            LineOutcome::TooLong => {
-                return Err(ClientError::Protocol("server line exceeded maximum size".to_string()));
             }
         };
         let text =

@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::net::{Shutdown, TcpStream};
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value, json};
 use tempfile::{TempDir, tempdir};
 
-use crate::server::{PACE_BURST, PACE_INTERVAL};
 use crate::{
     API_VERSION, Agents, Answer, ApiError, Client, ClientError, Decision, Endpoint, ErrorCode, Event, Incoming,
     Otherwise, Profile, Server, endpoints, local_call, new_token,
@@ -26,15 +25,7 @@ struct Harness {
 
 impl Harness {
     fn new(allow: &[&str], ask: &[&str], deny: &[&str], otherwise: Otherwise) -> Self {
-        Self::with_timeouts(
-            allow,
-            ask,
-            deny,
-            otherwise,
-            Duration::from_secs(5),
-            Duration::from_secs(5),
-            (PACE_BURST, PACE_INTERVAL),
-        )
+        Self::with_timeouts(allow, ask, deny, otherwise, None, None)
     }
 
     fn with_timeouts(
@@ -42,9 +33,8 @@ impl Harness {
         ask: &[&str],
         deny: &[&str],
         otherwise: Otherwise,
-        ask_timeout: Duration,
-        call_timeout: Duration,
-        pace: (u32, Duration),
+        ask_timeout: Option<Duration>,
+        call_timeout: Option<Duration>,
     ) -> Self {
         let dir = tempdir().unwrap();
         let agents_file = dir.path().join("agents.json");
@@ -67,8 +57,7 @@ impl Harness {
         agents.save_to(&agents_file).unwrap();
 
         let server = Arc::new(
-            Server::start_with_timeouts(agents_file.clone(), &run_dir, &vault_dir, ask_timeout, call_timeout, pace)
-                .unwrap(),
+            Server::start_with_timeouts(agents_file.clone(), &run_dir, &vault_dir, ask_timeout, call_timeout).unwrap(),
         );
         Self { _dir: dir, agents_file, run_dir, vault_dir, token, server }
     }
@@ -276,15 +265,7 @@ fn path_is_normalized_and_call_accessors_work() {
 
 #[test]
 fn ask_once_always_deny_dropped_and_timeout() {
-    let h = Harness::with_timeouts(
-        &["@read"],
-        &[],
-        &[],
-        Otherwise::Ask,
-        Duration::from_millis(150),
-        Duration::from_secs(5),
-        (PACE_BURST, PACE_INTERVAL),
-    );
+    let h = Harness::with_timeouts(&["@read"], &[], &[], Otherwise::Ask, Some(Duration::from_millis(150)), None);
     let server = Arc::clone(&h.server);
     let (timeout_seen, after_timeout) = mpsc::channel();
 
@@ -457,7 +438,7 @@ fn auth_sanitizes_client_name_for_both_ask_and_call() {
     let tail = "界".repeat(61);
     let mut client = Client::connect(h.server.port(), &h.token, &format!("é\n\u{85}{tail}trailing")).unwrap();
     let caller = thread::spawn(move || client.call("app.info", Map::new()));
-    let expected = format!("é  {tail}");
+    let expected = format!("é  {tail}trailing");
     let Incoming::Ask(ask) = h.server.recv().unwrap() else { panic!("expected Ask") };
     assert_eq!(ask.client(), expected);
     ask.answer(Answer::Once);
@@ -468,106 +449,32 @@ fn auth_sanitizes_client_name_for_both_ask_and_call() {
 }
 
 #[test]
-fn pace_counts_auth_and_waits_for_refill_without_an_error() {
-    let interval = Duration::from_millis(200);
-    let h = Harness::with_timeouts(
-        &[],
-        &[],
-        &[],
-        Otherwise::Deny,
-        Duration::from_secs(5),
-        Duration::from_secs(5),
-        (2, interval),
-    );
-    let start = Instant::now();
+fn a_burst_of_local_requests_is_not_paced() {
+    let h = Harness::new(&["@read"], &[], &[], Otherwise::Deny);
     let mut client = h.connect();
-    for _ in 0..3 {
+    let start = Instant::now();
+    for _ in 0..160 {
         assert_eq!(client.call("app.access", Map::new()).unwrap()["profile"], "tester");
     }
-    assert!(start.elapsed() >= 2 * interval, "auth must spend a token from the initial burst");
+    // The old bucket queued this burst for six seconds even on an idle server.
+    assert!(start.elapsed() < Duration::from_secs(4));
 }
 
 #[test]
-fn pace_does_not_spend_another_connections_tokens() {
-    let h = Harness::with_timeouts(
-        &["@read"],
-        &[],
-        &[],
-        Otherwise::Deny,
-        Duration::from_secs(5),
-        Duration::from_secs(5),
-        (2, Duration::from_secs(10)),
-    );
-    let mut first = h.connect();
-    first.call("app.access", Map::new()).unwrap();
-    let waiting = thread::spawn(move || first.call("app.info", Map::new()));
-    let mut other = Client::connect(h.server.port(), &h.token, "fresh").unwrap();
-    let caller = thread::spawn(move || other.call("app.info", Map::new()));
+fn an_unanswered_call_leaves_other_connections_free_and_stops_with_the_server() {
+    let h = Harness::new(&["@read"], &[], &[], Otherwise::Deny);
+    let mut waiting = h.connect();
+    let caller = thread::spawn(move || waiting.call("app.info", Map::new()));
     let Incoming::Call(call) = h.server.recv().unwrap() else { panic!("expected Call") };
-    assert_eq!(call.client(), "fresh", "a fresh connection should reach the host first");
+    assert_eq!(h.connect().call("app.access", Map::new()).unwrap()["profile"], "tester");
+    h.server.stop();
+    assert!(caller.join().unwrap().is_err());
     call.reply(Ok(Value::Null));
-    assert_eq!(caller.join().unwrap().unwrap(), Value::Null);
-    h.server.stop();
-    assert!(matches!(waiting.join().unwrap(), Err(ClientError::Io(_))));
-}
-
-#[test]
-fn pace_wait_ends_on_peer_close() {
-    let h = Harness::with_timeouts(
-        &[],
-        &[],
-        &[],
-        Otherwise::Deny,
-        Duration::from_secs(5),
-        Duration::from_secs(5),
-        (1, Duration::from_secs(10)),
-    );
-    let mut stream = TcpStream::connect(("127.0.0.1", h.server.port())).unwrap();
-    let mut reader = BufReader::new(stream.try_clone().unwrap());
-    writeln!(stream, "{}", json!({"jsonrpc":"2.0","id":1,"method":"auth","params":{"token":h.token}})).unwrap();
-    let mut line = String::new();
-    reader.read_line(&mut line).unwrap();
-    stream.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"app.access\"}\n").unwrap();
-    stream.shutdown(Shutdown::Write).unwrap();
-    assert_eq!(reader.read_line(&mut line).unwrap(), 0, "the queued request must not run after close");
-}
-
-#[test]
-fn pace_wait_ends_on_server_stop() {
-    let h = Harness::with_timeouts(
-        &[],
-        &[],
-        &[],
-        Otherwise::Deny,
-        Duration::from_secs(5),
-        Duration::from_secs(5),
-        (1, Duration::from_secs(10)),
-    );
-    let mut stream = TcpStream::connect(("127.0.0.1", h.server.port())).unwrap();
-    let mut reader = BufReader::new(stream.try_clone().unwrap());
-    writeln!(stream, "{}", json!({"jsonrpc":"2.0","id":1,"method":"auth","params":{"token":h.token}})).unwrap();
-    let mut line = String::new();
-    reader.read_line(&mut line).unwrap();
-    stream.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"app.access\"}\n").unwrap();
-    h.server.stop();
-    match reader.read_line(&mut line) {
-        Ok(0) => {}
-        Err(err) if matches!(err.kind(), ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted) => {}
-        result => panic!("the queued request must not run after stop: {result:?}"),
-    }
 }
 
 #[test]
 fn call_dropped_and_call_timeout() {
-    let h = Harness::with_timeouts(
-        &["@read"],
-        &[],
-        &[],
-        Otherwise::Deny,
-        Duration::from_secs(5),
-        Duration::from_millis(150),
-        (PACE_BURST, PACE_INTERVAL),
-    );
+    let h = Harness::with_timeouts(&["@read"], &[], &[], Otherwise::Deny, None, Some(Duration::from_millis(150)));
     let server = Arc::clone(&h.server);
     let host = thread::spawn(move || {
         let Incoming::Call(call) = server.recv().unwrap() else { panic!("expected Call") };
@@ -709,9 +616,20 @@ fn malformed_server_messages_report_protocol_errors() {
 }
 
 #[test]
-fn oversized_server_frame_fails_before_json_decoding() {
-    let error = scripted_server("x".repeat(crate::wire::MAX_LINE_BYTES + 1)).unwrap_err();
-    assert!(matches!(error, ClientError::Protocol(message) if message.contains("maximum size")));
+fn large_request_and_response_frames_round_trip_without_truncating_the_next_frame() {
+    let h = Harness::new(&["@read", "@write"], &[], &[], Otherwise::Deny);
+    let server = Arc::clone(&h.server);
+    let host = thread::spawn(move || {
+        let Incoming::Call(call) = server.recv().unwrap() else { panic!("expected Call") };
+        let text = call.text("text").unwrap().to_owned();
+        call.reply(Ok(Value::String(text)));
+    });
+    let mut client = h.connect();
+    let body = "界".repeat(2_800_000);
+    let reply = client.call("files.write", params(&[("path", json!("a.md")), ("text", json!(body))])).unwrap();
+    assert_eq!(reply.as_str(), Some(body.as_str()));
+    assert_eq!(client.call("app.access", Map::new()).unwrap()["profile"], "tester");
+    host.join().unwrap();
 }
 
 fn scripted_server(mut reply: String) -> Result<Client, ClientError> {
@@ -740,7 +658,7 @@ fn event_reader_distinguishes_unexpected_replies_from_disconnects() {
 }
 
 #[test]
-fn seventeenth_connection_is_closed_at_once() {
+fn seventeenth_connection_is_served_alongside_existing_clients() {
     let h = Harness::new(&["@read"], &[], &[], Otherwise::Deny);
     let mut clients = Vec::new();
     for i in 0..16 {
@@ -748,9 +666,8 @@ fn seventeenth_connection_is_closed_at_once() {
         clients.push(client);
     }
 
-    // 17th connection must fail with an IO error (closed immediately).
-    let err = Client::connect(h.server.port(), &h.token, "c17").unwrap_err();
-    assert!(matches!(err, ClientError::Io(_)), "expected closed 17th connection, got {err:?}");
+    let mut next = Client::connect(h.server.port(), &h.token, "c17").unwrap();
+    assert_eq!(next.call("app.access", Map::new()).unwrap()["profile"], "tester");
 
     // Existing clients still work.
     assert_eq!(clients[0].call("app.access", Map::new()).unwrap()["profile"], "tester");

@@ -18,16 +18,9 @@ use crate::error::{API_VERSION, ApiError, ErrorCode};
 use crate::methods::{EVENT_KINDS, Method, ParamKind, Resource, method as lookup_method, methods_json};
 use crate::profiles::Agents;
 use crate::wire::{
-    LineOutcome, MAX_LINE_BYTES, ParsedRequest, encode_error, encode_line, encode_result, parse_request,
-    read_bounded_line, write_frame,
+    LineOutcome, ParsedRequest, encode_error, encode_line, encode_result, parse_request, read_frame, write_frame,
 };
 
-const MAX_CONNECTIONS: usize = 16;
-const ASK_TIMEOUT: Duration = Duration::from_secs(120);
-const CALL_TIMEOUT: Duration = Duration::from_secs(30);
-pub(crate) const PACE_BURST: u32 = 40;
-pub(crate) const PACE_INTERVAL: Duration = Duration::from_millis(1_000 / 20);
-const CLIENT_NAME_LIMIT: usize = 64;
 const READ_POLL_TIMEOUT: Duration = Duration::from_millis(100);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const WAIT_SLICE: Duration = Duration::from_millis(50);
@@ -220,7 +213,7 @@ pub struct Ask {
     resource: Option<String>,
     rule: String,
     slot: Option<Slot<Answer>>,
-    deadline: Instant,
+    deadline: Option<Instant>,
     conn: Weak<Connection>,
     stopped: Arc<AtomicBool>,
 }
@@ -276,7 +269,7 @@ impl Ask {
         let Ok(state) = slot.state.lock() else { return false };
         matches!(*state, SlotState::Pending)
             && !self.stopped.load(Ordering::Acquire)
-            && Instant::now() < self.deadline
+            && self.deadline.is_none_or(|end| Instant::now() < end)
             && self.conn.upgrade().is_some_and(|conn| !conn.peer_closed())
     }
 }
@@ -484,39 +477,6 @@ impl Connection {
     }
 }
 
-struct Pace {
-    interval: Duration,
-    capacity: Duration,
-    budget: Duration,
-    updated: Instant,
-}
-
-impl Pace {
-    fn new((burst, interval): (u32, Duration)) -> Self {
-        let capacity = interval * burst;
-        Self { interval, capacity, budget: capacity, updated: Instant::now() }
-    }
-
-    fn take(&mut self, conn: &Connection, stopped: &AtomicBool) -> bool {
-        let mut waited = false;
-        loop {
-            let now = Instant::now();
-            self.budget = (self.budget + now.duration_since(self.updated)).min(self.capacity);
-            self.updated = now;
-            let delay = self.interval.saturating_sub(self.budget);
-            if stopped.load(Ordering::Acquire) || ((waited || !delay.is_zero()) && conn.peer_closed()) {
-                return false;
-            }
-            if delay.is_zero() {
-                self.budget -= self.interval;
-                return true;
-            }
-            waited = true;
-            thread::park_timeout(delay.min(WAIT_SLICE));
-        }
-    }
-}
-
 struct ThreadEntry {
     done: Arc<AtomicBool>,
     handle: JoinHandle<()>,
@@ -524,9 +484,8 @@ struct ThreadEntry {
 
 struct Shared {
     stopped: Arc<AtomicBool>,
-    ask_timeout: Duration,
-    call_timeout: Duration,
-    pace: (u32, Duration),
+    ask_timeout: Option<Duration>,
+    call_timeout: Option<Duration>,
     queue: IncomingQueue,
     agents: Mutex<AgentsCache>,
     connections: Mutex<HashMap<u64, Arc<Connection>>>,
@@ -587,16 +546,17 @@ impl Server {
     /// Reads `agents_file` now, and again when its modification time or its length changed;
     /// it looks at each `auth` and at each request.
     pub fn start(agents_file: PathBuf, run_dir: &Path, vault: &Path) -> io::Result<Server> {
-        Self::start_with_timeouts(agents_file, run_dir, vault, ASK_TIMEOUT, CALL_TIMEOUT, (PACE_BURST, PACE_INTERVAL))
+        Self::start_with_timeouts(agents_file, run_dir, vault, None, None)
     }
 
+    /// Interactive calls normally wait until a response, disconnect or shutdown.
+    /// A caller with an explicit deadline can still opt into cancellation.
     pub(crate) fn start_with_timeouts(
         agents_file: PathBuf,
         run_dir: &Path,
         vault: &Path,
-        ask_timeout: Duration,
-        call_timeout: Duration,
-        pace: (u32, Duration),
+        ask_timeout: Option<Duration>,
+        call_timeout: Option<Duration>,
     ) -> io::Result<Server> {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let port = listener.local_addr()?.port();
@@ -609,7 +569,6 @@ impl Server {
             stopped: Arc::new(AtomicBool::new(false)),
             ask_timeout,
             call_timeout,
-            pace,
             queue: IncomingQueue::new(),
             agents: Mutex::new(AgentsCache::load(agents_file)),
             connections: Mutex::new(HashMap::new()),
@@ -779,10 +738,6 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
             let Ok(mut conns) = shared.connections.lock() else {
                 break;
             };
-            if conns.len() >= MAX_CONNECTIONS {
-                let _ = stream.shutdown(Shutdown::Both);
-                continue;
-            }
             conns.insert(conn_id, Arc::clone(&conn));
         }
 
@@ -823,10 +778,9 @@ struct Session {
 fn serve_connection(stream: TcpStream, conn: Arc<Connection>, shared: &Shared) {
     let _ = conn.worker.set(thread::current());
     let mut reader = BufReader::new(stream);
-    let mut pace = Pace::new(shared.pace);
     let mut session: Option<Session> = None;
 
-    while let Ok(LineOutcome::Line(line)) = read_bounded_line(&mut reader, MAX_LINE_BYTES, &shared.stopped) {
+    while let Ok(LineOutcome::Line(line)) = read_frame(&mut reader, &shared.stopped) {
         let (id, method_name, params) = match parse_request(&line) {
             ParsedRequest::Request { id, method, params } => (id, method, params),
             ParsedRequest::Notification => continue,
@@ -838,7 +792,7 @@ fn serve_connection(stream: TcpStream, conn: Arc<Connection>, shared: &Shared) {
             }
         };
 
-        if !pace.take(&conn, &shared.stopped) {
+        if shared.stopped.load(Ordering::Acquire) {
             break;
         }
 
@@ -856,7 +810,6 @@ fn serve_connection(stream: TcpStream, conn: Arc<Connection>, shared: &Shared) {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .chars()
-                .take(CLIENT_NAME_LIMIT)
                 .map(|ch| if ch.is_control() { ' ' } else { ch })
                 .collect();
             let profile = match shared.agents.lock() {
@@ -966,7 +919,7 @@ fn serve_connection(stream: TcpStream, conn: Arc<Connection>, shared: &Shared) {
                 if !shared.queue.push(Incoming::Call(call)) {
                     break;
                 }
-                let deadline = Instant::now() + shared.call_timeout;
+                let deadline = shared.call_timeout.and_then(|timeout| Instant::now().checked_add(timeout));
                 match wait_for_slot(&slot, deadline, &conn, &shared.stopped) {
                     WaitOutcome::Ready(Ok(value)) => {
                         if send_result(&conn, &id, &value).is_err() {
@@ -1057,7 +1010,7 @@ fn authorize_call(
             continue;
         }
         let slot = new_slot(Some(thread::current()));
-        let deadline = Instant::now() + shared.ask_timeout;
+        let deadline = shared.ask_timeout.and_then(|timeout| Instant::now().checked_add(timeout));
         let ask = Ask {
             profile: profile.name.clone(),
             client: session.client.clone(),
@@ -1205,7 +1158,12 @@ fn subscribe_kinds(params: &Map<String, Value>) -> Vec<String> {
     if requested.is_empty() { EVENT_KINDS.iter().map(|kind| (*kind).to_string()).collect() } else { requested }
 }
 
-fn wait_for_slot<T>(slot: &Slot<T>, deadline: Instant, conn: &Connection, stopped: &AtomicBool) -> WaitOutcome<T> {
+fn wait_for_slot<T>(
+    slot: &Slot<T>,
+    deadline: Option<Instant>,
+    conn: &Connection,
+    stopped: &AtomicBool,
+) -> WaitOutcome<T> {
     loop {
         let Ok(mut state) = slot.state.lock() else { return WaitOutcome::Dropped };
         if stopped.load(Ordering::Acquire) || conn.peer_closed() {
@@ -1216,7 +1174,7 @@ fn wait_for_slot<T>(slot: &Slot<T>, deadline: Instant, conn: &Connection, stoppe
             SlotState::Dropped => return WaitOutcome::Dropped,
             SlotState::Pending => {}
         }
-        let remaining = deadline.saturating_duration_since(Instant::now());
+        let remaining = deadline.map_or(WAIT_SLICE, |end| end.saturating_duration_since(Instant::now()));
         if remaining.is_zero() {
             return WaitOutcome::TimedOut;
         }
