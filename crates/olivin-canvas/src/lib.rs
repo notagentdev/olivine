@@ -15,6 +15,7 @@ pub use style::{Dash, Shape, Way};
 
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use olivin_core::{Rect, Vec2};
@@ -427,8 +428,9 @@ impl CanvasDoc {
 /// Undo and redo for a document. Stores whole-document snapshots.
 #[derive(Clone, Debug, Default)]
 pub struct History {
-    undo: Vec<CanvasDoc>,
-    redo: Vec<CanvasDoc>,
+    // Sibling views can share immutable snapshots, even while one is being edited.
+    undo: Vec<Arc<CanvasDoc>>,
+    redo: Vec<Arc<CanvasDoc>>,
 }
 
 impl History {
@@ -438,7 +440,7 @@ impl History {
 
     /// Call before changing `doc`: remembers its current state and clears redo.
     pub fn record(&mut self, doc: &CanvasDoc) {
-        self.undo.push(doc.clone());
+        self.undo.push(Arc::new(doc.clone()));
         self.redo.clear();
     }
 
@@ -447,7 +449,7 @@ impl History {
         let Some(previous) = self.undo.pop() else {
             return false;
         };
-        self.redo.push(std::mem::replace(doc, previous));
+        self.redo.push(Arc::new(std::mem::replace(doc, Arc::unwrap_or_clone(previous))));
         true
     }
 
@@ -464,7 +466,7 @@ impl History {
         let Some(next) = self.redo.pop() else {
             return false;
         };
-        self.undo.push(std::mem::replace(doc, next));
+        self.undo.push(Arc::new(std::mem::replace(doc, Arc::unwrap_or_clone(next))));
         true
     }
 
@@ -1035,6 +1037,22 @@ mod tests {
         doc.remove_nodes(&["c"]);
         assert_eq!(doc.node("b").unwrap().extra, before);
         assert!(doc.extra.contains_key("metadata"));
+    }
+
+    #[test]
+    fn copied_history_can_undo_without_mutating_the_other_view() {
+        let mut history = History::new();
+        let mut doc = CanvasDoc::default();
+        history.record(&doc);
+        doc.add_text_node(rect(0., 0., 120., 60.), "one");
+        let (mut second, mut other) = (history.clone(), doc.clone());
+        assert!(second.undo(&mut other));
+        assert!(other.nodes.is_empty());
+        assert_eq!(doc.nodes.len(), 1);
+        assert!(history.can_undo());
+        assert!(!history.can_redo());
+        assert!(second.redo(&mut other));
+        assert_eq!(doc, other);
     }
 
     #[test]
