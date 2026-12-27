@@ -383,3 +383,20 @@ fn source_mode_draws_the_source_of_an_embed(cx: &mut TestAppContext) {
     assert_eq!(height(&view, cx, 0), line, "a source line is as tall as its text");
     assert_eq!(drawn(&view, cx, 0).as_deref(), Some("![[pic.png|120x80]]"));
 }
+
+#[gpui::test]
+fn the_arrows_pass_a_line_with_a_picture_below_it(cx: &mut TestAppContext) {
+    let path = picture("pic.png");
+    let (view, cx) = open("top\n![[pic.png|120x80]]\nnext", cx);
+    focus(&view, cx);
+    set_embeds(&view, cx, vec![(link("pic.png"), Embed::Image(path))]);
+    paint(&view, cx);
+    let line = |view: &Entity<Editor>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, _| view.text().get(..view.buffer.cursor()).unwrap().matches('\n').count())
+    };
+    for (key, want) in [("down", 1), ("down", 2), ("up", 1), ("up", 0)] {
+        cx.simulate_keystrokes(key);
+        paint(&view, cx);
+        assert_eq!(line(&view, cx), want, "{key}");
+    }
+}

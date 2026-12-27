@@ -252,8 +252,12 @@ impl Paragraph {
     }
 
     fn text_height(&self) -> Pixels {
-        self.height
-            - self.own.filter(|own| !own.instead && self.owner == blocks::Owner::Code).map_or(px(0.), |own| own.height)
+        match self.own {
+            Some(own) if !own.instead => self.height - own.height,
+            // The caret passes an embed as one line, however high it is.
+            Some(_) if self.owner == blocks::Owner::Embed => self.line_height,
+            _ => self.height,
+        }
     }
 
     fn hidden_math(&self) -> bool {
@@ -947,6 +951,15 @@ impl Layout {
     /// Whether a paste at these selections may put HTML in as Markdown.
     pub(crate) fn paste_converts(&mut self, text: &str, selections: &[Range<usize>]) -> bool {
         crate::html_paste::converts(self.syntax.update(text), selections)
+    }
+
+    /// `to`, or the start of the text of a task when `to` is before it and its box is drawn there.
+    pub(crate) fn past_box(&mut self, text: &str, to: usize) -> usize {
+        if !crate::reading::formats(self.mode) {
+            return to;
+        }
+        let syntax = self.syntax.update(text);
+        syntax.lines.iter().find(|line| to <= line.range.end).map_or(to, |line| blocks::list::past_box(line, to))
     }
 
     /// Where the caret may go, from `from` to `to`, if a block claims the move

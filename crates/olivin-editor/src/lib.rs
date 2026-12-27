@@ -659,11 +659,42 @@ impl Editor {
     /// Lets the block of the line the caret moved onto pull it back.
     fn clamped(&mut self, from: usize) {
         let to = self.buffer.cursor();
-        let allowed = self.layout.borrow_mut().allowed(self.buffer.text(), from, to);
+        let extend = self.buffer.has_selection();
+        let mut allowed = self.layout.borrow_mut().allowed(self.buffer.text(), from, to);
+        if !extend {
+            allowed = self.layout.borrow_mut().past_box(self.buffer.text(), allowed);
+        }
         if allowed != to {
-            let extend = self.buffer.has_selection();
             self.buffer.move_to(allowed, extend);
         }
+    }
+
+    /// One step back. Before the text of a task is its box, so the step goes to the line above.
+    fn step_back(&mut self, step: impl Fn(&mut Buffer), cx: &mut Context<Self>) {
+        let mut carets = Vec::new();
+        self.at_carets(|editor, _, _| {
+            let at = editor.buffer.cursor();
+            let text = editor.buffer.text();
+            let first = !text.get(..at).unwrap_or_default().contains('\n');
+            let boxed = at.checked_sub(1).is_some_and(|before| {
+                text.is_char_boundary(before) && editor.layout.borrow_mut().past_box(text, before) == at
+            });
+            if boxed && !editor.buffer.has_selection() {
+                carets.push((at, first));
+            }
+            false
+        });
+        self.move_carets(
+            |buffer| match carets.iter().find(|(at, _)| *at == buffer.cursor() && !buffer.has_selection()) {
+                Some((_, true)) => {}
+                Some((_, false)) => {
+                    buffer.line_start(false);
+                    buffer.left(false);
+                }
+                None => step(buffer),
+            },
+            cx,
+        );
     }
 
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
@@ -698,7 +729,7 @@ impl Editor {
     }
 
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_carets(|buffer| buffer.left(false), cx);
+        self.step_back(|buffer| buffer.left(false), cx);
     }
 
     fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
@@ -714,7 +745,7 @@ impl Editor {
     }
 
     fn word_left(&mut self, _: &WordLeft, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_carets(|buffer| buffer.word_left(false), cx);
+        self.step_back(|buffer| buffer.word_left(false), cx);
     }
 
     fn select_word_left(&mut self, _: &SelectWordLeft, _: &mut Window, cx: &mut Context<Self>) {

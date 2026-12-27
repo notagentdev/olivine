@@ -61,6 +61,14 @@ pub fn item(drawn: &mut Drawn, line: &Line, prefix: &Prefix, left: Pixels, caret
     drawn.dots.push(left + px(4.));
 }
 
+/// `to`, or where the text of the task begins when `to` is before it: the box is drawn in place of these characters,
+/// so a caret between them cannot be seen, and typing there would break the task.
+pub(crate) fn past_box(line: &Line, to: usize) -> usize {
+    let Some((_, task)) = task_of(line) else { return to };
+    let text = (task.range.end + 1).min(line.range.end);
+    if line.range.start <= to && to < text { text } else { to }
+}
+
 /// Where the task box of a line is, from the left of the text, and its task:
 /// the first task of the line.
 pub(crate) fn task_of(line: &Line) -> Option<(Pixels, &Task)> {
@@ -126,6 +134,17 @@ pub struct Ticked {
 }
 
 impl Ticked {
+    /// The line is drawn as the click left it, so no second delivery of that click comes: the next click on the box is
+    /// a new one, also after an undo.
+    pub fn settle(&mut self, line: &Line) {
+        if let Some((start, done)) = self.last
+            && start == line.range.start
+            && task_of(line).is_some_and(|(_, task)| task.done == done)
+        {
+            self.last = None;
+        }
+    }
+
     /// What a click on the box of the task of `line` does: ticks it, one edit
     /// and so one undo step. `None` when the click is for something else.
     pub fn click(&mut self, line: &Line, click: &Click) -> Option<Answer> {
@@ -166,7 +185,7 @@ pub fn keys(
     let Some(item) = item_of(line) else {
         return Keys::default();
     };
-    let mut keys = Keys { enter: Some(enter(text, line, item)), ..Keys::default() };
+    let mut keys = Keys { enter: Some(enter(text, line, item, offset, selection)), ..Keys::default() };
     let touched = selection.cloned().unwrap_or(offset..offset);
     let affected: Vec<&Line> = syntax
         .lines
@@ -196,7 +215,7 @@ fn item_of(line: &Line) -> Option<&Prefix> {
 
 /// The text of a new item after `enter` on `line`: the next number, an empty
 /// task box, and the same markers and inset before it.
-fn enter(text: &str, line: &Line, item: &Prefix) -> Edit {
+fn enter(text: &str, line: &Line, item: &Prefix, offset: usize, selection: Option<&Range<usize>>) -> Edit {
     let Prefix::Item { marker, number, task } = item else {
         return Edit::Insert("\n".to_owned());
     };
@@ -210,9 +229,20 @@ fn enter(text: &str, line: &Line, item: &Prefix) -> Edit {
         };
     }
     let source = text.get(line.range.start..marker.start).unwrap_or_default();
+    if selection.is_none() && offset < content {
+        return line_above(line, source, offset);
+    }
     let marker = text.get(marker.start..marker.end).unwrap_or_default();
     let next = next_marker(marker, *number, task.is_some());
     Edit::Insert(format!("\n{source}{next}"))
+}
+
+/// `enter` with the caret before the text of a line, in or before its markers: the line goes down as it is, below an
+/// empty one. `source` is what the markers of a quote around it begin with.
+pub(crate) fn line_above(line: &Line, source: &str, offset: usize) -> Edit {
+    let empty = format!("{}\n", if source.trim().is_empty() { "" } else { source });
+    let caret = offset + empty.len();
+    Edit::Replace { range: line.range.start..line.range.start, text: empty, select: caret..caret }
 }
 
 /// Where the text of an item starts: after its marker, its task box and the
@@ -390,7 +420,8 @@ fn definition(syntax: &Syntax, text: &str, label: &str) -> Option<usize> {
 
 /// What a line of this kind paints of its own, before or after its text: the
 /// box of a task, in place of the source it hides.
-pub fn paint(line: &Line, _state: &mut State, stage: Stage, painted: &mut Painted<'_>) {
+pub fn paint(line: &Line, state: &mut State, stage: Stage, painted: &mut Painted<'_>) {
+    state.clicked.settle(line);
     paint_task(line, stage, painted);
 }
 

@@ -51,13 +51,13 @@ pub struct State {
 
 /// What `enter`, `shift-enter`, `tab`, `shift-tab`, `backspace` and `delete` do
 /// on a line of this kind: `enter` starts the next line of the quote.
-pub fn keys(text: &str, line: &Line, _state: &mut State, _selection: Option<&Range<usize>>) -> Keys {
-    next_line(text, line)
+pub fn keys(text: &str, line: &Line, _state: &mut State, offset: usize, selection: Option<&Range<usize>>) -> Keys {
+    next_line(text, line, offset, selection)
 }
 
 /// The next line of a quote, for `enter`: it starts with the same markers, and
 /// a line that is nothing but markers gives them up.
-pub fn next_line(text: &str, line: &Line) -> Keys {
+pub fn next_line(text: &str, line: &Line, offset: usize, selection: Option<&Range<usize>>) -> Keys {
     let mut content = line.range.start;
     for prefix in &line.prefix {
         if let Prefix::Quote { marker, .. } = prefix {
@@ -69,6 +69,8 @@ pub fn next_line(text: &str, line: &Line) -> Keys {
     }
     let enter = if text.get(content..line.range.end).is_none_or(|rest| rest.trim().is_empty()) {
         Edit::Replace { range: line.range.clone(), text: String::new(), select: line.range.start..line.range.start }
+    } else if selection.is_none() && offset < content {
+        list::line_above(line, "", offset)
     } else {
         let marker = text.get(line.range.start..content).unwrap_or_default();
         Edit::Insert(format!("\n{marker}"))
@@ -96,7 +98,8 @@ pub fn own(_line: &Line, _state: &mut State, _space: &Space<'_>, _text_system: &
 
 /// What a line of this kind paints of its own, before or after its text: the
 /// box of a task, which sits over the bar of the quote.
-pub fn paint(line: &Line, _state: &mut State, stage: Stage, painted: &mut Painted<'_>) {
+pub fn paint(line: &Line, state: &mut State, stage: Stage, painted: &mut Painted<'_>) {
+    state.ticked.settle(line);
     list::paint_task(line, stage, painted);
 }
 
