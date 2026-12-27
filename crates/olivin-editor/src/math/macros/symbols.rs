@@ -1,0 +1,208 @@
+//! Additional symbol names with glyphs in the bundled STIX Two Math font.
+
+/// TeX keeps upright Greek separate from ordinary math letters.
+pub(super) fn replacement(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "Doteq" => "≑",
+        "doublecap" => "⋒",
+        "doublecup" => "⋓",
+        "gggtr" => "⋙",
+        "gnapprox" => "⪊",
+        "gneq" => "⪈",
+        "gneqq" => "≩",
+        "gnsim" => "⋧",
+        "iiiint" => "⨌",
+        "llcorner" => "⌞",
+        "llless" => "⋘",
+        "lnapprox" => "⪉",
+        "lneq" => "⪇",
+        "lneqq" => "≨",
+        "lnsim" => "⋦",
+        "lrcorner" => "⌟",
+        "precnapprox" => "⪹",
+        "precneqq" => "⪵",
+        "precnsim" => "⋨",
+        "smallsetminus" => "∖",
+        "succnapprox" => "⪺",
+        "succneqq" => "⪶",
+        "succnsim" => "⋩",
+        "supsetneq" => "⊋",
+        "textacutedbl" => "˝",
+        "textasciiacute" => "´",
+        "textasciibreve" => "˘",
+        "textasciicaron" => "ˇ",
+        "textasciidieresis" => "¨",
+        "textasciimacron" => "¯",
+        "textasteriskcentered" | "textborn" => "∗",
+        "textbar" => "|",
+        "textbardbl" => "‖",
+        "textbigcircle" => "◯",
+        "textblank" => "␢",
+        "textbrokenbar" => "¦",
+        "textbullet" => "•",
+        "textcelsius" => "℃",
+        "textcent" => "¢",
+        "textcircledP" => "℗",
+        "textcopyright" => "©",
+        "textcurrency" => "¤",
+        "textdagger" | "textdied" => "†",
+        "textdaggerdbl" => "‡",
+        "textdegree" => "°",
+        "textdiscount" => "⁒",
+        "textdiv" => "÷",
+        "textdong" => "₫",
+        "textdownarrow" => "↓",
+        "textellipsis" => "…",
+        "textemdash" => "—",
+        "textendash" => "–",
+        "textestimated" => "℮",
+        "texteuro" => "€",
+        "textexclamdown" => "¡",
+        "textflorin" => "ƒ",
+        "textfractionsolidus" => "⁄",
+        "textgreater" => ">",
+        "textlangle" => "⟨",
+        "textlbrackdbl" => "⟦",
+        "textleftarrow" => "←",
+        "textless" => "<",
+        "textlira" => "₤",
+        "textlnot" => "¬",
+        "textmarried" => "⚭",
+        "textmho" => "℧",
+        "textminus" => "−",
+        "textmu" => "µ",
+        "textmusicalnote" => "♪",
+        "textnumero" => "№",
+        "textohm" => "Ω",
+        "textonehalf" => "½",
+        "textonequarter" => "¼",
+        "textonesuperior" => "¹",
+        "textopenbullet" => "◦",
+        "textordfeminine" => "ª",
+        "textordmasculine" => "º",
+        "textparagraph" => "¶",
+        "textperiodcentered" => "·",
+        "textpertenthousand" => "‱",
+        "textperthousand" => "‰",
+        "textpm" => "±",
+        "textquestiondown" => "¿",
+        "textquotedblleft" => "“",
+        "textquotedblright" => "”",
+        "textquoteleft" => "‘",
+        "textquoteright" => "’",
+        "textrangle" => "⟩",
+        "textrbrackdbl" => "⟧",
+        "textrecipe" => "℞",
+        "textreferencemark" => "※",
+        "textregistered" | "circledR" => "®",
+        "textrightarrow" => "→",
+        "textsection" => "§",
+        "textservicemark" => "℠",
+        "textsterling" => "£",
+        "textsurd" => "√",
+        "textthreequarters" => "¾",
+        "textthreesuperior" => "³",
+        "texttildelow" => "˷",
+        "texttimes" => "×",
+        "texttrademark" => "™",
+        "texttwosuperior" => "²",
+        "textuparrow" => "↑",
+        "textvisiblespace" => "␣",
+        "textyen" | "yen" => "¥",
+        "ulcorner" => "⌜",
+        "upalpha" => r"\mathrm{α}",
+        "upbeta" => r"\mathrm{β}",
+        "upchi" => r"\mathrm{χ}",
+        "updelta" => r"\mathrm{δ}",
+        "Updelta" => r"\mathrm{Δ}",
+        "upepsilon" => r"\mathrm{ϵ}",
+        "upeta" => r"\mathrm{η}",
+        "upgamma" => r"\mathrm{γ}",
+        "Upgamma" => r"\mathrm{Γ}",
+        "upiota" => r"\mathrm{ι}",
+        "upkappa" => r"\mathrm{κ}",
+        "uplambda" => r"\mathrm{λ}",
+        "Uplambda" => r"\mathrm{Λ}",
+        "upmu" => r"\mathrm{μ}",
+        "upnu" => r"\mathrm{ν}",
+        "upomega" => r"\mathrm{ω}",
+        "Upomega" => r"\mathrm{Ω}",
+        "upomicron" => r"\mathrm{ο}",
+        "upphi" => r"\mathrm{ϕ}",
+        "Upphi" => r"\mathrm{Φ}",
+        "uppi" => r"\mathrm{π}",
+        "Uppi" => r"\mathrm{Π}",
+        "uppsi" => r"\mathrm{ψ}",
+        "Uppsi" => r"\mathrm{Ψ}",
+        "uprho" => r"\mathrm{ρ}",
+        "upsigma" => r"\mathrm{σ}",
+        "Upsigma" => r"\mathrm{Σ}",
+        "uptau" => r"\mathrm{τ}",
+        "uptheta" => r"\mathrm{θ}",
+        "Uptheta" => r"\mathrm{Θ}",
+        "upupsilon" => r"\mathrm{υ}",
+        "Upupsilon" => r"\mathrm{Υ}",
+        "upvarepsilon" => r"\mathrm{ε}",
+        "upvarphi" => r"\mathrm{φ}",
+        "upvarpi" => r"\mathrm{ϖ}",
+        "upvarrho" => r"\mathrm{ϱ}",
+        "upvarsigma" => r"\mathrm{ς}",
+        "upvartheta" => r"\mathrm{ϑ}",
+        "upxi" => r"\mathrm{ξ}",
+        "Upxi" => r"\mathrm{Ξ}",
+        "upzeta" => r"\mathrm{ζ}",
+        "urcorner" => "⌝",
+        "varDelta" => r"\mathit{Δ}",
+        "varGamma" => r"\mathit{Γ}",
+        "varLambda" => r"\mathit{Λ}",
+        "varOmega" => r"\mathit{Ω}",
+        "varPhi" => r"\mathit{Φ}",
+        "varPi" => r"\mathit{Π}",
+        "varpropto" => "∝",
+        "varPsi" => r"\mathit{Ψ}",
+        "varSigma" => r"\mathit{Σ}",
+        "varTheta" => r"\mathit{Θ}",
+        "varUpsilon" => r"\mathit{Υ}",
+        "varXi" => r"\mathit{Ξ}",
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::{Recipe, macros::Macros, pass, typeset};
+
+    #[test]
+    fn supplemental_symbols_produce_nonempty_glyphs_in_the_note() {
+        let mut upright = 0;
+        for line in include_str!("../mathjax_commands.txt").lines() {
+            let Some((command, package)) = line.split_once('\t') else { continue };
+            let Some(name) = command.strip_prefix('\\') else { continue };
+            if package == "upgreek" {
+                assert!(replacement(name).is_some(), "{name}");
+                upright += 1;
+            }
+            if replacement(name).is_none() {
+                continue;
+            }
+            let note = format!("$$\n{command}\n$$");
+            let resolved = pass::run(&olivin_markdown::syntax(&note), &note);
+            let formula = typeset(&Recipe { source: resolved[0].source.clone(), display: true })
+                .unwrap_or_else(|error| panic!("{command}: {error}"));
+            assert!(formula.width > 0. && formula.above + formula.below > 0., "{command}");
+            assert!(formula.svg.contains("path"), "{command}");
+        }
+        assert_eq!(upright, 41);
+    }
+
+    #[test]
+    fn supplemental_symbols_respect_control_words_and_user_definitions() {
+        let mut macros = Macros::default();
+        assert_eq!(macros.expand(r"\upalpha x\upalphaX\Upomega").unwrap(), r"\mathrm{α}x\upalphaX\mathrm{Ω}");
+        assert_eq!(macros.expand(r"\text{20\textdegree C}").unwrap(), r"\text{20°C}");
+        assert_eq!(macros.expand(r"\\upalpha").unwrap(), r"\\upalpha");
+        assert_eq!(macros.expand(r"\renewcommand{\upalpha}{Q}\upalpha").unwrap(), "Q");
+        assert_eq!(macros.expand(r"\upalpha").unwrap(), "Q");
+    }
+}

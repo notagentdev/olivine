@@ -2,6 +2,8 @@
 //! `\DeclareMathOperator` hold from where they stand to the end of the note. Rules:
 //! <https://docs.mathjax.org/en/latest/input/tex/macros.html>.
 
+mod symbols;
+
 use std::collections::HashMap;
 
 /// MathJax's `maxMacros`: substitutions in one formula before it gives up.
@@ -170,7 +172,11 @@ impl Macros {
                         at = 0;
                         continue;
                     }
-                    out.push_str(rest.get(..len).unwrap_or_default());
+                    // Explicit definitions take precedence over the built-in symbol names.
+                    match symbols::replacement(name) {
+                        Some(symbol) => out.push_str(symbol),
+                        None => out.push_str(rest.get(..len).unwrap_or_default()),
+                    }
                     at = start + len;
                     continue;
                 }
