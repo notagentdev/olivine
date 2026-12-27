@@ -361,3 +361,68 @@ fn a_base_in_a_note_is_as_high_as_its_rows_and_the_wheel_scrolls_the_note(cx: &m
         assert_eq!(bounds(cx, "base-embed").size, embed.size, "{kind}");
     }
 }
+
+fn query_counts(ws: &Entity<Workspace>, cx: &VisualTestContext) -> Vec<Option<String>> {
+    cx.read(|app| {
+        let ws = ws.read(app);
+        assert!(ws.search.is_none(), "a query in a note does not open the search panel");
+        ws.tabs
+            .iter()
+            .flat_map(|tab| &tab.note_bases.queries)
+            .map(|(_, panel)| panel.read(app).count_for_test())
+            .collect()
+    })
+}
+
+#[gpui::test]
+fn query_block_opens_a_matching_line_and_keeps_the_source(cx: &mut TestAppContext) {
+    let source = "Links\n\n```query\npath:Target needle\n```\n";
+    let target = "Résumé\nneedle here\n";
+    let fixture = Fixture::new(&[("Host.md", source), ("Target.md", target), ("Elsewhere.md", "needle")]);
+    let (ws, cx) = open(cx, &fixture, &["Host.md"]);
+    advance(cx, 300);
+    assert_eq!(query_counts(&ws, cx), [Some("1 note".into())]);
+    bounds(cx, "query-block");
+    click(cx, "search-row-1");
+    repaint(cx);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("Target.md"));
+    let view = editor(&ws, cx, "Target.md");
+    assert_eq!(cx.read(|app| view.read(app).cursor()), "Résumé\n".len());
+    assert_eq!(disk(&fixture, "Host.md"), source);
+}
+
+#[gpui::test]
+fn query_blocks_follow_vault_changes_and_fence_edits_without_the_sidebar(cx: &mut TestAppContext) {
+    let source = "Search\n\n```QuErY\npath:Target needle\n```\n\n```query\npath:Elsewhere\n```\n";
+    let fixture = Fixture::new(&[("Host.md", source), ("Target.md", "nothing"), ("Elsewhere.md", "text")]);
+    let (ws, cx) = open(cx, &fixture, &["Host.md"]);
+    advance(cx, 300);
+    assert_eq!(query_counts(&ws, cx), [Some("No results".into()), Some("1 note".into())]);
+    fs::write(fixture.root.join("Target.md"), "needle").unwrap();
+    apply(cx, &ws, vec![VaultEvent::Changed(path("Target.md"))]);
+    advance(cx, 300);
+    assert_eq!(query_counts(&ws, cx), [Some("1 note".into()), Some("1 note".into())]);
+    let view = editor(&ws, cx, "Host.md");
+    view.update(cx, |editor, cx| {
+        let range = editor.host_blocks().first().unwrap().range.clone();
+        assert!(editor.edit(&Edit { range, text: "path:Absent".into() }, cx));
+    });
+    advance(cx, 300);
+    assert_eq!(query_counts(&ws, cx), [Some("No results".into()), Some("1 note".into())]);
+    view.update(cx, |editor, cx| {
+        assert!(editor.edit(&Edit { range: 0..editor.text().len(), text: "Plain text".into() }, cx));
+    });
+    repaint(cx);
+    assert!(query_counts(&ws, cx).is_empty());
+}
+
+#[gpui::test]
+fn query_block_note_row_opens_the_file(cx: &mut TestAppContext) {
+    let source = "Search\n\n```query\npath:Target\n```\n";
+    let fixture = Fixture::new(&[("Host.md", source), ("Target.md", "One")]);
+    let (ws, cx) = open(cx, &fixture, &["Host.md"]);
+    advance(cx, 300);
+    click(cx, "search-row-0");
+    repaint(cx);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("Target.md"));
+}

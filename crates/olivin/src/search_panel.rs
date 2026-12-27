@@ -159,6 +159,8 @@ enum Menu {
 }
 
 pub struct SearchPanel {
+    /// A query fence provides its own text. Only the results are interactive.
+    embedded: bool,
     field: Entity<Editor>,
     /// The index the search runs on, as the workspace last gave it: a snapshot,
     /// so a background search never reads what another thread is changing.
@@ -226,6 +228,7 @@ impl SearchPanel {
         });
         Self {
             field,
+            embedded: false,
             index: None,
             text: String::new(),
             results: Vec::new(),
@@ -248,6 +251,30 @@ impl SearchPanel {
             #[cfg(test)]
             delay: Duration::ZERO,
         }
+    }
+
+    pub(crate) fn embedded(
+        query: String,
+        preferences: SearchPreferences,
+        index: Arc<SearchIndex>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut panel = Self::new(preferences, cx);
+        panel.embedded = true;
+        panel.text = query;
+        panel.refresh_embedded(preferences, index, cx);
+        panel
+    }
+
+    pub(crate) fn refresh_embedded(
+        &mut self,
+        preferences: SearchPreferences,
+        index: Arc<SearchIndex>,
+        cx: &mut Context<Self>,
+    ) {
+        self.preferences = preferences;
+        self.index = Some(index);
+        self.request(cx);
     }
 
     pub(crate) fn apply_search_settings(
@@ -625,6 +652,61 @@ impl Render for SearchPanel {
         let place = self.scroll.clone();
         let entity = cx.entity().downgrade();
         let row_theme = theme.clone();
+        let results = div()
+            .relative()
+            .flex_1()
+            .overflow_hidden()
+            .child(
+                // The list draws no rows without a height of its own: it is
+                // not a flex item, so nothing else gives it one.
+                uniform_list("search-rows", visible.len(), move |range: Range<usize>, window, _| {
+                    let width = drawn_width(&place, window);
+                    let shown = range.filter_map(|index| Some((index, rows.get(*visible.get(index)?)?)));
+                    rows_in_range(shown, marked, &folded, &entity, width, &row_theme)
+                })
+                .track_scroll(scroll)
+                .h_full(),
+            )
+            .child(olivin_ui::scrollbar("search-bar", gpui::Axis::Vertical, &self.scroll));
+        if self.embedded {
+            // Short answers fit their rows. A long answer scrolls in the note without laying out every hit.
+            let height = (px(ROW_HEIGHT) * self.visible.len() as f32).min(window.viewport_size().height * 0.5);
+            let label = if self.text.trim().is_empty() {
+                "Empty query".to_owned()
+            } else if self.waiting {
+                SEARCHING.to_owned()
+            } else {
+                count.unwrap_or_default()
+            };
+            return div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .w_full()
+                .h(height + px(OPTIONS_HEIGHT + 2.))
+                .rounded(RADIUS_S)
+                .border_1()
+                .border_color(border)
+                .bg(surface)
+                .text_color(text)
+                .text_sm()
+                .overflow_hidden()
+                .child(
+                    named(div(), "query-block")
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .h(px(OPTIONS_HEIGHT))
+                        .px(px(PADDING))
+                        .text_size(FONT_UI_SMALLER)
+                        .text_color(muted)
+                        .child(div().truncate().child(self.text.trim().replace(['\n', '\r'], " ")))
+                        .child(div().flex_none().child(label)),
+                )
+                .when(!self.visible.is_empty(), |view| view.child(results));
+        }
 
         div()
             .key_context(CONTEXT)
@@ -703,24 +785,7 @@ impl Render for SearchPanel {
                 )
                 .child(line)
             }))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .overflow_hidden()
-                    .child(
-                        // The list draws no rows without a height of its own: it is
-                        // not a flex item, so nothing else gives it one.
-                        uniform_list("search-rows", visible.len(), move |range: Range<usize>, window, _| {
-                            let width = drawn_width(&place, window);
-                            let shown = range.filter_map(|index| Some((index, rows.get(*visible.get(index)?)?)));
-                            rows_in_range(shown, marked, &folded, &entity, width, &row_theme)
-                        })
-                        .track_scroll(scroll)
-                        .h_full(),
-                    )
-                    .child(olivin_ui::scrollbar("search-bar", gpui::Axis::Vertical, &self.scroll)),
-            )
+            .child(results)
     }
 }
 

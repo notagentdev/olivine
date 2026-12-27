@@ -3387,6 +3387,7 @@ impl Workspace {
                     settings.search_collapse = preferences.collapse;
                     settings.search_more_context = preferences.more_context;
                 }
+                self.refresh_query_blocks(cx);
                 self.save_settings(cx);
             }
             SearchPanelEvent::CopyResults(paths) => {
@@ -3420,6 +3421,7 @@ impl Workspace {
 
     fn apply_search_settings(&mut self, search: &settings::Search, cx: &mut Context<Self>) {
         self.session.set_search_boosts(search.boosts.clone());
+        self.refresh_query_blocks(cx);
         if let Some(panel) = &self.search {
             panel.update(cx, |panel, cx| panel.apply_search_settings(search, self.session.visible_search_index(), cx));
         }
@@ -3450,6 +3452,7 @@ impl Workspace {
 
     /// Has the panel search the index again after its text changed on disk.
     fn refresh_search(&mut self, cx: &mut Context<Self>) {
+        self.refresh_query_blocks(cx);
         let Some(panel) = self.search.clone() else { return };
         panel.update(cx, |panel, cx| panel.set_index(self.session.visible_search_index(), cx));
     }

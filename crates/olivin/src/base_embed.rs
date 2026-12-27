@@ -1,5 +1,7 @@
 //! A base owned by a note or whiteboard tab, backed by either a vault file or a fenced block.
 
+use std::sync::Arc;
+
 use gpui::{AnyWindowHandle, EntityId, WeakEntity};
 use olivin_bases::model::BaseFile;
 use olivin_core::Edit;
@@ -18,6 +20,7 @@ pub(super) struct NoteBases {
     files: Vec<HostedBase>,
     blocks: Vec<HostedBase>,
     pub(super) has_tasks: bool,
+    queries: Vec<(EntityId, Entity<SearchPanel>)>,
 }
 
 impl NoteBases {
@@ -164,7 +167,7 @@ impl Workspace {
 
     /// The languages of the blocks `refresh_base_blocks` answers.
     pub(super) fn set_host_languages(editor: &Entity<Editor>, cx: &mut Context<Self>) {
-        let languages = ["base", "tasks", "kanban", "tasknotes"].map(str::to_owned).to_vec();
+        let languages = ["base", "tasks", "kanban", "tasknotes", "query"].map(str::to_owned).to_vec();
         editor.update(cx, |editor, cx| editor.set_host_languages(languages, cx));
     }
 
@@ -229,11 +232,24 @@ impl Workspace {
         self.query_host_bases(changed, cx);
     }
 
+    /// Reuse a single filtered snapshot across all query blocks, even when the sidebar is closed.
+    pub(super) fn refresh_query_blocks(&self, cx: &mut Context<Self>) {
+        let preferences = self.search_preferences();
+        let mut snapshot = None;
+        for (_, panel) in self.tabs.iter().flat_map(|tab| &tab.note_bases.queries) {
+            let index = snapshot.get_or_insert_with(|| Arc::new(self.session.visible_search_index()));
+            panel.update(cx, |panel, cx| panel.refresh_embedded(preferences, index.clone(), cx));
+        }
+    }
+
     pub(super) fn refresh_base_blocks(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(editors) = self.block_editors(index, cx) else { return };
         let Some(tab) = self.tabs.get_mut(index) else { return };
         let Some(window) = tab.note_bases.window else { return };
         let note = matches!(tab.kind, TabKind::Note(_));
+        let mut old_queries = std::mem::take(&mut tab.note_bases.queries);
+        let mut queries = Vec::new();
+        let mut snapshot = None;
         let mut previous = std::mem::take(&mut tab.note_bases.blocks);
         let mut blocks = Vec::new();
         let mut changed = Vec::new();
@@ -243,6 +259,33 @@ impl Workspace {
             let id = Some(editor.entity_id());
             let mut views = Vec::new();
             for block in editor.read(cx).host_blocks() {
+                if block.language.eq_ignore_ascii_case("query") {
+                    let owner = editor.entity_id();
+                    let found =
+                        old_queries.iter().position(|(id, panel)| *id == owner && panel.read(cx).query() == block.text);
+                    let panel = if let Some(position) = found {
+                        old_queries.swap_remove(position).1
+                    } else {
+                        let preferences = self.search_preferences();
+                        let index = snapshot.get_or_insert_with(|| Arc::new(self.session.visible_search_index()));
+                        let panel = cx.new(|cx| SearchPanel::embedded(block.text, preferences, index.clone(), cx));
+                        let workspace = cx.weak_entity();
+                        App::subscribe(cx, &panel, move |_, event, cx| {
+                            let _ = window.update(cx, |_, window, cx| {
+                                let _ = workspace.update(cx, |this, cx| this.search_event(event, window, cx));
+                            });
+                        })
+                        .detach();
+                        panel
+                    };
+                    views.push(Some(HostView {
+                        view: panel.clone().into(),
+                        height: px(ERROR_HEIGHT),
+                        fit: Some(px(0.)),
+                    }));
+                    queries.push((owner, panel));
+                    continue;
+                }
                 // The editor matches fence languages without case and retains the original spelling.
                 let language = block.language.to_ascii_lowercase();
                 if language == "tasknotes" {
@@ -286,6 +329,7 @@ impl Workspace {
             editor.update(cx, |editor, cx| editor.set_host_views(views, cx));
         }
         if let Some(tab) = self.tabs.get_mut(index) {
+            tab.note_bases.queries = queries;
             tab.note_bases.blocks = blocks;
             tab.note_bases.has_tasks = has_tasks;
         }
