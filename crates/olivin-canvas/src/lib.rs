@@ -5,10 +5,12 @@
 //! a file edited here stays intact for other tools.
 
 mod drawing;
+mod extras;
 pub mod mindmap;
 mod style;
 
 pub use drawing::{Drawing, INK_REACH, Stroke, smooth_points};
+pub use extras::{BackgroundStyle, inside};
 pub use style::{Dash, Shape, Way};
 
 use std::collections::HashMap;
@@ -278,19 +280,22 @@ impl CanvasDoc {
         true
     }
 
-    /// Gives every file card whose file moved its new path. `moves` is (old
-    /// path, new path), each from the root of the vault with `/`. The `subpath`
-    /// of a card stays. Returns how many cards changed.
+    /// Gives every file card and every group background whose file moved its new path. `moves` is (old path, new
+    /// path), each from the root of the vault with `/`. The `subpath` of a card stays. Returns how many changed.
     pub fn retarget_files(&mut self, moves: &[(&str, &str)]) -> usize {
+        let moved = |path: &str| moves.iter().find(|(from, _)| *from == path).map(|(_, to)| (*to).to_owned());
         let mut changed = 0;
         for node in &mut self.nodes {
-            if node.kind != NodeType::File {
-                continue;
+            if node.kind == NodeType::File {
+                let Some(file) = &node.file else { continue };
+                let Some(to) = moved(file) else { continue };
+                node.file = Some(to);
+                changed += 1;
+            } else if let Some(picture) = node.background_picture() {
+                let Some(to) = moved(picture) else { continue };
+                node.background = Some(to);
+                changed += 1;
             }
-            let Some(file) = &node.file else { continue };
-            let Some((_, to)) = moves.iter().find(|(from, _)| from == file) else { continue };
-            node.file = Some((*to).to_owned());
-            changed += 1;
         }
         changed
     }
@@ -1153,5 +1158,23 @@ mod tests {
         assert_eq!(doc.node("b").and_then(|card| card.file.as_deref()), Some("archive/deep/b.md"));
         assert_eq!(doc.node("c").and_then(|card| card.file.as_deref()), Some("other/a.md"), "another folder");
         assert_eq!(doc.node("d").and_then(|card| card.file.as_deref()), Some("notes/a.png"), "a file below");
+    }
+
+    #[test]
+    fn retarget_files_moves_the_background_picture_of_a_group() {
+        let mut doc = CanvasDoc::from_json(
+            r##"{"nodes":[
+                {"id":"a","x":0,"y":0,"width":400,"height":300,"type":"group","label":"Frame",
+                 "background":"pictures/one.png","backgroundStyle":"cover"},
+                {"id":"b","x":0,"y":0,"width":400,"height":300,"type":"group","label":"Plain"}
+            ]}"##,
+        )
+        .unwrap();
+
+        assert_eq!(doc.retarget_files(&[("pictures/one.png", "images/one.png")]), 1);
+        let group = doc.node("a").expect("the group");
+        assert_eq!(group.background.as_deref(), Some("images/one.png"));
+        assert_eq!(group.background_style(), BackgroundStyle::Cover, "the style stays");
+        assert_eq!(doc.node("b").and_then(|group| group.background.as_deref()), None, "a group without one");
     }
 }
