@@ -1,5 +1,6 @@
 //! The note editor: plain Markdown text.
 
+mod block_drag;
 pub mod blocks;
 pub mod buffer;
 mod carets;
@@ -347,6 +348,8 @@ pub struct Editor {
     /// The column a run of up/down keeps.
     column_x: Column,
     selecting: bool,
+    block_grip: Option<(usize, bool)>,
+    block_drag: Option<(usize, u64)>,
     brush: Option<host_toolbar::Brush>,
     last_format: Option<host_toolbar::Brush>,
     rectangle_from: Option<Point<Pixels>>,
@@ -411,6 +414,8 @@ impl Editor {
             marked: None,
             column_x: Column::default(),
             selecting: false,
+            block_grip: None,
+            block_drag: None,
             brush: None,
             last_format: None,
             rectangle_from: None,
@@ -647,6 +652,10 @@ impl Editor {
 
     fn after_edit(&mut self, changed: bool, cx: &mut Context<Self>) {
         self.tasks.menu = None;
+        if changed {
+            self.block_drag = None;
+            self.block_grip = None;
+        }
         if changed && self.renumber && self.options.smart_lists {
             self.numbers_again(cx);
         }
@@ -1160,6 +1169,13 @@ impl Editor {
         }
         self.passage_mouse_down(window, cx);
         window.focus(&self.focus_handle);
+        if can_add && !self.bare && !self.is_input() && self.over_grip(event.position.x) {
+            self.selecting = false;
+            self.track_block(event.position, cx);
+            self.block_drag = self.block_grip.map(|(line, _)| (line, self.buffer.version()));
+            cx.notify();
+            return;
+        }
         self.reading_down(event);
         let alt = event.modifiers.alt && !event.modifiers.secondary() && can_add;
         let position = self.document_point(event.position);
@@ -1281,6 +1297,9 @@ impl Editor {
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.button == MouseButton::Left && self.finish_block_drag(event.position, cx) {
+            return;
+        }
         if self.table_mouse_up(event, cx) {
             return;
         }
@@ -1294,6 +1313,10 @@ impl Editor {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.track_block(event.position, cx);
+        if self.block_drag.is_some() {
+            return;
+        }
         if self.table_mouse_move(event, cx) {
             return;
         }
@@ -1703,6 +1726,9 @@ impl Render for Editor {
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_hover(cx.listener(|editor, hovered: &bool, _, cx| {
                 if !hovered {
+                    if editor.block_grip.take().is_some() {
+                        cx.notify();
+                    }
                     editor.hover_end(cx);
                 }
             }))
@@ -1909,6 +1935,7 @@ impl Render for Editor {
                         if layout.gutter_width() > px(0.) {
                             layout.paint_numbers(cursor, origin, viewport, window, cx);
                         }
+                        paint_entity.read(cx).paint_grip(&layout, origin, window, theme(cx).text_muted);
                         line_notes::paint(paint_entity.read(cx), &layout, origin, viewport, window, cx);
                         if paint_focus.is_focused(window) && !reading::on(paint_entity.read(cx).mode) {
                             let editor = paint_entity.read(cx);
@@ -2819,6 +2846,29 @@ mod ui_tests {
         // A double click on a run of spaces selects that run.
         double_click(&view, cx, 10);
         assert_eq!(selection(&view, cx), Some(10..11));
+    }
+
+    #[gpui::test]
+    fn block_grip_moves_a_list_with_children_and_undo_restores_the_original(cx: &mut TestAppContext) {
+        let source = "- Alpha\n  - child\n- Beta";
+        let (view, cx) = open(source, cx);
+        let mut start = point_at(&view, cx, 3);
+        start.x = view.read_with(cx, |editor, _| editor.column.get().left() - px(26.));
+        let end = point_at(&view, cx, source.find("Beta").unwrap());
+        cx.simulate_mouse_move(start, None, Modifiers::none());
+        paint(&view, cx);
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        assert_eq!(text(&view, cx), "- Beta\n- Alpha\n  - child");
+        press(&view, cx, "secondary-z");
+        assert_eq!(text(&view, cx), source);
+        paint(&view, cx);
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+        press(&view, cx, "escape");
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        assert_eq!(text(&view, cx), source);
     }
 
     #[gpui::test]

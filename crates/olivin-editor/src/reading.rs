@@ -101,6 +101,12 @@ fn a_stale_hover_past_the_new_end_no_longer_follows_a_link() {
 impl Editor {
     /// The pointer over the text: a hand over a link, an arrow elsewhere.
     pub(crate) fn cursor_style(&self) -> CursorStyle {
+        if self.block_drag.is_some() {
+            return CursorStyle::ClosedHand;
+        }
+        if !on(self.mode) && matches!(self.block_grip, Some((_, true))) {
+            return CursorStyle::OpenHand;
+        }
         match (on(self.mode), self.reading.hand) {
             (false, _) => CursorStyle::IBeam,
             (true, true) => CursorStyle::PointingHand,

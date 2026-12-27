@@ -138,6 +138,11 @@ impl Editor {
     }
 
     pub(crate) fn suggest_escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
+        if self.block_drag.take().is_some() {
+            self.block_grip = None;
+            cx.notify();
+            return;
+        }
         if self.table_escape(cx) {
             return;
         }

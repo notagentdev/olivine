@@ -588,7 +588,7 @@ fn toggle_quote(text: &str, sel: &Range<usize>) -> Option<Change> {
 // ------------------------------------------------------------------------------------------------ moving
 
 /// The text of a list item with the items below it, without its last line break.
-fn unit_of(text: &str, whole: &Range<usize>) -> Range<usize> {
+pub(crate) fn unit_of(text: &str, whole: &Range<usize>) -> Range<usize> {
     let trimmed = text.get(whole.clone()).unwrap_or_default().trim_end_matches(['\n', '\r']);
     whole.start..whole.start + trimmed.len()
 }
