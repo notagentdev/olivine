@@ -495,3 +495,31 @@ fn every_linked_mention_is_shown_in_the_note(cx: &mut TestAppContext) {
     let ws = workspace(cx, &root);
     assert_eq!(mentions(cx, &ws).len(), 620);
 }
+
+#[gpui::test]
+fn nested_note_embeds_use_the_folder_of_each_passage_and_break_cycles(cx: &mut TestAppContext) {
+    let outer = "![[a/Start]]";
+    let mid = "![[./End.md]]";
+    let inner = "body\n![[Host]]";
+    let fixture = Fixture::new(&[("Host.md", outer), ("a/Start.md", mid), ("a/End.md", inner), ("End.md", "wrong")]);
+    let (root, cx) = start(cx, &fixture, launch(&fixture, &["Host.md"]));
+    let ws = workspace(cx, &root);
+    for _ in 0..4 {
+        repaint(cx);
+    }
+    let host = cx.read(|app| ws.read(app).note_for_test().unwrap().clone());
+    let child = host.read_with(cx, |editor, _| editor.embedded_notes().pop().unwrap().1);
+    let end = child.read_with(cx, |editor, _| editor.embedded_notes().pop().unwrap().1);
+    assert_eq!(end.read_with(cx, |editor, _| editor.text().to_owned()), inner);
+    assert!(end.read_with(cx, |editor, _| editor.embedded_notes().is_empty()));
+    let handle = end.read_with(cx, |editor, app| editor.focus_handle(app));
+    cx.update(|window, _| window.focus(&handle));
+    end.update(cx, |editor, cx| editor.move_to(4, cx));
+    cx.simulate_input("!");
+    repaint(cx);
+    advance(cx, 1100);
+    assert_eq!(disk(&fixture, "a/End.md"), "body!\n![[Host]]");
+    assert_eq!(disk(&fixture, "End.md"), "wrong");
+    assert_eq!(disk(&fixture, "a/Start.md"), mid);
+    assert_eq!(disk(&fixture, "Host.md"), outer);
+}

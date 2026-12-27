@@ -7,7 +7,7 @@ use gpui::{
     AnyElement, App, Bounds, ContentMask, Context, CursorStyle, Entity, FocusHandle, FontWeight, KeyBinding,
     MouseButton, Pixels, Subscription, Window, actions, canvas, div, point, px, size,
 };
-use olivin_core::Link;
+use olivin_core::{Link, VaultPath};
 use olivin_ui::{FONT_TEXT, FONT_UI_SMALL, FONT_UI_SMALLER, IconName, RADIUS_S, icon, theme};
 
 use crate::layout::{LINE_SPACING, PADDING, Viewport};
@@ -25,6 +25,8 @@ pub(crate) fn bindings() -> Vec<KeyBinding> {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PassageSource {
     Embed(Link),
+    /// A passage several notes deep, identified by its resolved source in the vault.
+    Nested(VaultPath),
     Mention(String),
 }
 
@@ -71,21 +73,54 @@ impl Live {
         });
         let told = source.clone();
         let focus = view.read(cx).focus_handle.clone();
-        let events = cx.subscribe(&view, move |host, view, event: &EditorEvent, cx| match event {
-            EditorEvent::Changed => changed(host, view.read(cx).text().to_owned(), cx),
-            EditorEvent::TableWidths(widths) | EditorEvent::TableWidthsFrom { widths, .. } => {
-                host.passages.keep_widths(&source, widths.clone());
-                cx.emit(EditorEvent::TableWidthsFrom { widths: widths.clone(), from: source.clone() });
+        if matches!(source, PassageSource::Embed(_)) {
+            let text = view.read(cx).text();
+            if host.passages.is_child() || text.contains("![") || text.contains('<') {
+                cx.emit(EditorEvent::PassageEmbedsChanged);
             }
-            EditorEvent::OpenLink(link) | EditorEvent::OpenLinkFrom { link, .. } => {
-                cx.emit(EditorEvent::OpenLinkFrom { link: link.clone(), from: source.clone() });
+        }
+        let events = cx.subscribe(&view, move |host, view, event: &EditorEvent, cx| {
+            let origin = || {
+                if host.passages.is_child()
+                    && let Some(path) = &view.read(cx).passages.origin
+                {
+                    return PassageSource::Nested(path.clone());
+                }
+                source.clone()
+            };
+            match event {
+                EditorEvent::Changed => changed(host, view.read(cx).text().to_owned(), cx),
+                EditorEvent::EmbedsChanged => cx.emit(EditorEvent::PassageEmbedsChanged),
+                EditorEvent::EmbedEdited { link, text } => {
+                    if let Some(from) = view.read(cx).passages.origin.clone() {
+                        cx.emit(EditorEvent::NestedEmbedEdited { from, link: link.clone(), text: text.clone() });
+                    }
+                }
+                EditorEvent::TableWidths(widths) => {
+                    let from = origin();
+                    host.passages.keep_widths(&source, widths.clone());
+                    cx.emit(EditorEvent::TableWidthsFrom { widths: widths.clone(), from });
+                }
+                EditorEvent::OpenLink(link) => {
+                    cx.emit(EditorEvent::OpenLinkFrom { link: link.clone(), from: origin() });
+                }
+                EditorEvent::LinkHovered(hovered) => {
+                    cx.emit(EditorEvent::LinkHovered(
+                        hovered
+                            .clone()
+                            .map(|hovered| HoveredLink { from: hovered.from.or_else(|| Some(origin())), ..hovered }),
+                    ));
+                }
+                EditorEvent::SaveRequested
+                | EditorEvent::OpenUrl(_)
+                | EditorEvent::OpenLinkFrom { .. }
+                | EditorEvent::PassageEmbedsChanged
+                | EditorEvent::NestedEmbedEdited { .. }
+                | EditorEvent::TableWidthsFrom { .. }
+                | EditorEvent::OpenPicture(_)
+                | EditorEvent::LoadWebPicture { .. } => cx.emit(event.clone()),
+                _ => {}
             }
-            EditorEvent::LinkHovered(hovered) => {
-                let from = Some(source.clone());
-                cx.emit(EditorEvent::LinkHovered(hovered.clone().map(|hovered| HoveredLink { from, ..hovered })));
-            }
-            EditorEvent::SaveRequested | EditorEvent::OpenUrl(_) => cx.emit(event.clone()),
-            _ => {}
         });
         Self { view, focus, source: told, _events: events }
     }
@@ -175,6 +210,7 @@ const GROUP_GAP: Pixels = px(20.);
 #[derive(Default)]
 pub(crate) struct State {
     parent: Option<FocusHandle>,
+    pub(crate) origin: Option<VaultPath>,
     mentions: Vec<Entry>,
     indexes: HashMap<String, usize>,
     folded: HashSet<String>,
@@ -328,6 +364,30 @@ impl State {
 }
 
 impl Editor {
+    /// The note passages currently materialized in lines and table cells. Offscreen notes
+    /// are left alone, so resolving embeds does not load an entire graph of notes.
+    pub fn embedded_notes(&self) -> Vec<(Link, Entity<Editor>)> {
+        let state = self.state.borrow();
+        let lines = state.embed.live.values().map(|(_, live)| live);
+        let cells = state.table.live.values().map(|(_, _, live)| live);
+        lines
+            .chain(cells)
+            .filter_map(|live| {
+                let PassageSource::Embed(link) = &live.source else { return None };
+                Some((link.clone(), live.view.clone()))
+            })
+            .collect()
+    }
+
+    /// The workspace has checked this passage's ancestors and resolved links in its own folder.
+    pub fn set_passage_embeds(&mut self, origin: VaultPath, embeds: Vec<(Link, crate::Embed)>, cx: &mut Context<Self>) {
+        if self.passages.is_child() {
+            self.passages.origin = Some(origin);
+            self.state.borrow_mut().embed.set_nested(false);
+            self.set_embeds(embeds, cx);
+        }
+    }
+
     /// The widths the host kept for the tables of the notes this one embeds or is mentioned by.
     pub fn set_passage_table_widths(&mut self, widths: Vec<(PassageSource, Vec<TableWidths>)>, cx: &mut Context<Self>) {
         self.passages.widths = widths;

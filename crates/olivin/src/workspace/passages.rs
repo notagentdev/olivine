@@ -131,6 +131,37 @@ impl Workspace {
         self.embeds_trace.clone_from(&embeds);
         view.update(cx, |view, cx| view.set_embeds(embeds, cx));
         self.give_passage_widths(&view, cx);
+        self.refresh_nested_embeds(index, cx);
+    }
+
+    /// Resolve only visible child editors. Back edges become ordinary file links, so
+    /// even a note containing itself never builds an unbounded chain of editors.
+    pub(super) fn refresh_nested_embeds(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(Tab { target: Target::File(path), kind: TabKind::Note(root), .. }) = self.tabs.get(index) else {
+            return;
+        };
+        let mut pending = vec![(root.clone(), path.clone(), vec![path.clone()])];
+        while let Some((parent, from, ancestors)) = pending.pop() {
+            for (link, child) in parent.read(cx).embedded_notes() {
+                let Some(path) = self.session.index().resolve(link.target.trim(), &from).cloned() else { continue };
+                if path.kind() != FileKind::Note {
+                    continue;
+                }
+                let mut chain = ancestors.clone();
+                chain.push(path.clone());
+                let links = child.read(cx).embeds();
+                let answers = embeds::resolve(&self.session, &path, links, |target| {
+                    if chain.contains(target) {
+                        return None;
+                    }
+                    self.note_text(target, cx).ok()
+                });
+                child.update(cx, |editor, cx| editor.set_passage_embeds(path.clone(), answers, cx));
+                self.refresh_web_pictures(&child, cx);
+                pending.push((child, path, chain));
+            }
+        }
+        self.sync_web_pictures(cx);
     }
 
     pub(super) fn forget_passage_tab(&mut self, index: usize) {
@@ -159,7 +190,11 @@ impl Workspace {
     }
 
     pub(super) fn edit_embed(&mut self, index: usize, link: &Link, text: &str, cx: &mut Context<Self>) {
-        let Some(from) = self.tabs.get(index).and_then(Tab::path) else { return };
+        let Some(from) = self.tabs.get(index).and_then(Tab::path).cloned() else { return };
+        self.edit_embed_from(&from, link, text, cx);
+    }
+
+    pub(super) fn edit_embed_from(&mut self, from: &VaultPath, link: &Link, text: &str, cx: &mut Context<Self>) {
         let key = PassageKey::Embed { host: from.clone(), target: link.target.clone(), heading: link.heading.clone() };
         let Some((path, source, part)) = self.editable_embed(from, link, cx) else {
             return self.report_missing_passage(key, cx);
@@ -521,6 +556,7 @@ impl Workspace {
             {
                 self.session.index().resolve(embed.target.trim(), host).filter(|p| p.kind() == FileKind::Note).cloned()
             }
+            Some(PassageSource::Nested(path)) => Some(path.clone()),
             Some(PassageSource::Mention(id)) => self.mention(view, id).map(|mention| mention.path.clone()),
             _ => None,
         };

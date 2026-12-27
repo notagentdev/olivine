@@ -426,3 +426,35 @@ fn visible_mention_frame_cost(cx: &mut TestAppContext) {
     println!("500 / 10 visible mentions frame cost: {ratio:.2}x");
     assert!(ratio < 2.0);
 }
+
+#[gpui::test]
+fn nested_note_clicks_and_edits_reach_the_source_of_the_inner_passage(cx: &mut TestAppContext) {
+    let (host, cx) = open(NOTE, cx);
+    let log = events(&host, cx);
+    set_embed(&host, cx, "![[Other]]");
+    let (_, child) = embed(&host, cx);
+    let origin = olivin_core::VaultPath::new("folder/Note.md").unwrap();
+    child.update(cx, |editor, cx| {
+        let link = editor.embeds().remove(0);
+        let note = Embed::Note { name: "Other".into(), text: "inner".into() };
+        editor.set_passage_embeds(origin.clone(), vec![(link, note)], cx);
+    });
+    for _ in 0..3 {
+        paint(&host, cx);
+    }
+    let (area, inner) = child.read_with(cx, |editor, _| editor.embed_passage(0)).unwrap();
+    click(area, 105., cx);
+    paint(&host, cx);
+    cx.simulate_input("!");
+    cx.run_until_parked();
+    assert_eq!(source(&inner, cx), "inner!");
+    assert_eq!(source(&child, cx), "![[Other]]");
+    assert_eq!(source(&host, cx), NOTE);
+    assert!(log.borrow().iter().any(|e| matches!(e, EditorEvent::NestedEmbedEdited { from, link, text }
+        if *from == origin && link.target == "Other" && text == "inner!")));
+    host.update(cx, |editor, cx| editor.set_mode(Mode::Reading, cx));
+    paint(&host, cx);
+    click(area, 105., cx);
+    cx.simulate_input("?");
+    assert_eq!(source(&inner, cx), "inner!");
+}

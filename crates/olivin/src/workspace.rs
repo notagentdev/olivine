@@ -4073,6 +4073,8 @@ impl Workspace {
                 self.passage_table_widths_changed(index, view, from, widths, cx)
             }
             EditorEvent::EmbedsChanged => self.refresh_embeds(index, false, cx),
+            EditorEvent::PassageEmbedsChanged => self.refresh_nested_embeds(index, cx),
+            EditorEvent::NestedEmbedEdited { from, link, text } => self.edit_embed_from(from, link, text, cx),
             EditorEvent::HostBlocksChanged => self.refresh_base_blocks(index, cx),
             EditorEvent::EmbedEdited { link, text } => self.edit_embed(index, link, text, cx),
             EditorEvent::MentionEdited { id, text } => self.edit_mention(view, id, text, cx),

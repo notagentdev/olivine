@@ -258,6 +258,14 @@ pub enum EditorEvent {
     /// again and calls [`Editor::set_embeds`]. Sent after an edit only, never
     /// when the text was set.
     EmbedsChanged,
+    /// A visible passage needs its own links resolved, relative to its source.
+    PassageEmbedsChanged,
+    /// An edit to a note embedded in a passage. The link is relative to that passage.
+    NestedEmbedEdited {
+        from: olivin_core::VaultPath,
+        link: Link,
+        text: String,
+    },
     /// A named block's language or text changed, or a block was added or removed.
     HostBlocksChanged,
     /// Up was pressed on the first drawn line while a lead is set.

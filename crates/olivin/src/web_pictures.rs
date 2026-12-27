@@ -727,7 +727,11 @@ impl Workspace {
                         );
                         match &tab.kind {
                             TabKind::Note(view) => {
-                                visible.push(PictureView::Editor(view.downgrade()));
+                                let mut notes = vec![view.clone()];
+                                while let Some(note) = notes.pop() {
+                                    visible.push(PictureView::Editor(note.downgrade()));
+                                    notes.extend(note.read(cx).embedded_notes().into_iter().map(|(_, child)| child));
+                                }
                             }
                             TabKind::Base(base) if base.current().is_some() => {
                                 visible.push(PictureView::Base(base.view.downgrade()))

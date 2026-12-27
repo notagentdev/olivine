@@ -683,7 +683,7 @@ impl Editor {
         let state = &mut state.embed;
         let has_images = !state.markdown_images.starts(&self.buffer, b"![").is_empty();
         let mut links = state.markdown_links.update(&self.buffer, has_images).to_vec();
-        if self.input.is_none() && !self.passages.is_child() {
+        if self.input.is_none() && (!self.passages.is_child() || self.passages.origin.is_some()) {
             let starts = state.html_images.starts(&self.buffer);
             self.layout.borrow_mut().html_links(self.text(), starts, &mut links);
         }
@@ -697,7 +697,7 @@ impl Editor {
 
     /// The addresses of Markdown, wiki and HTML pictures, in text order, each once.
     pub fn web_pictures(&self) -> Vec<String> {
-        if self.input.is_some() || self.passages.is_child() {
+        if self.input.is_some() || (self.passages.is_child() && self.passages.origin.is_none()) {
             return Vec::new();
         }
         let mut state = self.state.borrow_mut();
@@ -721,7 +721,7 @@ impl Editor {
         state.host = host;
         state.table.widths = widths;
         state.embed.web_answers = web_answers;
-        state.embed.set_nested(self.passages.is_child());
+        state.embed.set_nested(self.passages.is_child() && self.passages.origin.is_none());
         drop(state);
         self.web_pictures();
     }
@@ -751,7 +751,7 @@ impl Editor {
 
     /// The host's answers. A picture without an answer remains a box with its address.
     pub fn set_web_pictures(&mut self, answers: Vec<(String, WebPicture)>, cx: &mut Context<Self>) {
-        if self.input.is_some() || self.passages.is_child() {
+        if self.input.is_some() || (self.passages.is_child() && self.passages.origin.is_none()) {
             return;
         }
         let answers = answers.into_iter().collect();
@@ -768,7 +768,7 @@ impl Editor {
     /// with the picture, note or file it names. A link the host left out is
     /// drawn as missing, and so is every embed before the first call.
     pub fn set_embeds(&mut self, mut embeds: Vec<(Link, Embed)>, cx: &mut Context<Self>) {
-        if self.input.is_some() || self.passages.is_child() {
+        if self.input.is_some() || (self.passages.is_child() && self.passages.origin.is_none()) {
             return;
         }
         let links = self.embeds();
@@ -842,7 +842,10 @@ impl Editor {
     /// again and calls [`Editor::set_embeds`]. Sent after an edit that changed
     /// them, never when the text was set.
     pub(crate) fn embeds_changed(&mut self, cx: &mut Context<Self>) {
-        if self.passages.is_child() {
+        if self.passages.is_child() && self.passages.origin.is_none() {
+            if self.text().contains("![") || self.text().contains('<') {
+                cx.emit(EditorEvent::EmbedsChanged);
+            }
             return;
         }
         let (previous_version, previous_web) = {
