@@ -1645,3 +1645,56 @@ fn corr_hunks_keep_the_line_ends_of_autocrlf(cx: &mut TestAppContext) {
     click_on(cx, "git-hunk-0-discard");
     assert_eq!(disk(&fixture, "w.md"), original.replace("line 2\r", "second\r"), "{:?}", status(cx, &ws));
 }
+
+#[gpui::test]
+fn saved_git_tabs_reopen_changes_commits_and_file_versions(cx: &mut TestAppContext) {
+    use serde_json::json;
+
+    let fixture = repo(false, enabled_config());
+    let parent = git(&fixture.root, &["rev-parse", "HEAD"]);
+    commit_file(&fixture.root, "a.md", "revised\n", "Edit");
+    let hash = git(&fixture.root, &["rev-parse", "HEAD"]);
+    fs::write(fixture.root.join("a.md"), "work in progress\n").unwrap();
+    let tabs = json!([
+        {"git":{"kind":"change", "path":"a.md", "staged":false}},
+        {"git":{"kind":"change", "path":"a.md", "staged":true}},
+        {"git":{"kind":"commit", "path":"a.md", "hash":hash, "parent":parent, "from":null}},
+        {"git":{"kind":"version", "path":"a.md", "hash":parent}},
+    ]);
+    let layout = json!({
+        "groups": [{"share":1., "tabs":tabs, "active":3, "pinned":1}],
+        "focused":0, "sidebar_width":260., "links_width":240., "links_shown":true, "right_tab":"links"
+    });
+    let file = fixture.root.join(".olivin").join("workspace.json");
+    fs::write(file, layout.to_string()).unwrap();
+    let (ws, cx) = launch(cx, &fixture, false);
+    let current = ws.read_with(cx, |ws, _| ws.layout_for_test());
+    let group = &current["groups"][0];
+    assert_eq!(group["tabs"], tabs);
+    assert_eq!(group["active"], 3);
+    assert_eq!(group["pinned"], 1);
+    bounds(cx, "git-version-restore");
+    press(cx, "secondary-1");
+    assert_eq!(git_tab(cx, &ws, "a.md (changes)").0, 1);
+    assert_eq!(disk(&fixture, "a.md"), "work in progress\n");
+    assert!(!current.to_string().contains("revised"));
+}
+
+#[gpui::test]
+fn saved_git_tabs_leave_the_other_tabs_alone_when_disabled_or_invalid(cx: &mut TestAppContext) {
+    use serde_json::json;
+
+    let fixture = repo(false, VaultConfig::default());
+    let saved = json!({
+        "groups": [{"share":1., "tabs":[
+            {"git":{"kind":"change", "path":"../other.md", "staged":false}},
+            "a.md",
+            {"git":{"kind":"change", "path":"a.md", "staged":false}}
+        ], "active":2}],
+        "focused":0, "sidebar_width":260., "links_width":240., "links_shown":true, "right_tab":"links"
+    });
+    fs::write(fixture.root.join(".olivin").join("workspace.json"), saved.to_string()).unwrap();
+    let (ws, cx) = launch(cx, &fixture, false);
+    assert_eq!(titles(cx, &ws), ["a"]);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("a.md"));
+}

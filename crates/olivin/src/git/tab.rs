@@ -21,7 +21,8 @@ use super::{Run, Workspace};
 use crate::named;
 
 /// What a Git tab shows.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub(in super::super) enum GitTarget {
     /// A changed file: the working tree against the index, or (`staged`) the index against the last commit.
     Change { path: String, staged: bool },
@@ -32,6 +33,28 @@ pub(in super::super) enum GitTarget {
 }
 
 impl GitTarget {
+    /// A layout is a vault file. Only accept literal vault paths and full Git object IDs from it.
+    pub(in super::super) fn from_layout(value: &serde_json::Value) -> Option<Self> {
+        fn path(text: &str) -> bool {
+            !text.contains('\0')
+                && text.as_bytes().get(1) != Some(&b':')
+                && VaultPath::new(text).is_some_and(|path| path.as_str() == text)
+        }
+        fn object_id(text: &str) -> bool {
+            matches!(text.len(), 40 | 64) && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+        }
+
+        let target: Self = serde_json::from_value(value.clone()).ok()?;
+        let valid = match &target {
+            Self::Change { .. } => true,
+            Self::Version { hash, .. } => object_id(hash),
+            Self::Commit { hash, parent, from, .. } => {
+                object_id(hash) && parent.as_deref().is_none_or(object_id) && from.as_deref().is_none_or(path)
+            }
+        };
+        (valid && path(target.path())).then_some(target)
+    }
+
     pub(in super::super) fn path(&self) -> &str {
         match self {
             Self::Change { path, .. } | Self::Commit { path, .. } | Self::Version { path, .. } => path,
@@ -284,12 +307,40 @@ struct Versions {
     hunks_apply: bool,
 }
 
+/// The workspace may refer to a file that has since become a link or a special file.
+/// Check every component before reading a saved diff or restoring a version.
+fn working_file(root: &std::path::Path, path: &str) -> std::io::Result<std::path::PathBuf> {
+    use std::io::{Error, ErrorKind};
+
+    let relative = VaultPath::new(path)
+        .filter(|p| p.as_str() == path)
+        .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "invalid vault path"))?;
+    let target = relative.to_fs(root);
+    let mut current = root.to_path_buf();
+    for component in std::path::Path::new(relative.as_str()).components() {
+        let std::path::Component::Normal(name) = component else {
+            return Err(Error::new(ErrorKind::InvalidInput, "invalid vault path"));
+        };
+        current.push(name);
+        let info = match std::fs::symlink_metadata(&current) {
+            Ok(info) => info,
+            Err(error) if error.kind() == ErrorKind::NotFound => break,
+            Err(error) => return Err(error),
+        };
+        let valid = if current == target { info.is_file() } else { info.is_dir() };
+        if !valid {
+            return Err(Error::new(ErrorKind::InvalidInput, "expected a regular file inside the vault"));
+        }
+    }
+    Ok(target)
+}
+
 /// The two versions of a target, before and after. A side the file does not exist on is empty; a failed read is an
 /// error.
 fn read(git: &Git, target: &GitTarget, against_head: bool) -> Result<Versions, String> {
     let text = |error: GitError| error.to_string();
     let side = |revision: &str, path: &str| git.side(revision, path).map_err(text);
-    let disk = |path: &str| match std::fs::read(git.root().join(path)) {
+    let disk = |path: &str| match working_file(git.root(), path).and_then(std::fs::read) {
         Ok(bytes) => Ok(bytes),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(error) => Err(format!("cannot read {path}: {error}")),
@@ -467,7 +518,11 @@ impl Workspace {
             self.refresh_git(cx);
             return;
         }
-        let saved = if self.vault_root().join(path.as_str()).exists() {
+        let file = match working_file(self.vault_root(), path.as_str()) {
+            Ok(file) => file,
+            Err(error) => return self.report(format!("Git: cannot write {path}: {error}"), cx),
+        };
+        let saved = if file.exists() {
             self.session.save_file(&path, text)
         } else {
             self.session
@@ -492,7 +547,7 @@ impl Workspace {
             .and_then(|index| self.tabs.get(index));
         match open {
             Some(Tab { kind: TabKind::Note(editor), .. }) => Some(editor.read(cx).text().to_owned()),
-            _ => std::fs::read_to_string(self.vault_root().join(path)).ok(),
+            _ => std::fs::read_to_string(working_file(self.vault_root(), path).ok()?).ok(),
         }
     }
 

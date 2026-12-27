@@ -60,6 +60,10 @@ impl GroupLayout {
             .map(|tab| match tab.as_str() {
                 Some("graph") => Some(Target::Graph),
                 Some(file) => VaultPath::new(file).map(Target::File),
+                None if tab.get("git").is_some() => {
+                    // A bad target is skipped by build_groups without losing adjacent tabs or their positions.
+                    Some(git::tab::GitTarget::from_layout(tab.get("git")?).map_or(Target::Empty, Target::Git))
+                }
                 None if tab.get("panel").is_some() => PanelKind::decode(tab.get("panel")?).map(Target::Panel),
                 None => Some(Target::Web(tab.get("web")?.as_str()?.to_owned())),
             })
@@ -146,7 +150,7 @@ impl Layout {
                     Target::Web(address) => Some(json!({ "web": address })),
                     Target::Panel(panel) => Some(json!({ "panel": panel.name() })),
                     Target::Empty | Target::Terminal(_) | Target::Agent(_) | Target::Tasks(_) => None,
-                    Target::Git(_) => None,
+                    Target::Git(target) => Some(json!({ "git": target })),
                 })
                 .collect();
             let existing = if let Some(ids) = ids {

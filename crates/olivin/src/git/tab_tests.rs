@@ -71,3 +71,42 @@ fn corr_only_seven_equals_signs_alone_part_the_sides() {
     assert_eq!((place.ours.as_str(), place.theirs.as_str()), ("x\n========\n======= no\n", "y\n"));
     assert!(conflicts("<<<<<<< a\nTitle\n=======\n=======\ny\n>>>>>>> b\n")[0].ambiguous);
 }
+
+#[test]
+fn saved_git_tabs_refuse_non_vault_paths_and_revision_expressions() {
+    use serde_json::json;
+    let hash = "b".repeat(40);
+    for path in ["", "../outside", "/absolute", "C:/outside", "a/../outside", "notes\\..\\outside", "a\0b"] {
+        let saved = json!({"kind":"change", "staged":true, "path":path});
+        assert_eq!(GitTarget::from_layout(&saved), None);
+    }
+    for revision in ["HEAD", "--help", "abcd", &"z".repeat(40)] {
+        let saved = json!({"kind":"version", "path":"a.md", "hash":revision});
+        assert_eq!(GitTarget::from_layout(&saved), None);
+    }
+    let renamed = json!({"kind":"commit", "hash":hash, "path":"a.md", "from":"../outside"});
+    assert_eq!(GitTarget::from_layout(&renamed), None);
+    let invalid = json!({"kind":"commit", "hash":hash, "path":"a.md", "parent":"HEAD"});
+    assert_eq!(GitTarget::from_layout(&invalid), None);
+}
+
+#[test]
+fn saved_git_tabs_only_read_regular_files_in_the_vault() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("notes")).unwrap();
+    let note = root.join("notes").join("a.md");
+    std::fs::write(&note, "A").unwrap();
+    assert_eq!(working_file(root, "notes/a.md").unwrap(), note);
+    assert!(working_file(root, "notes/deleted.md").is_ok());
+    assert!(working_file(root, "notes").is_err());
+    assert!(working_file(root, "notes/a.md/child").is_err());
+    assert!(working_file(root, "../outside").is_err());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&note, root.join("alias.md")).unwrap();
+        std::os::unix::fs::symlink(root.join("notes"), root.join("link")).unwrap();
+        assert!(working_file(root, "alias.md").is_err());
+        assert!(working_file(root, "link/a.md").is_err());
+    }
+}

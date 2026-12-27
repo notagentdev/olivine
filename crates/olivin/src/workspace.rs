@@ -271,7 +271,7 @@ enum Target {
     Agent(u32),
     /// A task view (`task_tab.rs`).
     Tasks(task_tab::Kind),
-    /// A difference or a version of Git (`git/tab.rs`); never restored after a restart.
+    /// A Git difference or file version, read from the repository when shown.
     Git(git::tab::GitTarget),
     Panel(PanelKind),
     /// A new tab that shows no file (`empty_tab.rs`).
@@ -297,9 +297,8 @@ impl Target {
     /// Whether a layout keeps this tab: `Layout::encode` leaves the others out.
     fn saved(&self) -> bool {
         match self {
-            Self::File(_) | Self::Graph | Self::Web(_) | Self::Panel(_) => true,
+            Self::File(_) | Self::Graph | Self::Web(_) | Self::Panel(_) | Self::Git(_) => true,
             Self::Terminal(_) | Self::Agent(_) | Self::Tasks(_) | Self::Empty => false,
-            Self::Git(_) => false,
         }
     }
 }
@@ -2375,7 +2374,7 @@ impl Workspace {
             Target::Graph | Target::Web(_) | Target::Panel(_) => true,
             Target::Empty => false,
             Target::Terminal(_) | Target::Agent(_) | Target::Tasks(_) => self.tab_of(target).is_some(),
-            Target::Git(_) => self.tab_of(target).is_some(),
+            Target::Git(_) => self.git_enabled(),
             Target::File(path) => {
                 let entries = self.session.entries();
                 entries
