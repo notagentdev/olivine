@@ -252,7 +252,7 @@ pub fn parse(text: &str, today: NaiveDate, zone: Tz) -> Vec<Event> {
                 }
             }
             let Ok(rule) = Rule::parse(&rule, None) else { continue };
-            rule.occurrences(first, last, 3000)
+            rule.between(first, last).collect::<Vec<_>>()
         } else {
             vec![start]
         };

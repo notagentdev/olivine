@@ -292,6 +292,5 @@ pub fn suggest<'a>(items: &'a [Suggestion], needle: &str) -> Vec<&'a Suggestion>
     items
         .iter()
         .filter(|i| [&i.value, &i.label].into_iter().chain(&i.tokens).any(|s| s.to_lowercase().contains(&needle)))
-        .take(20)
         .collect()
 }

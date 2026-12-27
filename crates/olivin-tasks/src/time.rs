@@ -287,7 +287,6 @@ impl History {
     pub fn recent(&self) -> Vec<&Session> {
         let mut all = self.daily.iter().chain(&self.fallback).collect::<Vec<_>>();
         all.sort_by_key(|s| std::cmp::Reverse(s.start));
-        all.truncate(10);
         all
     }
     pub fn stats(&self, first: NaiveDate, last: NaiveDate, zone: Tz) -> Stats {

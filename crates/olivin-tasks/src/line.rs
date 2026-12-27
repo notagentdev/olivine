@@ -907,7 +907,6 @@ pub fn dependency_matches<'a>(tasks: impl IntoIterator<Item = &'a TaskLine>, tex
             let description = t.description.to_lowercase();
             query.split_whitespace().all(|word| description.contains(word))
         })
-        .take(20)
         .collect()
 }
 

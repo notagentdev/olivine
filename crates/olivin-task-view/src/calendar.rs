@@ -443,7 +443,7 @@ impl TaskCalendar {
                 && let Ok(rule) = rrule::Rule::from_task(n)
             {
                 let link = notes::link(path, false);
-                for at in rule.occurrences(first, last, 3000) {
+                for at in rule.between(first, last) {
                     let date = at.date().to_string();
                     if scheduled.is_some_and(|s| s.date() == at.date())
                         || property("recurrence_original_date") == Some(&date)

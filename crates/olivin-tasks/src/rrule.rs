@@ -3,8 +3,8 @@ use crate::{
     TaskNote,
     notes::{Choice, next_status},
 };
-use chrono::{NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
-use rrule::{RRuleSet, Tz};
+use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
+use rrule::RRuleSet;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -90,21 +90,19 @@ impl Rule {
     pub fn from_task(t: &TaskNote) -> Result<Self, String> {
         Self::parse(t.recurrence.as_deref().ok_or("Not recurring")?, t.scheduled.as_deref())
     }
-    /// Inclusive range. The cap applies after filtering historical instances.
-    pub fn occurrences(&self, first: NaiveDate, last: NaiveDate, limit: u16) -> Vec<NaiveDateTime> {
-        if first > last || limit == 0 {
-            return Vec::new();
-        }
-        let utc = |dt| Tz::UTC.from_utc_datetime(&dt);
-        self.set
-            .clone()
-            .after(utc(first.and_time(NaiveTime::MIN)))
-            .before(utc(last.and_time(NaiveTime::from_hms_opt(23, 59, 59).unwrap_or_default())))
-            .all(limit)
-            .dates
+    /// Occurrences within both calendar dates, in order. Keep the rule validator's
+    /// guard against invalid recurrences without imposing a result count on a date range.
+    pub fn between(&self, first: NaiveDate, last: NaiveDate) -> impl Iterator<Item = NaiveDateTime> + use<> {
+        (&self.set.clone().limit())
             .into_iter()
             .map(|dt| dt.naive_utc())
-            .collect()
+            .take_while(move |dt| first <= last && dt.date() <= last)
+            .skip_while(move |dt| dt.date() < first)
+    }
+
+    /// The caller can ask for a prefix, for example to check membership.
+    pub fn occurrences(&self, first: NaiveDate, last: NaiveDate, limit: u16) -> Vec<NaiveDateTime> {
+        self.between(first, last).take(usize::from(limit)).collect()
     }
     pub fn contains(&self, day: NaiveDate) -> bool {
         !self.occurrences(day, day, 1).is_empty()
