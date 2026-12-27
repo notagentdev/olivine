@@ -12,7 +12,7 @@ use gpui::{
     AnyElement, Context, Entity, Focusable, FontWeight, ObjectFit, Pixels, Point, StyledImage, Subscription, Task,
     Window, deferred, div, img, point, prelude::*, px,
 };
-use olivin_core::{FileKind, Link, VaultPath};
+use olivin_core::{FileKind, Link, LinkKind, VaultPath};
 use olivin_editor::{Editor, EditorEvent, HoveredLink, Mode, PassageSource};
 use olivin_ui::{FONT_UI_SMALL, theme};
 
@@ -35,10 +35,37 @@ const LINE: f32 = 24.;
 const PADDING: f32 = 64.;
 const PICTURE_PADDING: f32 = 12.;
 
-/// A link under the pointer, in the note it was hovered in.
+pub(crate) struct RowHover {
+    path: VaultPath,
+    at: Option<Point<Pixels>>,
+}
+
+impl gpui::EventEmitter<RowHover> for crate::sidebar::Sidebar {}
+impl gpui::EventEmitter<RowHover> for crate::links::LinksPanel {}
+impl gpui::EventEmitter<RowHover> for crate::search_panel::SearchPanel {}
+
+pub(crate) fn file_hover<T: gpui::EventEmitter<RowHover>>(
+    panel: &gpui::WeakEntity<T>,
+    path: &VaultPath,
+) -> impl Fn(&bool, &mut Window, &mut gpui::App) + use<T> {
+    let path = path.clone();
+    let panel = panel.clone();
+    move |inside, window, cx| {
+        let at = inside.then(|| window.mouse_position());
+        let _ = panel.update(cx, |_, cx| cx.emit(RowHover { path: path.clone(), at }));
+    }
+}
+
+#[derive(Clone, PartialEq)]
+enum Host {
+    Editor(Entity<Editor>),
+    Row(VaultPath),
+}
+
+/// A link under the pointer or a file row with an already resolved path.
 #[derive(Clone, PartialEq)]
 struct Key {
-    host: Entity<Editor>,
+    host: Host,
     link: Link,
     from: Option<PassageSource>,
 }
@@ -149,7 +176,52 @@ impl Workspace {
                 && !self.preview_modal()
                 && (hovered.secondary || view.read(cx).mode() == Mode::Reading)
         });
-        let Some(hovered) = hovered else {
+        let hover = hovered.map(|hovered| {
+            (
+                Key { host: Host::Editor(view.clone()), link: hovered.link.clone(), from: hovered.from.clone() },
+                hovered.at,
+            )
+        });
+        self.preview_schedule(hover, window, cx);
+    }
+
+    pub(super) fn observe_preview_rows<T: gpui::EventEmitter<RowHover>>(
+        panel: &Entity<T>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.subscribe_in(panel, window, |this, _, hover: &RowHover, window, cx| {
+            if !this.preview_enabled() || this.preview_modal() {
+                return;
+            }
+            let host = Host::Row(hover.path.clone());
+            // A previous row can report leave after the next one has already reported enter.
+            if hover.at.is_none()
+                && !this
+                    .preview
+                    .pending
+                    .as_ref()
+                    .map(|(key, _)| key)
+                    .or_else(|| this.preview.shown.as_ref().map(|shown| &shown.key))
+                    .is_some_and(|key| key.host == host)
+            {
+                return;
+            }
+            let link = Link {
+                kind: LinkKind::Wiki,
+                target: hover.path.as_str().to_owned(),
+                heading: None,
+                alias: None,
+                embed: false,
+                range: 0..0,
+            };
+            this.preview_schedule(hover.at.map(|at| (Key { host, link, from: None }, at)), window, cx);
+        })
+        .detach();
+    }
+
+    fn preview_schedule(&mut self, hover: Option<(Key, Point<Pixels>)>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((key, at)) = hover else {
             self.preview.job += 1;
             self.preview.pending = None;
             self.preview.open_task = None;
@@ -159,7 +231,6 @@ impl Workspace {
             }
             return;
         };
-        let key = Key { host: view.clone(), link: hovered.link.clone(), from: hovered.from.clone() };
         if self.preview.shown.as_ref().is_some_and(|shown| shown.key == key) {
             self.preview.close_task = None;
             return;
@@ -168,7 +239,7 @@ impl Workspace {
             return;
         }
         self.preview.job += 1;
-        self.preview.pending = Some((key, hovered.at));
+        self.preview.pending = Some((key, at));
         self.preview.read_task = None;
         if self.preview.shown.is_some() {
             self.preview_close_soon(cx);
@@ -215,7 +286,10 @@ impl Workspace {
     /// Run in every frame: a popover does not outlive its tab or a modal.
     pub(super) fn preview_check(&mut self) {
         let Some(shown) = &self.preview.shown else { return };
-        let hosted = self.tabs.iter().any(|tab| matches!(&tab.kind, TabKind::Note(view) if *view == shown.key.host));
+        let hosted = match &shown.key.host {
+            Host::Editor(host) => self.tabs.iter().any(|tab| matches!(&tab.kind, TabKind::Note(view) if view == host)),
+            Host::Row(_) => true,
+        };
         if !hosted || self.active != shown.tab || self.preview_modal() || !self.preview_enabled() {
             self.preview_clear();
         }
@@ -227,19 +301,25 @@ impl Workspace {
             return;
         }
         let Some((key, at)) = self.preview.pending.take() else { return };
-        let Some(index) =
-            self.tabs.iter().position(|tab| matches!(&tab.kind, TabKind::Note(view) if *view == key.host))
-        else {
-            return;
+        let path = match &key.host {
+            Host::Row(path) => path.clone(),
+            Host::Editor(host) => {
+                let Some(index) =
+                    self.tabs.iter().position(|tab| matches!(&tab.kind, TabKind::Note(view) if view == host))
+                else {
+                    return;
+                };
+                let Some(origin) = self.link_origin(index, host, key.from.as_ref(), cx) else { return };
+                let target = key.link.target.trim();
+                let path = if target.is_empty() {
+                    key.link.heading.is_some().then_some(origin)
+                } else {
+                    self.session.index().resolve(target, &origin).cloned()
+                };
+                let Some(path) = path else { return };
+                path
+            }
         };
-        let Some(origin) = self.link_origin(index, &key.host, key.from.as_ref(), cx) else { return };
-        let target = key.link.target.trim();
-        let path = if target.is_empty() {
-            key.link.heading.is_some().then(|| origin.clone())
-        } else {
-            self.session.index().resolve(target, &origin).cloned()
-        };
-        let Some(path) = path else { return };
         let heading = key.link.heading.clone();
         let root = self.session.vault().root().to_owned();
         if path.kind() != FileKind::Note {

@@ -1353,6 +1353,7 @@ fn rows_in_range(
             )
             .text_color(muted)
             .hover(move |style| style.bg(hover))
+            .when(!editing && !is_dir, |row| row.on_hover(crate::workspace::preview::file_hover(sidebar, &path)))
             .when(active.1.is_empty() && active.0 == Some(index), |row| row.bg(hover).text_color(text))
             .when(active.1.contains(&path), |row| row.bg(hover).text_color(accent))
             .when_some(outline.as_ref().filter(|cover| cover.contains(&index)), |row, cover| {

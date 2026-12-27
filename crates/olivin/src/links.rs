@@ -356,6 +356,7 @@ fn file_row(
     )
     .cursor_pointer()
     .hover(|style| style.bg(theme.surface_hover))
+    .on_hover(crate::workspace::preview::file_hover(&panel, &path))
     .child(div().flex_1().truncate().text_color(theme.text_muted).child(row.name.clone()))
     .when_some(row.folder.clone(), |row, folder| row.child(div().text_color(theme.text_faint).truncate().child(folder)))
     .on_click(move |_, _, cx| {

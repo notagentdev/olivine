@@ -1047,6 +1047,7 @@ fn rows_in_range<'a>(
                     .cursor_pointer(),
                 format!("search-row-{index}"),
             )
+            .on_hover(crate::workspace::preview::file_hover(panel, &row.path))
             .when(marked == Some(index), |this| this.bg(theme.surface_hover))
             .on_click(move |_, _, cx| {
                 entity.update(cx, |panel, cx| panel.open(index, cx)).ok();

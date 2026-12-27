@@ -92,7 +92,7 @@ pub(crate) mod pdf_tab;
 #[path = "pins.rs"]
 mod pins;
 #[path = "preview.rs"]
-mod preview;
+pub(crate) mod preview;
 #[path = "property_rename.rs"]
 mod property_rename;
 #[path = "same_note.rs"]
@@ -761,10 +761,12 @@ impl Workspace {
         .detach();
         let chrome = cx.focus_handle();
         window.focus(&chrome);
+        Self::observe_preview_rows(&sidebar, window, cx);
         cx.subscribe_in(&sidebar, window, |this, _, event: &SidebarEvent, window, cx| {
             this.sidebar_event(event, window, cx);
         })
         .detach();
+        Self::observe_preview_rows(&links, window, cx);
         cx.subscribe_in(&links, window, |this, _, event: &LinksPanelEvent, window, cx| {
             this.links_event(event, window, cx);
         })
@@ -3391,6 +3393,7 @@ impl Workspace {
         }
         let panel = cx.new(|cx| SearchPanel::new(self.search_preferences(), cx));
         Self::observe_web_cover(&panel, cx);
+        Self::observe_preview_rows(&panel, window, cx);
         cx.subscribe_in(&panel, window, |this, _, event: &SearchPanelEvent, window, cx| {
             this.search_event(event, window, cx);
         })

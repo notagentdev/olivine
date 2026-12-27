@@ -324,3 +324,45 @@ fn a_picture_is_shown_as_a_picture(cx: &mut TestAppContext) {
     advance(cx, 300);
     assert_eq!(shown(cx, &ws), Some(("pic".into(), None, None)));
 }
+
+fn rest_on_row(cx: &mut VisualTestContext, id: &str) {
+    let at = bounds(cx, id).center();
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    advance(cx, 310);
+}
+
+#[gpui::test]
+fn file_rows_preview_their_exact_paths_without_switching_tabs(cx: &mut TestAppContext) {
+    let (_fixture, ws, cx) = setup(cx, &[("a.md", "[[b]]"), ("b.md", "visible phrase")], &["a.md"], LIVE);
+    let id = crate::ui_tests::row_of(cx, &ws, "b.md");
+    rest_on_row(cx, &id);
+    assert_eq!(shown_text(cx, &ws).as_deref(), Some("visible phrase"));
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("a.md"));
+    cx.simulate_mouse_move(point(px(5.), px(5.)), None, Modifiers::none());
+    advance(cx, 210);
+    assert_eq!(shown(cx, &ws), None);
+    rest_on_row(cx, "links-0");
+    assert_eq!(shown_text(cx, &ws).as_deref(), Some("visible phrase"));
+    cx.simulate_mouse_move(point(px(5.), px(5.)), None, Modifiers::none());
+    advance(cx, 210);
+    cx.simulate_keystrokes("secondary-shift-f");
+    repaint(cx);
+    cx.simulate_input("phrase");
+    repaint(cx);
+    rest_on_row(cx, "search-row-1");
+    assert_eq!(shown_text(cx, &ws).as_deref(), Some("visible phrase"));
+    click(cx, "page-preview-title");
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("b.md"));
+}
+
+#[gpui::test]
+fn file_rows_respect_the_preview_switch_and_work_without_a_note(cx: &mut TestAppContext) {
+    let (_fixture, ws, cx) = setup(cx, &[("b.md", "visible phrase")], &[], LIVE);
+    let id = crate::ui_tests::row_of(cx, &ws, "b.md");
+    rest_on_row(cx, &id);
+    assert_eq!(shown_text(cx, &ws).as_deref(), Some("visible phrase"));
+    let (_fixture, ws, cx) = setup(cx, &[("b.md", "hidden")], &["b.md"], r#"{"page_preview": false}"#);
+    let id = crate::ui_tests::row_of(cx, &ws, "b.md");
+    rest_on_row(cx, &id);
+    assert_eq!(shown(cx, &ws), None);
+}
