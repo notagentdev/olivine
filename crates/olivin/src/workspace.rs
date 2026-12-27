@@ -267,8 +267,8 @@ enum Target {
     /// A web page, without a file in the vault.
     Web(String),
     Terminal(u32),
-    /// A conversation of the agent window (`agent_window.rs`); never restored after a restart.
-    Agent(u32),
+    /// A conversation in this vault's local agent history.
+    Agent(String),
     /// A task view (`task_tab.rs`).
     Tasks(task_tab::Kind),
     /// A Git difference or file version, read from the repository when shown.
@@ -297,8 +297,8 @@ impl Target {
     /// Whether a layout keeps this tab: `Layout::encode` leaves the others out.
     fn saved(&self) -> bool {
         match self {
-            Self::File(_) | Self::Graph | Self::Web(_) | Self::Panel(_) | Self::Git(_) => true,
-            Self::Terminal(_) | Self::Agent(_) | Self::Tasks(_) | Self::Empty => false,
+            Self::File(_) | Self::Graph | Self::Web(_) | Self::Panel(_) | Self::Git(_) | Self::Agent(_) => true,
+            Self::Terminal(_) | Self::Tasks(_) | Self::Empty => false,
         }
     }
 }

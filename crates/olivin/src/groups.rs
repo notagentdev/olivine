@@ -458,7 +458,8 @@ impl Workspace {
             let start = self.tabs.len();
             let mut active = None;
             for (local, target) in group.tabs.into_iter().enumerate() {
-                if !self.target_exists(&target) {
+                // Agent tabs use their own history lookup here. Back and forward only visit open tabs.
+                if !matches!(target, Target::Agent(_)) && !self.target_exists(&target) {
                     continue;
                 }
                 let web = matches!(target, Target::Web(_));
@@ -474,7 +475,13 @@ impl Workspace {
                         continue;
                     }
                     let index = self.tabs.len();
-                    self.tabs.push(Tab::new(id, target));
+                    let mut tab = Tab::new(id, target);
+                    if let Target::Agent(conversation) = &tab.target {
+                        let Some((kind, title)) = self.restore_agent_tab(conversation, window, cx) else { continue };
+                        tab.kind = kind;
+                        tab.terminal_title = Some(title);
+                    }
+                    self.tabs.push(tab);
                     index
                 };
                 if group.active == Some(local) {
@@ -524,6 +531,11 @@ impl Workspace {
         }
         for tab in &self.tabs {
             tab.stop_terminal(cx);
+            if let TabKind::Agent(view) = &tab.kind
+                && position(&tabs, &tab.target).is_none()
+            {
+                view.update(cx, |view, cx| view.set_tab(false, cx));
+            }
         }
         self.tabs = tabs;
         if let Some(first) = ordered.first() {

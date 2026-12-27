@@ -723,3 +723,57 @@ fn the_rights_chosen_last_are_the_start_of_the_next_conversation(cx: &mut TestAp
     assert_eq!(stored["agent_window"]["rights"], "ask");
     assert_eq!(stored["agent_window"]["claude-code"]["on"], true);
 }
+
+#[gpui::test]
+fn an_agent_tab_reopens_local_history_without_starting_a_session(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (mut layout, id) = {
+        let (ws, cx, script) = open(cx, &fixture, on());
+        command(cx, "Agent: Open conversation in a tab");
+        ask(cx, "Private review");
+        script.send(Event::Started { session: "s1".into() });
+        script.send(Event::Text("Local reply".into()));
+        script.send(Event::TurnEnded(TurnEnd::Done));
+        repaint(cx);
+        let id = cx.read(|app| ws.read(app).agent_views_for_test()[0].read(app).conversation().id.clone());
+        let layout = ws.update(cx, |ws, cx| {
+            ws.close_agents(cx);
+            ws.layout_for_test()
+        });
+        (layout, id)
+    };
+    assert!(!layout.to_string().contains("Private review"));
+    assert!(!layout.to_string().contains("Local reply"));
+    let tabs = layout["groups"][0]["tabs"].as_array_mut().unwrap();
+    assert!(tabs.contains(&json!({"agent": id})));
+    tabs.extend([json!({"agent": id}), json!({"agent": "../gone"}), json!({"agent": false})]);
+    let saved = tempfile::tempdir().unwrap();
+    let folder = saved.path().join(".olivin");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("workspace.json"), layout.to_string()).unwrap();
+
+    for enabled in [true, false] {
+        let (ws, cx, script) = open(cx, &fixture, if enabled { on() } else { json!({}) });
+        ws.update_in(cx, |ws, window, cx| {
+            ws.layouts = super::layouts::Layouts::load(saved.path());
+            ws.restore_layout(window, cx);
+        });
+        repaint(cx);
+        cx.read(|app| {
+            let ws = ws.read(app);
+            assert!(ws.tabs.iter().any(|tab| tab.path().is_some_and(|p| p.as_str() == "a.md")));
+            let agents: Vec<_> = ws.tabs.iter().filter(|tab| matches!(tab.kind, TabKind::Agent(_))).collect();
+            assert_eq!(agents.len(), usize::from(enabled));
+            if enabled {
+                let active = &ws.tabs[ws.active.unwrap()];
+                assert_eq!(active.title(), "Private review");
+                let TabKind::Agent(view) = &active.kind else { panic!("missing agent tab") };
+                let conversation = view.read(app).conversation();
+                assert_eq!(conversation.id, id);
+                assert_eq!(conversation.turns.len(), 1);
+                assert!(serde_json::to_string(conversation).unwrap().contains("Local reply"));
+            }
+        });
+        assert_eq!(script.starts.get(), 0);
+    }
+}

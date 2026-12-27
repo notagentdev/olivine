@@ -45,7 +45,6 @@ pub(super) struct Agents {
     history: Option<History>,
     /// The open menu, and the conversation whose head opened it (`None`: the panel's empty head).
     menu: Option<(Option<EntityId>, Menu)>,
-    next_tab: u32,
     /// What goes along: the open note and its selected lines, and what they were worked out from.
     context: Option<(ContextKey, Vec<Attached>)>,
     /// The models each program named last, as kept beside the history; new conversations offer them before
@@ -490,11 +489,38 @@ impl Workspace {
             None => self.new_agent_view(Conversation::new(kind), window, cx),
         };
         view.update(cx, |view, cx| view.set_tab(true, cx));
-        let target = Target::Agent(self.agents.next_tab);
-        self.agents.next_tab = self.agents.next_tab.wrapping_add(1);
+        let target = Target::Agent(view.read(cx).conversation().id.clone());
         self.push_tab(target, TabKind::Agent(view.clone()), SaveState::default(), self.groups.focused(), window, cx);
         self.title_agent_tab(&view, cx);
         self.focus_agent(&view, window, cx);
+    }
+
+    /// Restore the local conversation only. A session starts on the next message.
+    pub(super) fn restore_agent_tab(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(TabKind, String)> {
+        let open = self.agents.open.iter().find(|view| view.read(cx).conversation().id == id).cloned();
+        let view = if let Some(view) = open {
+            if !agent_on(&self.agent_setting(), view.read(cx).conversation().kind) {
+                return None;
+            }
+            view
+        } else {
+            let conversation = self.agents.history.as_ref()?.load(id).ok()?;
+            if conversation.id != id || !agent_on(&self.agent_setting(), conversation.kind) {
+                return None;
+            }
+            let shown = self.agents.shown;
+            let view = self.new_agent_view(conversation, window, cx);
+            self.agents.shown = shown;
+            view
+        };
+        view.update(cx, |view, cx| view.set_tab(true, cx));
+        let title = agent_title(Some(&view), cx);
+        Some((TabKind::Agent(view), title))
     }
 
     /// The tab of a conversation is called by its title.

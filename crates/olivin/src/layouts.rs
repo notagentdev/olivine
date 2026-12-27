@@ -62,6 +62,10 @@ impl GroupLayout {
             .map(|tab| match tab.as_str() {
                 Some("graph") => Some(Target::Graph),
                 Some(file) => VaultPath::new(file).map(Target::File),
+                None if tab.get("agent").is_some() => {
+                    let id = tab.get("agent")?.as_str().filter(|id| !id.is_empty());
+                    Some(id.map_or(Target::Empty, |id| Target::Agent(id.to_owned())))
+                }
                 None if tab.get("git").is_some() => {
                     // A bad target is skipped by build_groups without losing adjacent tabs or their positions.
                     Some(git::tab::GitTarget::from_layout(tab.get("git")?).map_or(Target::Empty, Target::Git))
@@ -152,7 +156,8 @@ impl Layout {
                     Target::Graph => Some(json!("graph")),
                     Target::Web(address) => Some(json!({ "web": address })),
                     Target::Panel(panel) => Some(json!({ "panel": panel.name() })),
-                    Target::Empty | Target::Terminal(_) | Target::Agent(_) | Target::Tasks(_) => None,
+                    Target::Empty | Target::Terminal(_) | Target::Tasks(_) => None,
+                    Target::Agent(id) => Some(json!({ "agent": id })),
                     Target::Git(target) => Some(json!({ "git": target })),
                 })
                 .collect();
