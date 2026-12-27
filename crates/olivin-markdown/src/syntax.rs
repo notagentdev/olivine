@@ -1832,6 +1832,16 @@ impl<'a> Builder<'a> {
                     }
                     None => pos += 1,
                 },
+                '^' if rest.starts_with("^[") => {
+                    if let Some(body) = inline_footnote(rest) {
+                        let after = pos + body.len() + 3;
+                        self.span(pos..after, SpanKind::FootnoteRef);
+                        self.span(pos..pos + 1, SpanKind::Markup);
+                        pos = after;
+                    } else {
+                        pos += 1;
+                    }
+                }
                 '^' if matches!(kind, LineKind::Heading(_)) || (kind == LineKind::Text && self.ends_text(index)) => {
                     match block_id(text, pos, end, from) {
                         Some(at) => {
@@ -2229,6 +2239,26 @@ fn url_at(text: &str, pos: usize, end: usize, from: usize) -> Option<(usize, &st
     (at > pos).then_some((at, url))
 }
 
+/// The body of a note written at its reference, retaining nested and escaped brackets.
+pub fn inline_footnote(text: &str) -> Option<&str> {
+    let tail = text.strip_prefix("^[")?;
+    let mut depth = 0usize;
+    let mut chars = tail.char_indices();
+    while let Some((at, ch)) = chars.next() {
+        match ch {
+            '\\' => {
+                chars.next();
+            }
+            '[' => depth += 1,
+            ']' if depth == 0 => return tail.get(..at).filter(|body| !body.trim().is_empty()),
+            ']' => depth -= 1,
+            '\r' | '\n' => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
 /// A block identifier `^id` that ends the line, with the offset just past it.
 fn block_id(text: &str, pos: usize, end: usize, from: usize) -> Option<usize> {
     if pos > from && !text.get(..pos)?.chars().next_back().is_some_and(char::is_whitespace) {
@@ -2570,4 +2600,17 @@ mod tests {
             }
         }
     }
+}
+
+#[test]
+fn inline_footnote_spans_respect_code_escapes_and_balanced_brackets() {
+    let text = "a ^[café [1] and \\]] `^[code]` \\^[escaped] ^[] ^[unclosed\n\n```\n^[block]\n```";
+    let syntax = syntax(text);
+    let bodies: Vec<_> = syntax
+        .spans
+        .iter()
+        .filter(|span| matches!(span.kind, SpanKind::FootnoteRef))
+        .map(|span| &text[span.range.clone()])
+        .collect();
+    assert_eq!(bodies, ["^[café [1] and \\]]"]);
 }

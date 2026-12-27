@@ -2,7 +2,7 @@
 //! temporary folder, clicked and typed into the way a user does. The rows are
 //! worked out in `footnotes.rs`, which tests them on their own texts.
 
-use gpui::{Entity, TestAppContext};
+use gpui::{Entity, Focusable, TestAppContext};
 
 use crate::footnotes::rows;
 use crate::root::Launch;
@@ -242,4 +242,104 @@ fn a_note_of_5000_footnotes_draws_only_the_rows_on_screen(cx: &mut TestAppContex
     assert_eq!(panel_rows(cx, &id).len(), 5000, "every footnote has a row");
     let shown = drawn(cx, &id);
     assert!(shown > 1 && shown < 100, "{shown} rows drawn of 5000");
+}
+
+#[test]
+fn inline_footnotes_keep_source_order_without_colliding_with_named_notes() {
+    let source = "^[one] [^1]\n\n[^1]: named\n\n^[two [nested]]\n\n`^[skip]` \\^[skip]";
+    assert_eq!(
+        rows_of(source),
+        vec![
+            ("^1".into(), "one".into(), false),
+            ("1".into(), "named".into(), false),
+            ("^2".into(), "two [nested]".into(), false)
+        ]
+    );
+}
+
+#[gpui::test]
+fn editing_an_inline_footnote_validates_the_body_and_is_undoable(cx: &mut TestAppContext) {
+    let source = "Intro ^[first] end\n";
+    let fixture = Fixture::new(&[("a.md", source)]);
+    let launch = Launch { open: vec!["a.md".into()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let id = workspace(cx, &root);
+    click(cx, "right-tab-footnotes");
+    repaint(cx);
+    click(cx, "footnote-edit-0");
+    repaint(cx);
+    cx.simulate_input("bad] tail");
+    cx.simulate_keystrokes("enter");
+    repaint(cx);
+    assert_eq!(text(cx, &id).as_deref(), Some(source));
+    let panel = id.read_with(cx, |ws, _| ws.footnotes_for_test().clone());
+    assert!(panel.read_with(cx, |panel, _| panel.editing_for_test()));
+    cx.simulate_keystrokes("secondary-a");
+    cx.simulate_input("l’été");
+    cx.simulate_keystrokes("enter");
+    repaint(cx);
+    assert_eq!(text(cx, &id).as_deref(), Some("Intro ^[l’été] end\n"));
+    assert!(!panel.read_with(cx, |panel, _| panel.editing_for_test()));
+    cx.update(|window, app| {
+        let source = id.read(app).note_for_test().unwrap();
+        assert!(source.focus_handle(app).is_focused(window));
+    });
+    cx.simulate_keystrokes("secondary-z");
+    repaint(cx);
+    assert_eq!(text(cx, &id).as_deref(), Some(source));
+}
+
+#[gpui::test]
+fn the_footnote_panel_cancels_or_saves_a_definition_and_keeps_adjacent_text(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", TWO)]);
+    let launch = Launch { open: vec!["a.md".into()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let id = workspace(cx, &root);
+    click(cx, "right-tab-footnotes");
+    repaint(cx);
+    for cancel in ["footnote-cancel", "escape"] {
+        click(cx, "footnote-edit-0");
+        repaint(cx);
+        cx.simulate_input("discarded");
+        if cancel == "escape" {
+            cx.simulate_keystrokes("escape");
+        } else {
+            click(cx, cancel);
+        }
+        repaint(cx);
+        assert_eq!(text(cx, &id).as_deref(), Some(TWO));
+        assert!(!cx.read(|app| id.read(app).footnotes_for_test().read(app).editing_for_test()));
+    }
+    click(cx, "footnote-edit-0");
+    repaint(cx);
+    cx.simulate_input("new");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("continued");
+    click(cx, "footnote-save");
+    repaint(cx);
+    assert_eq!(text(cx, &id).as_deref(), Some("a[^1] b[^note]\n\n[^1]: new\n    continued\n[^note]: two\n"));
+}
+
+#[gpui::test]
+fn editing_an_inline_footnote_never_overwrites_a_newer_definition(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "Intro ^[first] end\n")]);
+    let launch = Launch { open: vec!["a.md".into()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let id = workspace(cx, &root);
+    click(cx, "right-tab-footnotes");
+    repaint(cx);
+    click(cx, "footnote-edit-0");
+    repaint(cx);
+    cx.simulate_input("draft");
+    let source = cx.read(|app| id.read(app).note_for_test().unwrap().clone());
+    let updated = "Intro ^[newer] end\n";
+    source.update(cx, |editor, cx| editor.set_text(updated.to_owned(), cx));
+    repaint(cx);
+    click(cx, "footnote-save");
+    repaint(cx);
+    assert_eq!(text(cx, &id).as_deref(), Some(updated));
+    bounds(cx, "footnote-cancel");
+    click(cx, "footnote-cancel");
+    repaint(cx);
+    assert_eq!(text(cx, &id).as_deref(), Some(updated));
 }

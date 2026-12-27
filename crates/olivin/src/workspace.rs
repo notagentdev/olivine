@@ -1920,12 +1920,14 @@ impl Workspace {
         if !self.panel_shown(PanelKind::Footnotes) {
             return;
         }
-        let rows = match self.panel_note() {
-            Some(Tab { kind: TabKind::Note(view), .. }) => footnotes::rows(view.read(cx).text()),
-            _ => Vec::new(),
+        let (rows, source) = match self.panel_note() {
+            Some(Tab { kind: TabKind::Note(view), .. }) => {
+                (footnotes::rows(view.read(cx).text()), Some(view.downgrade()))
+            }
+            _ => (Vec::new(), None),
         };
         let footnotes = self.footnotes.clone();
-        footnotes.update(cx, |footnotes, cx| footnotes.set_rows(rows, cx));
+        footnotes.update(cx, |footnotes, cx| footnotes.set_rows(rows, source, cx));
     }
 
     fn set_tags(&mut self, cx: &mut Context<Self>) {

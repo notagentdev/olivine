@@ -7,10 +7,11 @@ use std::cell::Cell;
 use std::{collections::HashMap, ops::Range, rc::Rc};
 
 use gpui::{
-    AnyElement, Context, Div, EventEmitter, Hsla, IntoElement, Render, Stateful, UniformListScrollHandle, WeakEntity,
-    Window, div, prelude::*, px, uniform_list,
+    AnyElement, Context, Div, Entity, EventEmitter, Focusable, Hsla, IntoElement, KeyDownEvent, Render, Stateful,
+    UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px, uniform_list,
 };
-use olivin_markdown::syntax::{LineKind, Prefix, SpanKind, Syntax};
+use olivin_editor::{Editor, Mode};
+use olivin_markdown::syntax::{LineKind, Prefix, SpanKind, Syntax, inline_footnote};
 use olivin_ui::theme;
 use olivin_ui::{FONT_UI_SMALL, IconName, RADIUS_S, Theme, icon};
 
@@ -92,6 +93,17 @@ pub(crate) fn rows(text: &str) -> Vec<FootnoteRow> {
             });
         }
     }
+    let mut number = 0;
+    for span in syntax.spans.iter().filter(|span| matches!(span.kind, SpanKind::FootnoteRef)) {
+        let Some(body) = text.get(span.range.clone()).and_then(inline_footnote) else { continue };
+        number += 1;
+        rows.push(FootnoteRow {
+            label: format!("^{number}"),
+            text: body.to_owned(),
+            definition: Some(span.range.start + 2),
+            reference: Some(span.range.start),
+        });
+    }
     let mut undefined: Vec<FootnoteRow> = Vec::new();
     let mut referred: HashMap<String, ()> = HashMap::new();
     for (start, label) in references(text, &syntax) {
@@ -106,6 +118,7 @@ pub(crate) fn rows(text: &str) -> Vec<FootnoteRow> {
             undefined.push(FootnoteRow { label, text: String::new(), definition: None, reference: Some(start) });
         }
     }
+    rows.sort_by_key(|row| row.definition);
     rows.append(&mut undefined);
     rows
 }
@@ -136,9 +149,7 @@ fn references(text: &str, syntax: &Syntax) -> Vec<(usize, String)> {
             }
         }
         let mut drawn = line.prefix.iter().map(prefix_range).collect::<Vec<_>>();
-        drawn.extend(
-            spans.iter().filter(|span| !matches!(span.kind, SpanKind::FootnoteRef)).map(|span| span.range.clone()),
-        );
+        drawn.extend(spans.iter().map(|span| span.range.clone()));
         let prefix = line.range.start;
         let line_text = text.get(line.range.clone()).unwrap_or_default();
         let mut at = 0;
@@ -181,8 +192,18 @@ fn label_of_ref(reference: &str) -> Option<&str> {
     is_label(label).then_some(label)
 }
 
+struct Draft {
+    field: Entity<Editor>,
+    original: FootnoteRow,
+    range: Range<usize>,
+    before: String,
+    problem: Option<&'static str>,
+}
+
 /// The footnotes of the open note.
 pub struct Footnotes {
+    source: Option<WeakEntity<Editor>>,
+    draft: Option<Draft>,
     rows: Rc<Vec<FootnoteRow>>,
     scroll: UniformListScrollHandle,
     /// How many rows the last frame drew, for the test of a long note.
@@ -200,6 +221,8 @@ impl Footnotes {
     pub fn new(_cx: &mut Context<Self>) -> Self {
         Self {
             rows: Rc::new(Vec::new()),
+            source: None,
+            draft: None,
             scroll: UniformListScrollHandle::new(),
             #[cfg(test)]
             drawn: Rc::new(Cell::new(0)),
@@ -208,8 +231,105 @@ impl Footnotes {
         }
     }
 
+    fn begin(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.get(index).cloned() else { return };
+        let Some(start) = row.definition else { return };
+        let Some(note) = self.source.as_ref().and_then(WeakEntity::upgrade) else { return };
+        let source = note.read(cx);
+        if source.mode() == Mode::Reading {
+            return;
+        }
+        let text = source.text();
+        let mut end = start + row.text.len();
+        let inline = row.label.starts_with('^');
+        if !inline {
+            let syntax = olivin_markdown::syntax(text);
+            let line = syntax.lines.partition_point(|line| line.range.end < start);
+            for next in syntax.lines.iter().skip(line + 1) {
+                if !next.prefix.iter().any(|prefix| matches!(prefix, Prefix::Footnote {marker} if marker.is_empty())) {
+                    break;
+                }
+                end = next.range.end;
+            }
+        }
+        let range = start..end;
+        let Some(before) = text.get(range.clone()).filter(|body| body.starts_with(&row.text)).map(str::to_owned) else {
+            return;
+        };
+        let field = cx.new(|cx| {
+            if inline {
+                Editor::single_line(before.clone(), "Footnote", cx)
+            } else {
+                let mut editor = Editor::new(before.clone(), cx);
+                editor.set_mode(Mode::Source, cx);
+                editor
+            }
+        });
+        field.update(cx, |field, cx| field.select_all(cx));
+        window.focus(&field.read(cx).focus_handle(cx));
+        self.draft = Some(Draft { field, original: row, range, before, problem: None });
+        cx.notify();
+    }
+
+    fn finish(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut draft) = self.draft.take() else { return };
+        cx.notify();
+        let Some(note) = self.source.as_ref().and_then(WeakEntity::upgrade) else { return };
+        if save {
+            // Validate this submission independently of a previous rejected edit.
+            draft.problem = None;
+            let text = draft.field.read(cx).text().to_owned();
+            let inline = draft.original.label.starts_with('^');
+            let source = note.read(cx);
+            if source.mode() == Mode::Reading
+                || source.text().get(draft.range.clone()) != Some(&draft.before)
+                || !rows(source.text()).contains(&draft.original)
+            {
+                draft.problem = Some("The note changed. Reopen this footnote.");
+            } else if inline && inline_footnote(&format!("^[{text}]")) != Some(text.as_str()) {
+                draft.problem = Some("Enter text with balanced brackets.");
+            } else if text != draft.before {
+                let text = if inline {
+                    text
+                } else {
+                    text.split('\n')
+                        .enumerate()
+                        .map(|(i, line)| {
+                            if i == 0 || line.is_empty() || line.starts_with("    ") || line.starts_with('\t') {
+                                line.to_owned()
+                            } else {
+                                format!("    {line}")
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                let edit = olivin_core::Edit { range: draft.range.clone(), text };
+                if !note.update(cx, |note, cx| note.edit(&edit, cx)) {
+                    draft.problem = Some("Could not edit this footnote.");
+                }
+            }
+            if draft.problem.is_some() {
+                self.draft = Some(draft);
+                return;
+            }
+        }
+        // Return keyboard actions to the source before the draft editor leaves the window.
+        window.focus(&note.focus_handle(cx));
+        cx.emit(FootnotesEvent::Jump(draft.range.start));
+    }
+
     /// Shows the footnotes of `note`.
-    pub(crate) fn set_rows(&mut self, rows: Vec<FootnoteRow>, cx: &mut Context<Self>) {
+    pub(crate) fn set_rows(
+        &mut self,
+        rows: Vec<FootnoteRow>,
+        source: Option<WeakEntity<Editor>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.source != source {
+            self.draft = None;
+        }
+        self.source = source;
         self.rows = Rc::new(rows);
         #[cfg(test)]
         self.computed.set(self.computed.get() + 1);
@@ -223,6 +343,11 @@ impl Render for Footnotes {
         let count = self.rows.len();
         let panel = cx.entity().downgrade();
         let rows = self.rows.clone();
+        let editable = self
+            .source
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .is_some_and(|note| note.read(cx).mode() != Mode::Reading);
         let scroll = self.scroll.clone();
         #[cfg(test)]
         let drawn = self.drawn.clone();
@@ -244,7 +369,7 @@ impl Render for Footnotes {
                     uniform_list("footnotes-rows", count, move |range: Range<usize>, _, _| {
                         #[cfg(test)]
                         drawn.set(drawn.get().max(range.len()));
-                        rows_in_range(&rows, range, &panel, hover, &row_theme)
+                        rows_in_range(&rows, range, &panel, hover, &row_theme, editable)
                     })
                     .track_scroll(scroll)
                     .h_full(),
@@ -261,6 +386,41 @@ impl Render for Footnotes {
             .text_size(FONT_UI_SMALL)
             .overflow_hidden()
             .child(body)
+            .when_some(self.draft.as_ref(), |this, draft| {
+                let inline = draft.original.label.starts_with('^');
+                this.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .gap_1()
+                        .p(px(PADDING))
+                        .child(div().h(px(if inline { 28. } else { 96. })).bg(theme.control).child(draft.field.clone()))
+                        .when_some(draft.problem, |this, text| this.child(div().text_color(theme.error).child(text)))
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(
+                                    named(div().cursor_pointer().text_color(theme.text), "footnote-save")
+                                        .child("Save")
+                                        .on_click(cx.listener(|this, _, window, cx| this.finish(true, window, cx))),
+                                )
+                                .child(
+                                    named(div().cursor_pointer().text_color(theme.text_muted), "footnote-cancel")
+                                        .child("Cancel")
+                                        .on_click(cx.listener(|this, _, window, cx| this.finish(false, window, cx))),
+                                ),
+                        )
+                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                            let key = event.keystroke.key.as_str();
+                            if key == "escape" || (inline && key == "enter") {
+                                cx.stop_propagation();
+                                this.finish(key == "enter", window, cx);
+                            }
+                        })),
+                )
+            })
     }
 }
 
@@ -271,6 +431,7 @@ fn rows_in_range(
     panel: &WeakEntity<Footnotes>,
     hover: Hsla,
     theme: &Theme,
+    editable: bool,
 ) -> Vec<Stateful<Div>> {
     range
         .filter_map(|index| {
@@ -297,6 +458,29 @@ fn rows_in_range(
                     // The button goes to the reference; the row's own click jumps to it.
                     cx.stop_propagation();
                     jumped.update(cx, |_, cx| cx.emit(FootnotesEvent::Jump(offset))).ok();
+                })
+            });
+            let edit = (editable && row.definition.is_some()).then(|| {
+                let panel = panel.clone();
+                named(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(BUTTON))
+                        .rounded(RADIUS_S)
+                        .cursor_pointer()
+                        .opacity(0.)
+                        .group_hover("footnotes-row", |style| style.opacity(1.))
+                        .hover(|style| style.bg(theme.control)),
+                    format!("footnote-edit-{index}"),
+                )
+                .child(icon(IconName::Edit).size(px(ICON)).text_color(theme.text_muted))
+                .tooltip(olivin_ui::tooltip("Edit footnote"))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    panel.update(cx, |panel, cx| panel.begin(index, window, cx)).ok();
                 })
             });
             let colour = if row.definition.is_none() {
@@ -332,6 +516,7 @@ fn rows_in_range(
                         .child(format!("{}.", row.label)),
                 )
                 .child(div().flex_1().truncate().text_color(colour).child(row.shown().to_owned()))
+                .children(edit)
                 .children(button)
                 .on_click(move |_, _, cx| {
                     if let Some(target) = target {
@@ -345,6 +530,10 @@ fn rows_in_range(
 
 #[cfg(test)]
 impl Footnotes {
+    pub(crate) fn editing_for_test(&self) -> bool {
+        self.draft.is_some()
+    }
+
     /// The rows on screen: the label, the text drawn under it, whether the
     /// footnote is unused.
     pub(crate) fn rows_for_test(&self) -> Vec<(String, String, bool)> {
