@@ -606,6 +606,7 @@ impl Workspace {
         }
         self.focus_active(window, cx);
         self.refresh(cx);
+        self.refresh_authorship(cx);
         self.set_links(cx);
         self.set_outline(cx);
         self.set_footnotes(cx);
@@ -1052,13 +1053,14 @@ impl Workspace {
             TabKind::Note(view) => Some(self.toolbar_document(group.id, view, window, cx).into_any_element()),
             TabKind::Canvas(view) => Some(view.clone().into_any_element()),
             TabKind::Base(base) => Some(self.base_document(base, cx)),
-            TabKind::Graph(view) => Some(view.clone().into_any_element()),
+            TabKind::Graph(view) => Some(self.graph_document(view, cx)),
             TabKind::Web(web) => Some(web.page.clone().into_any_element()),
             TabKind::Widget(tab) => Some(self.widget_document(tab, cx)),
             TabKind::Terminal(view) => Some(super::terminal_tab::document(view, cx)),
             TabKind::Agent(view) => Some(self.agent_tab_document(view, cx)),
             TabKind::Kanban(view) => Some(super::kanban_tab::document(view, cx)),
             TabKind::Tasks(tab) => Some(super::task_tab::document(tab, cx)),
+            TabKind::Git(tab) => Some(self.git_document(tab, cx)),
             TabKind::Panel(panel) => self.panel_body(*panel, cx),
             TabKind::Empty => Some(self.empty_tab_document(cx)),
             TabKind::File(view) => Some(view.clone().into_any_element()),

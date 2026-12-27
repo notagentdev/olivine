@@ -1,8 +1,52 @@
 //! How a card is painted: its shape, its colours and its text.
 
-use olivin_canvas::Shape;
+use gpui::{DevicePixels, Size};
+use olivin_canvas::{BackgroundStyle, Shape};
 
 use super::*;
+
+/// A repeated background tile smaller than this, in view pixels, is drawn as cover instead.
+const MIN_TILE: f32 = 8.0;
+
+/// Where the picture of a group goes inside `inner`, the group in view pixels, for `style`: one place for cover and
+/// ratio, every tile that touches `view` for repeat. `picture` is its own size, which a tile has at zoom 1.
+pub(crate) fn background_places(
+    style: BackgroundStyle,
+    inner: Bounds<Pixels>,
+    picture: Size<DevicePixels>,
+    zoom: f32,
+    view: Bounds<Pixels>,
+) -> Vec<Bounds<Pixels>> {
+    if picture.width.0 <= 0 || picture.height.0 <= 0 {
+        return Vec::new();
+    }
+    let tile = size(px(picture.width.0 as f32 * zoom), px(picture.height.0 as f32 * zoom));
+    let style = match style {
+        // Tiles too small to tell apart would be thousands of pictures: the group is filled as by cover.
+        BackgroundStyle::Repeat if tile.width < px(MIN_TILE) || tile.height < px(MIN_TILE) => BackgroundStyle::Cover,
+        style => style,
+    };
+    match style {
+        BackgroundStyle::Cover => vec![gpui::ObjectFit::Cover.get_bounds(inner, picture)],
+        BackgroundStyle::Ratio => vec![gpui::ObjectFit::Contain.get_bounds(inner, picture)],
+        BackgroundStyle::Repeat => {
+            // Only the tiles in the view: the first one is the last that starts above and left of it.
+            let shown = inner.intersect(&view);
+            let skip = |from: Pixels, to: Pixels, step: Pixels| from + step * ((to - from) / step).floor().max(0.0);
+            let mut places = Vec::new();
+            let mut y = skip(inner.origin.y, shown.origin.y, tile.height);
+            while y < shown.bottom() {
+                let mut x = skip(inner.origin.x, shown.origin.x, tile.width);
+                while x < shown.right() {
+                    places.push(Bounds { origin: point(x, y), size: tile });
+                    x += tile.width;
+                }
+                y += tile.height;
+            }
+            places
+        }
+    }
+}
 
 /// Paints `shape` into `area`: the fill, then a border `width` wide inside it, as a card has it. `scale` is the
 /// length of one board unit in view pixels. A card is one quad, so a board of thousands of cards stays fast.
@@ -56,7 +100,24 @@ impl Board<'_> {
         let background = fill(&self.palette, node);
         let outline = border(&self.palette, node, selected);
         paint_shape(window, node.shape(), area, self.camera.zoom, background, outline, CARD_BORDER);
+        self.background_picture(node, area, window);
         self.card_text(node, window, cx);
+    }
+
+    /// The background picture of a group, as its `backgroundStyle` says: cover, ratio or repeat.
+    fn background_picture(&self, node: &Node, area: Bounds<Pixels>, window: &mut Window) {
+        let Some(image) = node.background_picture().and_then(|path| self.images.get(path)) else {
+            return;
+        };
+        let picture = image.size(0);
+        let inner = area.inset(px(CARD_BORDER));
+        let view = Bounds { origin: to_point(self.origin), size: size(px(self.viewport.x), px(self.viewport.y)) };
+        let places = background_places(node.background_style(), inner, picture, self.camera.zoom, view);
+        window.with_content_mask(Some(ContentMask { bounds: inner }), |window| {
+            for place in places {
+                let _ = window.paint_image(place, Default::default(), image.clone(), 0, false);
+            }
+        });
     }
 
     fn card_text(&mut self, node: &Node, window: &mut Window, cx: &mut App) {
@@ -88,7 +149,8 @@ impl Board<'_> {
             }
             NodeType::Text => {}
         }
-        if width < 1.0 || height < 1.0 {
+        // An editor or a view of the host draws the body of this card.
+        if width < 1.0 || height < 1.0 || self.covered.contains(&node.id) {
             return;
         }
         let font_size = px((FONT_SIZE * zoom).max(MIN_FONT_SIZE));
@@ -183,5 +245,44 @@ impl Board<'_> {
             }
         });
         height
+    }
+}
+
+#[cfg(test)]
+mod background_tests {
+    use super::*;
+
+    fn bounds(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+        Bounds { origin: point(px(x), px(y)), size: size(px(w), px(h)) }
+    }
+
+    #[test]
+    fn each_background_style_places_the_picture_as_json_canvas_says() {
+        let group = bounds(0.0, 0.0, 400.0, 100.0);
+        let view = bounds(0.0, 0.0, 1000.0, 1000.0);
+        let picture = size(DevicePixels(100), DevicePixels(100));
+        // Cover: the whole group, the picture cut.
+        assert_eq!(
+            background_places(BackgroundStyle::Cover, group, picture, 1.0, view),
+            [bounds(0.0, -150.0, 400.0, 400.0)]
+        );
+        // Ratio: the whole picture, in the middle.
+        assert_eq!(
+            background_places(BackgroundStyle::Ratio, group, picture, 1.0, view),
+            [bounds(150.0, 0.0, 100.0, 100.0)]
+        );
+        // Repeat: its own size at the zoom, side by side.
+        let tiles = background_places(BackgroundStyle::Repeat, group, picture, 0.5, view);
+        assert_eq!(tiles.len(), 8 * 2);
+        assert_eq!(tiles.first(), Some(&bounds(0.0, 0.0, 50.0, 50.0)));
+        assert_eq!(tiles.last(), Some(&bounds(350.0, 50.0, 50.0, 50.0)));
+        // Only the tiles the view shows, and cover when they would be too small to see.
+        let half = bounds(0.0, 0.0, 120.0, 1000.0);
+        assert_eq!(background_places(BackgroundStyle::Repeat, group, picture, 0.5, half).len(), 3 * 2);
+        assert_eq!(background_places(BackgroundStyle::Repeat, group, picture, 0.01, view).len(), 1);
+        assert!(
+            background_places(BackgroundStyle::Cover, group, size(DevicePixels(0), DevicePixels(1)), 1.0, view)
+                .is_empty()
+        );
     }
 }

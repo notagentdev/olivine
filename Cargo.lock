@@ -5316,6 +5316,7 @@ dependencies = [
  "olivin-widgets",
  "percent-encoding",
  "regex",
+ "resvg",
  "roxmltree 0.20.0",
  "serde",
  "serde_json",

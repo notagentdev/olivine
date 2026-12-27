@@ -316,6 +316,7 @@ impl Workspace {
                 | TabKind::Terminal(_)
                 | TabKind::Agent(_)
                 | TabKind::Tasks(_)
+                | TabKind::Git(_)
                 | TabKind::Panel(_)
                 | TabKind::Empty
                 | TabKind::Parked => {}

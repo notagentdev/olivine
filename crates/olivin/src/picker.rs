@@ -11,6 +11,7 @@ use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, RADIUS_S, scrollbar, theme};
 use olivin_vault::KnownVault;
 
 use crate::named;
+use crate::workspace::git::clone::{CloneDialog, CloneEvent};
 
 /// The app icon, built into the program: `assets/app-icon-256.png`, the 256 pixel
 /// picture of `assets/app-icon/`.
@@ -47,6 +48,8 @@ pub struct VaultPicker {
     vaults: Vec<KnownVault>,
     scroll: ScrollHandle,
     error: Option<String>,
+    /// "Clone a repository", while its dialog is open.
+    clone: Option<gpui::Entity<CloneDialog>>,
 }
 
 impl EventEmitter<PickerEvent> for VaultPicker {}
@@ -55,13 +58,33 @@ impl VaultPicker {
     pub fn new(vaults: Vec<KnownVault>, _cx: &mut Context<Self>) -> Self {
         let mut vaults = vaults;
         by_recent(&mut vaults);
-        Self { vaults, scroll: ScrollHandle::new(), error: None }
+        Self { vaults, scroll: ScrollHandle::new(), error: None, clone: None }
     }
 
     /// Shows one line of error text, or none.
     pub fn set_error(&mut self, error: Option<String>, cx: &mut Context<Self>) {
         self.error = error;
         cx.notify();
+    }
+
+    fn open_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dialog = cx.new(CloneDialog::new);
+        cx.subscribe(&dialog, |this, _, event: &CloneEvent, cx| {
+            this.clone = None;
+            if let CloneEvent::Done(path) = event {
+                cx.emit(PickerEvent::Open(path.clone()));
+            }
+            cx.notify();
+        })
+        .detach();
+        window.focus(&dialog.read(cx).focus);
+        self.clone = Some(dialog);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clone_dialog_for_test(&self) -> Option<gpui::Entity<CloneDialog>> {
+        self.clone.clone()
     }
 
     /// The error line under the list, when there is one.
@@ -103,7 +126,11 @@ impl Render for VaultPicker {
             );
         }
 
+        let clone = self.clone.clone().map(|dialog| {
+            div().absolute().inset_0().flex().items_start().justify_center().pt(px(80.0)).bg(theme.scrim).child(dialog)
+        });
         div()
+            .relative()
             .flex()
             .size_full()
             .bg(theme.background)
@@ -163,12 +190,38 @@ impl Render for VaultPicker {
                                     .on_click(cx.listener(|_, _, window, cx| choose_folder(window, cx))),
                             ),
                     )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div().flex().flex_col().gap_1().child("Clone a repository").child(
+                                    div()
+                                        .text_size(FONT_UI_SMALLER)
+                                        .text_color(muted)
+                                        .child("Olivine copies a Git repository into a new folder and opens it."),
+                                ),
+                            )
+                            .child(
+                                named(div(), "clone-repository")
+                                    .px(px(12.0))
+                                    .py(px(4.0))
+                                    .rounded(RADIUS_S)
+                                    .bg(theme.control)
+                                    .cursor_pointer()
+                                    .hover(move |style| style.bg(button_hover))
+                                    .child("Clone")
+                                    .on_click(cx.listener(|this, _, window, cx| this.open_clone(window, cx))),
+                            ),
+                    )
                     .children(
                         self.error
                             .as_ref()
                             .map(|error| div().text_size(FONT_UI_SMALLER).text_color(theme.error).child(error.clone())),
                     ),
             )
+            .children(clone)
     }
 }
 
@@ -350,6 +403,54 @@ mod ui_tests {
         cx.simulate_click(last, Modifiers::none());
         paint(&view, cx);
         assert_eq!(opened.borrow().as_deref(), Some(Path::new("vault-39")));
+    }
+
+    fn click_at(cx: &mut VisualTestContext, key: &str) {
+        let center = bounds(cx, key).center();
+        cx.simulate_click(center, gpui::Modifiers::none());
+    }
+
+    #[gpui::test]
+    fn clone_a_repository_opens_its_dialog_and_the_cloned_vault(cx: &mut TestAppContext) {
+        use std::{cell::RefCell, process::Command, rc::Rc};
+
+        let (view, cx) = open(cx);
+        cx.update(|_, app| olivin_editor::init(app));
+        let opened = Rc::new(RefCell::new(None));
+        cx.update(|_, app| {
+            let opened = opened.clone();
+            app.subscribe(&view, move |_, PickerEvent::Open(path), _| *opened.borrow_mut() = Some(path.clone()))
+                .detach();
+        });
+        click_at(cx, "clone-repository");
+        paint(&view, cx);
+        bounds(cx, "clone-dialog");
+        click_at(cx, "clone-cancel");
+        paint(&view, cx);
+        assert!(view.read_with(cx, |picker, _| picker.clone_dialog_for_test().is_none()));
+
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source ä");
+        let status = Command::new("git").arg("init").arg("-q").arg("--bare").arg(&source).status().unwrap();
+        assert!(status.success());
+        click_at(cx, "clone-repository");
+        paint(&view, cx);
+        let target = dir.path().join("vault");
+        for (field, text) in [("clone-url", source.to_str().unwrap()), ("clone-folder", target.to_str().unwrap())] {
+            click_at(cx, field);
+            cx.simulate_input(text);
+        }
+        click_at(cx, "clone-start");
+        paint(&view, cx);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while opened.borrow().is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            cx.executor().advance_clock(std::time::Duration::from_millis(100));
+            cx.run_until_parked();
+        }
+        assert_eq!(opened.borrow().as_deref(), Some(target.as_path()));
+        assert!(target.join(".git").exists());
+        assert!(view.read_with(cx, |picker, _| picker.clone_dialog_for_test().is_none()));
     }
 
     #[gpui::test]

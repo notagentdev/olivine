@@ -21,18 +21,21 @@ pub(super) enum PanelKind {
     Properties,
     Footnotes,
     Git,
+    /// "Git history" (`git/history.rs`).
+    GitHistory,
     /// The agent window (`agent_window.rs`), there only while an agent is on.
     Agent,
 }
 
 const LEFT: [PanelKind; 4] = [PanelKind::Files, PanelKind::Search, PanelKind::Bookmarks, PanelKind::Widgets];
-const RIGHT: [PanelKind; 7] = [
+const RIGHT: [PanelKind; 8] = [
     PanelKind::Links,
     PanelKind::Outline,
     PanelKind::Tags,
     PanelKind::Properties,
     PanelKind::Footnotes,
     PanelKind::Git,
+    PanelKind::GitHistory,
     PanelKind::Agent,
 ];
 
@@ -49,6 +52,7 @@ impl PanelKind {
             Self::Properties => (IconName::Info, "right-tab-properties", "Properties"),
             Self::Footnotes => (IconName::References, "right-tab-footnotes", "Footnotes"),
             Self::Git => (IconName::GitMerge, "right-tab-git", "Git"),
+            Self::GitHistory => (IconName::History, "right-tab-git-history", "Git history"),
             Self::Agent => (IconName::Robot, "right-tab-agent", "Agent"),
         }
     }
@@ -65,6 +69,7 @@ impl PanelKind {
             Self::Properties => "properties",
             Self::Footnotes => "footnotes",
             Self::Git => "git",
+            Self::GitHistory => "git-history",
             Self::Agent => "agent",
         }
     }
@@ -86,6 +91,7 @@ impl PanelKind {
             Self::Properties => Some(RightTab::Properties),
             Self::Footnotes => Some(RightTab::Footnotes),
             Self::Git => Some(RightTab::Git),
+            Self::GitHistory => Some(RightTab::GitHistory),
             _ => None,
         }
     }
@@ -100,6 +106,7 @@ impl From<RightTab> for PanelKind {
             RightTab::Properties => Self::Properties,
             RightTab::Footnotes => Self::Footnotes,
             RightTab::Git => Self::Git,
+            RightTab::GitHistory => Self::GitHistory,
         }
     }
 }
@@ -299,6 +306,7 @@ impl Workspace {
     pub(super) fn panel_available(&self, panel: PanelKind) -> bool {
         match panel {
             PanelKind::Git => self.git_enabled(),
+            PanelKind::GitHistory => self.git_enabled(),
             PanelKind::Agent => self.agents_on(),
             PanelKind::Widgets => self.widgets_on(),
             _ => true,
@@ -385,6 +393,7 @@ impl Workspace {
             }
             PanelKind::Bookmarks => window.focus(&self.bookmarks.read(cx).focus),
             PanelKind::Git => self.refresh_git(cx),
+            PanelKind::GitHistory => self.load_git_history(cx),
             PanelKind::Agent => self.agent_panel_shown(window, cx),
             _ => self.focus_active(window, cx),
         }
@@ -593,6 +602,7 @@ impl Workspace {
             PanelKind::Properties => self.properties.clone().into_any_element(),
             PanelKind::Footnotes => self.footnotes.clone().into_any_element(),
             PanelKind::Git => self.git_panel(cx).into_any_element(),
+            PanelKind::GitHistory => self.git_history_panel(cx).into_any_element(),
             PanelKind::Agent => self.agent_panel(cx),
         })
     }

@@ -130,6 +130,7 @@ impl Workspace {
         #[cfg(test)]
         self.embeds_trace.clone_from(&embeds);
         view.update(cx, |view, cx| view.set_embeds(embeds, cx));
+        self.give_passage_widths(&view, cx);
     }
 
     pub(super) fn forget_passage_tab(&mut self, index: usize) {
@@ -428,6 +429,7 @@ impl Workspace {
         }
         view.update(cx, |view, cx| view.set_mentions(mentions.iter().map(|item| item.mention.clone()).collect(), cx));
         self.passages.mentions = mentions;
+        self.give_passage_widths(view, cx);
     }
 
     #[cfg(test)]
@@ -457,6 +459,11 @@ impl Workspace {
             settings.mentions_in_note = enabled;
         }
         self.show_mentions(cx);
+    }
+
+    pub(super) fn mention_ids(&self, view: &Entity<Editor>) -> Vec<String> {
+        let shown = self.passages.mention_host.as_ref() == Some(view);
+        self.passages.mentions.iter().filter(|_| shown).map(|item| item.mention.id.clone()).collect()
     }
 
     fn mention(&self, view: &Entity<Editor>, id: &str) -> Option<&LocatedMention> {

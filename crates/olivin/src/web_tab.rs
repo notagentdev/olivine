@@ -318,6 +318,7 @@ impl Workspace {
     }
 
     pub(super) fn sync_web_visibility(&self, cx: &mut Context<Self>) {
+        self.sync_board_pages(cx);
         let native = |tab: &Tab| {
             matches!(tab.kind, TabKind::Web(_) | TabKind::Widget(_)) || tab.note_widgets.frames().next().is_some()
         };

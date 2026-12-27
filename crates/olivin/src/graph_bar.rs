@@ -38,7 +38,7 @@ const SEARCH_PLACEHOLDER: &str = "Search files…";
 const DEPTHS: u32 = 3;
 
 /// How much of the bottom of the document the status box keeps for itself.
-const STATUS_BOX: f32 = 32.0;
+pub(crate) const STATUS_BOX: f32 = 32.0;
 
 /// One of the options a graph can be drawn with.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -47,9 +47,26 @@ pub enum GraphSwitch {
     Unresolved,
     Orphans,
     Attachments,
+    /// The links of a local graph: into the centre, out of it, and between its neighbours.
+    Incoming,
+    Outgoing,
+    Neighbours,
 }
 
 impl GraphSwitch {
+    /// The option this switch turns.
+    pub(crate) fn of(self, options: &mut GraphOptions) -> &mut bool {
+        match self {
+            Self::Tags => &mut options.tags,
+            Self::Unresolved => &mut options.unresolved,
+            Self::Orphans => &mut options.orphans,
+            Self::Attachments => &mut options.attachments,
+            Self::Incoming => &mut options.incoming,
+            Self::Outgoing => &mut options.outgoing,
+            Self::Neighbours => &mut options.neighbours,
+        }
+    }
+
     /// Whether this switch is on in `options`.
     fn on(self, options: &GraphOptions) -> bool {
         match self {
@@ -57,6 +74,9 @@ impl GraphSwitch {
             Self::Unresolved => options.unresolved,
             Self::Orphans => options.orphans,
             Self::Attachments => options.attachments,
+            Self::Incoming => options.incoming,
+            Self::Outgoing => options.outgoing,
+            Self::Neighbours => options.neighbours,
         }
     }
 }
@@ -294,6 +314,16 @@ fn toggle(on: bool, theme: &Theme) -> Div {
         }))
 }
 
+/// The button that starts the time-lapse of the graph, as `graph:animate` does.
+fn animate_button(key: &'static str, cx: &mut Context<GraphBar>) -> Stateful<Div> {
+    icon_button(key, IconName::Wand, cx)
+        .debug_selector(move || key.to_string())
+        .tooltip(tooltip("Start time-lapse animation"))
+        .on_click(cx.listener(|_, _, window, cx| {
+            window.dispatch_action(Box::new(crate::workspace::time_lapse::Animate), cx);
+        }))
+}
+
 /// A row that reads as a switch: its name, then the toggle at the far end.
 fn switch_row(
     key: &str,
@@ -373,6 +403,7 @@ impl Render for GraphBar {
                     .h(px(ROW_HEIGHT))
                     .pl(px(PADDING))
                     .child(div().flex_1().truncate().child("Filters"))
+                    .child(animate_button("graph-controls-animate", cx))
                     .child(
                         icon_button("graph-controls-restore", IconName::Discard, cx)
                             .debug_selector(|| "graph-controls-restore".to_string())
@@ -468,6 +499,20 @@ impl Render for GraphBar {
                 )
                 .child(SharedString::from(label)),
             );
+            for (switch, label, key) in [
+                (GraphSwitch::Incoming, "Incoming links", "graph-incoming"),
+                (GraphSwitch::Outgoing, "Outgoing links", "graph-outgoing"),
+                (GraphSwitch::Neighbours, "Neighbor links", "graph-neighbours"),
+            ] {
+                content = content.child(switch_row(
+                    key,
+                    label,
+                    switch.on(&options),
+                    &theme,
+                    move |cx| cx.emit(GraphBarEvent::Toggle(switch)),
+                    cx,
+                ));
+            }
         }
         content = content.child(title("Groups"));
         let groups = self.settings.groups.clone();

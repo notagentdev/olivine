@@ -5,6 +5,7 @@
 //! never every frame.
 
 mod arrange;
+mod board_api;
 mod card_paint;
 mod cards;
 mod controls;
@@ -12,11 +13,15 @@ mod drawing;
 #[cfg(test)]
 mod drawing_tests;
 mod edge;
+mod help;
 mod interact;
 mod links;
 mod mind;
 #[cfg(test)]
 mod mind_tests;
+mod readers;
+#[cfg(test)]
+mod readers_tests;
 mod select;
 mod shapes;
 #[cfg(test)]
@@ -27,23 +32,25 @@ mod tools;
 pub use arrange::Arrange;
 pub use cards::{CardInfo, pdf_page};
 pub use controls::{MenuTarget, PickKind};
+pub use help::{SHORTCUT_KEYS, SHORTCUT_MOUSE};
 pub use links::LinkDirection;
+pub use readers::{READABLE_ZOOM, is_picture_url};
 pub use tools::Tool;
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, BorderStyle, Bounds, ContentMask, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, Hsla, KeyBinding, KeyDownEvent, KeyUpEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Path, PathBuilder, Pixels, Point, RenderImage, Rgba, ScrollWheelEvent, SharedString, Subscription,
-    TextAlign, TextRun, Window, WrappedLine, actions, canvas, div, point, prelude::*, px, quad, rgb, size,
-    transparent_black,
+    AnyElement, App, BorderStyle, Bounds, ContentMask, Context, CursorStyle, Entity, EventEmitter, FocusHandle,
+    Focusable, FontWeight, Hsla, KeyBinding, KeyDownEvent, KeyUpEvent, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Path, PathBuilder, Pixels, Point, RenderImage, Rgba, ScrollWheelEvent, SharedString,
+    Subscription, TextAlign, TextRun, Window, WrappedLine, actions, canvas, div, point, prelude::*, px, quad, rgb,
+    size, transparent_black,
 };
-use olivin_canvas::{CanvasDoc, Dash, End, History, Node, NodeType, Side, Way};
+use olivin_canvas::{CanvasDoc, Dash, End, History, Node, NodeType, Shape, Side, Stroke, Way};
 use olivin_core::{Camera, Rect, Vec2};
 use olivin_editor::{Editor, EditorEvent};
 use olivin_ui::{FONT_UI_MEDIUM, FONT_UI_SMALL, RADIUS_M, RADIUS_S, Theme, theme, to_point, to_vec2};
@@ -170,6 +177,18 @@ pub enum WhiteboardEvent {
     /// The user asked for a file of the vault; a card of it goes with its
     /// middle at `at`, in board units.
     PickFile { kind: PickKind, at: Vec2 },
+    /// A click on a link in the Markdown of the card `card`: the host resolves it from the board.
+    OpenLink { card: String, link: olivin_core::Link },
+    /// The text of a note card was written in place, or a task box in it was set: the host saves the note. With a
+    /// subpath the text is that part of the note. `before` is the text the card showed when this change began.
+    NoteEdited { file: String, subpath: Option<String>, before: String, text: String },
+    /// The cards in view changed, or the embeds of one: the host resolves the embeds of [`WhiteboardView::card_editors`]
+    /// and gives the views of [`WhiteboardView::shown_cards`].
+    CardsShown,
+    /// "Show this page" on a web card; with `always` the page is shown at once from now on.
+    ShowPage { id: String, url: String, always: bool },
+    /// "Load this picture", or with `always` "Always from <host>", on a web picture.
+    LoadWebPicture { address: String, always: bool },
 }
 
 pub struct WhiteboardView {
@@ -215,11 +234,19 @@ pub struct WhiteboardView {
     space: bool,
     /// The cursor the pointer asks for, by what it is over.
     cursor: CursorStyle,
+    /// The editors that draw the Markdown of the cards in view, by card.
+    readers: HashMap<String, readers::Reader>,
+    /// What the host gives for the cards: views, web pictures, titles.
+    hosted: readers::Hosted,
+    /// The file and web cards in view at a readable zoom, in the last frame.
+    shown: Vec<String>,
 }
 
 /// An open edit: which text is being written where.
 struct Editing {
     edit: interact::Edit,
+    /// A note card: its file and the part of it the card shows. Its text goes to the note, not to the board.
+    note: Option<(String, Option<String>)>,
     editor: Entity<Editor>,
     _changed: Subscription,
 }
@@ -299,7 +326,12 @@ impl Focusable for WhiteboardView {
 
 /// Binds the keys the board answers to. Called once by the app.
 pub fn init(cx: &mut App) {
-    cx.bind_keys([
+    cx.bind_keys(bindings());
+}
+
+/// The keys of the board. The help panel lists each of them (`help::SHORTCUTS`); a test holds the two together.
+pub(crate) fn bindings() -> Vec<KeyBinding> {
+    vec![
         KeyBinding::new("secondary-z", Undo, Some(CONTEXT)),
         KeyBinding::new("secondary-shift-z", Redo, Some(CONTEXT)),
         KeyBinding::new("delete", DeleteSelection, Some(CONTEXT)),
@@ -317,7 +349,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("down", GoDown, Some(KEYS)),
         KeyBinding::new("left", GoLeft, Some(KEYS)),
         KeyBinding::new("right", GoRight, Some(KEYS)),
-    ]);
+    ]
 }
 
 impl WhiteboardView {
@@ -357,6 +389,9 @@ impl WhiteboardView {
             panel: None,
             space: false,
             cursor: CursorStyle::Arrow,
+            readers: HashMap::new(),
+            hosted: readers::Hosted::default(),
+            shown: Vec::new(),
         }
     }
 
@@ -442,6 +477,15 @@ impl WhiteboardView {
     /// edits history belong to the other document and are dropped; nothing is
     /// reported as changed.
     pub fn set_doc(&mut self, doc: CanvasDoc, cx: &mut Context<Self>) {
+        // A note written over a card belongs to the note file, not to the board: it goes to the host before the
+        // document does, so that a board reloaded from disk keeps what was typed. The text of a card goes with the
+        // document it belongs to.
+        if let Some(editing) = self.edit.take()
+            && editing.note.is_some()
+        {
+            let text = editing.editor.read(cx).text().to_owned();
+            self.end_note_edit(editing, text, cx);
+        }
         self.doc = doc;
         self.drawing_target = None;
         self.selected.clear();
@@ -452,6 +496,7 @@ impl WhiteboardView {
         self.hover = None;
         self.hovered_pdf = None;
         self.panel = None;
+        self.readers.clear();
         self.history = History::new();
         cx.notify();
     }
@@ -799,7 +844,7 @@ impl WhiteboardView {
         // steps aside when the press was already answered.
         window.prevent_default();
         let changed = Self::typing(&editor, cx);
-        self.edit = Some(Editing { edit, editor, _changed: changed });
+        self.edit = Some(Editing { edit, note: None, editor, _changed: changed });
         cx.notify();
     }
 
@@ -853,6 +898,12 @@ impl WhiteboardView {
             return;
         };
         let text = editing.editor.read(cx).text().to_owned();
+        if editing.note.is_some() {
+            window.focus(&self.focus_handle);
+            self.end_note_edit(editing, text, cx);
+            cx.notify();
+            return;
+        }
         let changed = interact::end_edit(&mut self.doc, &mut self.history, &editing.edit, &text);
         window.focus(&self.focus_handle);
         if changed {
@@ -862,6 +913,16 @@ impl WhiteboardView {
             self.mind_unchanged(&editing.edit.id, cx);
         }
         cx.notify();
+    }
+
+    /// Tells the host the text of a note card whose edit ended.
+    fn end_note_edit(&mut self, editing: Editing, text: String, cx: &mut Context<Self>) {
+        let Some((file, subpath)) = editing.note else { return };
+        if text != editing.edit.before {
+            let key = cards::text_key(&file, subpath.as_deref()).into_owned();
+            self.file_texts.borrow_mut().insert(key, text.clone());
+            cx.emit(WhiteboardEvent::NoteEdited { file, subpath, before: editing.edit.before, text });
+        }
     }
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -935,6 +996,11 @@ impl WhiteboardView {
                     let id = node.id.clone();
                     self.set_tool(Tool::Pen, cx);
                     self.drawing_target = Some(id);
+                    return;
+                }
+                Some(node) if node.kind == NodeType::File && !locked && self.note_text(node).is_some() => {
+                    let node = node.clone();
+                    self.begin_note_edit(&node, window, cx);
                     return;
                 }
                 Some(node) if node.kind == NodeType::File => {
@@ -1031,8 +1097,8 @@ impl WhiteboardView {
             drag.options(options);
             // Alt at the press copies the selection: the copies move, the
             // originals stay where they are.
-            if event.modifiers.alt {
-                drag.copy(&mut self.doc, &mut self.selected);
+            if event.modifiers.alt && !drag.copy(&mut self.doc, &mut self.selected) {
+                drag.lasso();
             }
         }
         if self.drag.is_some() || self.selected != was || self.links != was_links {
@@ -1048,7 +1114,7 @@ impl WhiteboardView {
         cx.notify();
     }
 
-    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         let view = self.view_at(event.position);
         // The link under the pointer shows its handles; a link is not shown
         // while a text is being written over the board.
@@ -1152,6 +1218,18 @@ impl WhiteboardView {
         let mut camera = self.camera();
         // A box is the view's own: it selects what it touched and changes no
         // document.
+        if let interact::Drag::Lasso { mut points, before } = drag {
+            points.push(camera.view_to_world(view, viewport));
+            let mut selected = before;
+            for id in self.doc.nodes_in_lasso(&points) {
+                if !selected.iter().any(|known| known == id) {
+                    selected.push(id.to_owned());
+                }
+            }
+            self.selected = selected;
+            cx.notify();
+            return;
+        }
         if let interact::Drag::Select { start, before, .. } = drag {
             let cursor = camera.view_to_world(view, viewport);
             if select::finish(&self.doc, &mut self.selected, start, cursor, before) {
@@ -1182,10 +1260,10 @@ impl WhiteboardView {
             return;
         }
         // Let go on a card: a link to it, or the one there already, selected.
-        if let interact::Drag::Connect { from, side, .. } = &drag {
+        if let interact::Drag::Connect { from, side, left, .. } = &drag {
             if !self.locked()
                 && let Some((id, made)) =
-                    interact::connect(&mut self.doc, &mut self.history, from, *side, world, camera.zoom)
+                    interact::connect(&mut self.doc, &mut self.history, from, *side, *left, world, camera.zoom)
             {
                 if made {
                     cx.emit(WhiteboardEvent::Changed);
@@ -1222,9 +1300,9 @@ impl WhiteboardView {
         }
     }
 
-    fn on_scroll_wheel(&mut self, event: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_scroll_wheel(&mut self, event: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
         let delta = to_vec2(event.delta.pixel_delta(px(SCROLL_LINE_HEIGHT)));
-        if delta == Vec2::ZERO {
+        if delta == Vec2::ZERO || self.wheel_scrolls_card(event) {
             return;
         }
         // The board moves under the card, so the edit ends first.
@@ -1291,7 +1369,7 @@ impl WhiteboardView {
     }
 
     /// Takes one step back, as the undo key does.
-    pub(crate) fn undo_now(&mut self, cx: &mut Context<Self>) {
+    pub fn undo_now(&mut self, cx: &mut Context<Self>) {
         if self.locked() {
             return;
         }
@@ -1304,7 +1382,7 @@ impl WhiteboardView {
     }
 
     /// Puts back one step, as the redo key does.
-    pub(crate) fn redo_now(&mut self, cx: &mut Context<Self>) {
+    pub fn redo_now(&mut self, cx: &mut Context<Self>) {
         if self.locked() {
             return;
         }
@@ -1334,21 +1412,30 @@ impl WhiteboardView {
 
 impl Render for WhiteboardView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_readers(cx);
         let palette = theme(cx).clone();
+        let this = cx.entity().downgrade();
+        let drawn_for = (self.camera.get(), self.viewport());
+        let lasso = self.drag.as_ref().and_then(|drag| drag.lasso_line().map(<[Vec2]>::to_vec));
+        let layers = self.card_layers(&palette, cx);
+        // The layers stand between the cards, where a card over them overlaps the card of the layer.
+        let cuts = card_cuts(&self.doc, layers.iter().map(|(index, _)| *index));
+        let runs = card_runs(self.doc.nodes.len(), &cuts);
+        let help = self.help_panel(&palette, cx);
+        let covered: HashSet<String> = self
+            .readers
+            .keys()
+            .chain(self.hosted.views.keys().filter(|id| self.shown.contains(id)))
+            .cloned()
+            .chain(self.doc.nodes.iter().filter(|node| self.web_covered(node)).map(|node| node.id.clone()))
+            .collect();
         let background = palette.background;
         let accent = palette.accent;
-        let store = self.bounds.clone();
-        let camera = self.camera.clone();
-        let text = self.text.clone();
-        let file_texts = self.file_texts.clone();
-        let images = self.file_images.clone();
-        let messages = self.image_messages.clone();
         let preview = self.drag.as_ref().and_then(interact::Drag::preview);
         let box_ = self.drag.as_ref().and_then(interact::Drag::box_);
         let shape = self.drag.as_ref().and_then(shapes::drawn);
         let guides = self.drag.as_ref().map(|drag| drag.guides().to_vec()).unwrap_or_default();
         let cursor = self.cursor;
-        let doc = self.doc.clone();
         let selected = self.selected.clone();
         let groups = self.control_groups(&palette, cx);
         let tools = self.tool_bar(&palette, cx);
@@ -1378,6 +1465,54 @@ impl Render for WhiteboardView {
             let label = self.label_edit.as_ref()?;
             Some((area, label.editor.clone()))
         });
+        // What every run of the board and every layer between them paints with.
+        let frame = Rc::new(Frame {
+            doc: self.doc.clone(),
+            palette,
+            selected,
+            preview,
+            links: label_links,
+            hover,
+            hover_card,
+            hot_port,
+            aim,
+            locked,
+            editing_label,
+            box_,
+            guides,
+            covered,
+            lasso,
+            live,
+            shape,
+            eraser,
+        });
+        // The layers that cut the run of cards stand between the runs; the rest stands over the whole board.
+        let mut cutting = HashMap::new();
+        let mut above = Vec::new();
+        for (index, element) in layers {
+            if cuts.binary_search(&index).is_ok() {
+                cutting.insert(index, element);
+            } else {
+                above.push(element);
+            }
+        }
+        let last_run = runs.len().saturating_sub(1);
+        let mut board_children: Vec<AnyElement> = Vec::with_capacity(runs.len() + above.len() + cutting.len());
+        for (run, cards) in runs.iter().enumerate() {
+            let base = run == 0;
+            let furniture = run == last_run;
+            // A run with no card paints nothing of its own, unless it holds the dots, the edges or the handles.
+            if base || furniture || !cards.is_empty() {
+                let cards = cards.clone();
+                board_children.push(self.board_run(frame.clone(), cards, base, furniture, drawn_for, this.clone()));
+            }
+            if let Some(cut) = cuts.get(run)
+                && let Some(element) = cutting.remove(cut)
+            {
+                board_children.push(element);
+            }
+        }
+        board_children.extend(above);
 
         div()
             .key_context(CONTEXT)
@@ -1423,53 +1558,7 @@ impl Render for WhiteboardView {
             .on_key_up(cx.listener(Self::on_key_up))
             .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
             .cursor(cursor)
-            .child(
-                canvas(
-                    move |bounds, _, _| *store.borrow_mut() = bounds,
-                    move |bounds, _, window, cx: &mut App| {
-                        let viewport = Vec2::new(bounds.size.width.into(), bounds.size.height.into());
-                        let fitted = camera.get().unwrap_or_else(|| {
-                            let fitted = fit(&doc, viewport);
-                            camera.set(Some(fitted));
-                            fitted
-                        });
-                        let mut cache = text.borrow_mut();
-                        let file_texts = file_texts.borrow();
-                        let mut board = Board {
-                            camera: fitted,
-                            viewport,
-                            origin: to_vec2(bounds.origin),
-                            palette,
-                            selected,
-                            preview,
-                            links: label_links,
-                            hover,
-                            hover_card,
-                            hot_port,
-                            aim,
-                            locked,
-                            editing_label,
-                            box_,
-                            guides,
-                            text: &mut cache,
-                            texts: &file_texts,
-                            images: &images,
-                            messages: &messages,
-                        };
-                        board.paint(&doc, window, cx);
-                        if let Some(stroke) = live {
-                            board.ink(&stroke, Vec2::ZERO, Vec2::new(1.0, 1.0), window);
-                        }
-                        if let Some((shape, area)) = shape {
-                            board.shape_outline(shape, area, window);
-                        }
-                        if eraser {
-                            board.eraser(window);
-                        }
-                    },
-                )
-                .size_full(),
-            )
+            .children(board_children)
             .child(groups)
             .children(tools)
             .children(add)
@@ -1509,6 +1598,116 @@ impl Render for WhiteboardView {
                     .overflow_hidden()
                     .child(editor)
             }))
+            .children(help)
+    }
+}
+
+/// What every run of the board and every layer between them paints with: the document and the state of the frame,
+/// shared by the runs, which paint different cards of it.
+struct Frame {
+    doc: CanvasDoc,
+    palette: Theme,
+    selected: Vec<String>,
+    preview: Option<Preview>,
+    links: Vec<String>,
+    hover: Option<String>,
+    hover_card: Option<String>,
+    hot_port: Option<(String, Side)>,
+    aim: Option<(String, Option<Side>)>,
+    locked: bool,
+    editing_label: Option<String>,
+    box_: Option<Rect>,
+    guides: Vec<snap::Guide>,
+    covered: HashSet<String>,
+    lasso: Option<Vec<Vec2>>,
+    live: Option<Stroke>,
+    shape: Option<(Shape, Rect)>,
+    eraser: bool,
+}
+
+impl WhiteboardView {
+    /// One run of the board: the cards between two layers, with the dots and the edges under the first run and the
+    /// handles and the drag in progress over the last.
+    fn board_run(
+        &self,
+        frame: Rc<Frame>,
+        cards: std::ops::Range<usize>,
+        base: bool,
+        furniture: bool,
+        drawn_for: (Option<Camera>, Vec2),
+        this: gpui::WeakEntity<Self>,
+    ) -> AnyElement {
+        let store = self.bounds.clone();
+        let camera = self.camera.clone();
+        let text = self.text.clone();
+        let file_texts = self.file_texts.clone();
+        let images = self.file_images.clone();
+        let messages = self.image_messages.clone();
+        canvas(
+            move |bounds, _, _| *store.borrow_mut() = bounds,
+            move |bounds, _, window, cx: &mut App| {
+                // One run registers the events the editors over the cards must not see; every run would register them
+                // once more.
+                if base {
+                    WhiteboardView::capture_events(this, window);
+                }
+                let viewport = Vec2::new(bounds.size.width.into(), bounds.size.height.into());
+                let fitted = camera.get().unwrap_or_else(|| {
+                    let fitted = fit(&frame.doc, viewport);
+                    camera.set(Some(fitted));
+                    fitted
+                });
+                // The cards over the board were chosen for another camera or size: one more frame.
+                if drawn_for != (Some(fitted), viewport) {
+                    window.refresh();
+                }
+                let mut cache = text.borrow_mut();
+                let file_texts = file_texts.borrow();
+                let mut board = Board {
+                    camera: fitted,
+                    viewport,
+                    origin: to_vec2(bounds.origin),
+                    palette: frame.palette.clone(),
+                    selected: frame.selected.clone(),
+                    preview: frame.preview,
+                    links: frame.links.clone(),
+                    hover: frame.hover.clone(),
+                    hover_card: frame.hover_card.clone(),
+                    hot_port: frame.hot_port.clone(),
+                    aim: frame.aim.clone(),
+                    locked: frame.locked,
+                    editing_label: frame.editing_label.clone(),
+                    box_: frame.box_,
+                    guides: frame.guides.clone(),
+                    text: &mut cache,
+                    texts: &file_texts,
+                    images: &images,
+                    messages: &messages,
+                    covered: &frame.covered,
+                    cards,
+                    base,
+                    furniture,
+                };
+                board.paint(&frame.doc, window, cx);
+                if furniture {
+                    if let Some(lasso) = &frame.lasso {
+                        board.lasso(lasso, window);
+                    }
+                    if let Some(stroke) = &frame.live {
+                        board.ink(stroke, Vec2::ZERO, Vec2::new(1.0, 1.0), window);
+                    }
+                    if let Some((shape, area)) = frame.shape {
+                        board.shape_outline(shape, area, window);
+                    }
+                    if frame.eraser {
+                        board.eraser(window);
+                    }
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+        .into_any_element()
     }
 }
 
@@ -1520,6 +1719,35 @@ fn resize_cursor(handle: select::Handle) -> CursorStyle {
         select::Handle::Left | select::Handle::Right => CursorStyle::ResizeLeftRight,
         select::Handle::Top | select::Handle::Bottom => CursorStyle::ResizeUpDown,
     }
+}
+
+/// The runs of cards the board paints between two layers. A card with a layer of its own over it, an editor or a
+/// view, stands above the cards drawn before it and below those drawn after it, so the board paints the cards in one
+/// run before each layer. The card of a cut is left to its layer.
+fn card_runs(count: usize, cuts: &[usize]) -> Vec<std::ops::Range<usize>> {
+    let mut runs = Vec::with_capacity(cuts.len() + 1);
+    let mut start = 0;
+    for cut in cuts {
+        runs.push(start..(*cut).min(count));
+        start = (*cut + 1).min(count);
+    }
+    runs.push(start..count);
+    runs
+}
+
+/// The cards that cut the run of cards: a card with a layer of its own over it cuts it where a card drawn after it
+/// overlaps it, so that card stands over the layer. A layer that nothing drawn later overlaps stands over the board.
+fn card_cuts(doc: &CanvasDoc, layers: impl Iterator<Item = usize>) -> Vec<usize> {
+    let mut cuts: Vec<usize> = layers
+        .filter(|index| {
+            let Some(node) = doc.nodes.get(*index) else { return false };
+            let area = node.rect();
+            doc.nodes.iter().skip(*index + 1).any(|later| later.rect().intersects(area))
+        })
+        .collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    cuts
 }
 
 /// The camera that shows the whole board, in the given viewport.
@@ -1706,6 +1934,14 @@ struct Board<'a> {
     texts: &'a HashMap<String, String>,
     images: &'a HashMap<String, Arc<RenderImage>>,
     messages: &'a HashMap<String, String>,
+    /// The cards with a layer of their own over them: their body is not painted here.
+    covered: &'a HashSet<String>,
+    /// The run of cards this layer of the board paints: the ones between two cards with a layer of their own.
+    cards: std::ops::Range<usize>,
+    /// Whether this is the first run: the dots and the edges stand under every card.
+    base: bool,
+    /// Whether this is the last run: the handles, the marks and the drag in progress stand over every card.
+    furniture: bool,
 }
 
 /// One run of text in a card: what to shape, and where it may show.
@@ -1736,15 +1972,17 @@ fn above<'a>(
 
 impl Board<'_> {
     fn paint(&mut self, doc: &CanvasDoc, window: &mut Window, cx: &mut App) {
-        #[cfg(test)]
-        {
-            counted::DRAG_PATHS.set(0);
-            counted::EDGE_PATHS.set(0);
+        if self.base {
+            #[cfg(test)]
+            {
+                counted::DRAG_PATHS.set(0);
+                counted::EDGE_PATHS.set(0);
+            }
+            self.dots(window);
+            self.edges(doc, window, cx);
         }
-        self.dots(window);
-        self.edges(doc, window, cx);
         let visible = self.camera.visible_world(self.viewport);
-        for node in &doc.nodes {
+        for node in doc.nodes.get(self.cards.clone()).unwrap_or_default() {
             if node.hidden() || !visible.intersects(node.rect()) {
                 continue;
             }
@@ -1770,13 +2008,15 @@ impl Board<'_> {
                 self.node(node, selected, window, cx);
             }
         }
-        self.mind_marks(doc, window, cx);
-        self.selection(doc, window);
-        self.ports(doc, window);
-        self.link_handles(doc, window);
-        self.selecting(window);
-        self.guide(window);
-        self.dragging(window);
+        if self.furniture {
+            self.mind_marks(doc, window, cx);
+            self.selection(doc, window);
+            self.ports(doc, window);
+            self.link_handles(doc, window);
+            self.selecting(window);
+            self.guide(window);
+            self.dragging(window);
+        }
     }
 
     /// A world point in window pixels.
@@ -1978,6 +2218,19 @@ impl Board<'_> {
             let quad =
                 quad(area, px(1.0), self.palette.background, px(1.0), self.palette.accent, BorderStyle::default());
             window.paint_quad(quad);
+        }
+    }
+
+    /// The free line of a lasso, closed back to where it began.
+    fn lasso(&self, points: &[Vec2], window: &mut Window) {
+        let points: Vec<_> = points.iter().map(|point| self.at(*point)).collect();
+        if points.len() < 2 {
+            return;
+        }
+        let mut path = PathBuilder::stroke(px(1.0));
+        path.add_polygon(&points, true);
+        if let Ok(path) = path.build() {
+            window.paint_path(path, self.palette.accent);
         }
     }
 
@@ -2252,6 +2505,8 @@ mod arrange_tests;
 mod cards_tests;
 #[cfg(test)]
 mod controls_tests;
+#[cfg(test)]
+mod layer_tests;
 #[cfg(test)]
 mod links_tests;
 #[cfg(test)]

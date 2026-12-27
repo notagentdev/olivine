@@ -161,10 +161,22 @@ fn a_reopened_whiteboard_keeps_its_text_card_and_opens_a_note_card(cx: &mut Test
     right_click(cx, &row_of(cx, &ws, "Map.md"));
     click(cx, "menu-item-6");
     repaint(cx);
+    // A double click edits the note card in place, and the edit reaches the note.
     double_click(cx, "document");
     repaint(cx);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("Untitled.canvas"), "the board stays in front");
+    press(cx, "secondary-end");
+    type_text(cx, " north");
+    press(cx, "escape");
+    advance(cx, 1100); // Let the note autosave.
+    assert_eq!(disk(&fixture, "Map.md"), "Directions north");
+
+    // The card menu's "Open" opens the note in a tab.
+    right_click(cx, "document");
+    click(cx, "board-menu-item-0-0");
+    repaint(cx);
     assert_eq!(active_path(cx, &ws).as_deref(), Some("Map.md"));
-    assert_eq!(text(cx, &ws).as_deref(), Some("Directions"));
+    assert_eq!(text(cx, &ws).as_deref(), Some("Directions north"));
 }
 
 #[gpui::test]

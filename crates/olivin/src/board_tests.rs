@@ -252,7 +252,18 @@ fn a_right_click_on_the_board_offers_what_it_can_make(cx: &mut TestAppContext) {
     menu(cx, &workspace, MenuTarget::Board(Vec2::new(10., 20.)));
     assert_eq!(
         menu_rows(cx, &workspace),
-        ["Add card", "Add note from vault", "Add media from vault", "Add web page", "Create group"]
+        [
+            "Add card",
+            "Add note from vault",
+            "Add media from vault",
+            "Add web page",
+            "Create group",
+            "Undo",
+            "Redo",
+            "Paste",
+            "Select all",
+            "Shortcuts"
+        ]
     );
 
     click(cx, "board-menu-item-0-0");
@@ -372,7 +383,7 @@ fn the_menu_of_the_cards_lists_the_rows_of_the_card_it_was_opened_for(cx: &mut T
     menu(cx, &workspace, MenuTarget::Cards);
     assert_eq!(
         menu_rows(cx, &workspace),
-        ["Rename group", "Duplicate", "Zoom to selection", "Remove"],
+        ["Rename group", "Set background picture…", "Duplicate", "Zoom to selection", "Remove"],
         "a group alone is not grouped again"
     );
 }
@@ -573,7 +584,7 @@ fn a_board_that_is_only_read_offers_only_what_reads(cx: &mut TestAppContext) {
     repaint(cx);
 
     menu(cx, &workspace, MenuTarget::Board(Vec2::new(10., 20.)));
-    assert!(menu_rows(cx, &workspace).is_empty(), "a board that is only read opens no menu");
+    assert_eq!(menu_rows(cx, &workspace), ["Select all", "Shortcuts"], "a board that is only read makes nothing");
 
     select(cx, &workspace, "card-a");
     menu(cx, &workspace, MenuTarget::Cards);
@@ -682,4 +693,78 @@ fn text_in_an_open_card_is_saved_when_the_tab_closes(cx: &mut TestAppContext) {
     assert!(cx.read(|app| workspace.read(app).tabs_for_test().iter().any(|(_, dirty)| *dirty)));
     click(cx, "tab-0-close");
     assert!(disk(&fixture, "board.canvas").contains("second typed"));
+}
+
+#[gpui::test]
+fn the_rows_of_the_empty_board_undo_redo_paste_select_all_and_show_the_shortcuts(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("board.canvas", EMPTY)]);
+    let (root, cx) = start(cx, &fixture, opened(&fixture));
+    let ws = workspace(cx, &root);
+    repaint(cx);
+    let at = Vec2::new(10., 20.);
+    menu(cx, &ws, MenuTarget::Board(at));
+    click(cx, "board-menu-item-0-0");
+    assert_eq!(cards(cx, &ws).len(), 1, "Add card");
+    menu(cx, &ws, MenuTarget::Board(at));
+    click(cx, "board-menu-item-3-0");
+    assert!(cards(cx, &ws).is_empty(), "Undo");
+    menu(cx, &ws, MenuTarget::Board(at));
+    click(cx, "board-menu-item-3-1");
+    assert_eq!(cards(cx, &ws).len(), 1, "Redo");
+    cx.update(|_, app| app.write_to_clipboard(gpui::ClipboardItem::new_string("from the clipboard".into())));
+    menu(cx, &ws, MenuTarget::Board(at));
+    click(cx, "board-menu-item-3-2");
+    let pasted = cards(cx, &ws);
+    assert_eq!(pasted.last().and_then(|card| card.text.as_deref()), Some("from the clipboard"), "Paste");
+    menu(cx, &ws, MenuTarget::Board(at));
+    click(cx, "board-menu-item-4-0");
+    assert_eq!(selected(cx, &ws).len(), 2, "Select all");
+    menu(cx, &ws, MenuTarget::Board(at));
+    click(cx, "board-menu-item-4-1");
+    let view = board(cx, &ws);
+    assert!(cx.read(|app| view.read(app).shortcuts_shown()), "Shortcuts");
+}
+
+#[gpui::test]
+fn a_group_takes_a_background_picture_its_style_and_gives_it_back(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("board.canvas", GROUPS), ("pictures/sky.png", ""), ("notes/a.md", "a")]);
+    let (root, cx) = start(cx, &fixture, opened(&fixture));
+    let ws = workspace(cx, &root);
+    repaint(cx);
+    select(cx, &ws, "g1");
+    menu(cx, &ws, MenuTarget::Cards);
+    click(cx, "board-menu-item-0-1");
+    assert_eq!(picker_prompt(cx, &ws), Some("Set background picture…"));
+    assert_eq!(picker_rows(cx, &ws), ["pictures/sky.png"], "pictures only");
+    click(cx, "board-picker-row-0");
+    assert_eq!(card(cx, &ws, "g1").background.as_deref(), Some("pictures/sky.png"));
+
+    select(cx, &ws, "g1");
+    menu(cx, &ws, MenuTarget::Cards);
+    assert_eq!(
+        menu_rows(cx, &ws),
+        [
+            "Rename group",
+            "Set background picture…",
+            "Background style",
+            "Remove background picture",
+            "Duplicate",
+            "Zoom to selection",
+            "Remove"
+        ]
+    );
+    for (row, style, label) in [(1, "ratio", "Keep ratio"), (2, "repeat", "Repeat"), (0, "cover", "Cover")] {
+        select(cx, &ws, "g1");
+        menu(cx, &ws, MenuTarget::Cards);
+        click(cx, "board-menu-item-0-2");
+        assert_eq!(menu_rows(cx, &ws), ["Cover", "Keep ratio", "Repeat"]);
+        assert!(checked(cx, &ws).is_some_and(|checked| checked != label), "the style in use is checked");
+        click(cx, &format!("board-menu-item-0-{row}"));
+        assert_eq!(card(cx, &ws, "g1").background_style.as_deref(), Some(style));
+    }
+    select(cx, &ws, "g1");
+    menu(cx, &ws, MenuTarget::Cards);
+    click(cx, "board-menu-item-0-3");
+    let group = card(cx, &ws, "g1");
+    assert_eq!((group.background, group.background_style), (None, None), "Remove background picture");
 }

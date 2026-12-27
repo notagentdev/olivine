@@ -50,6 +50,20 @@ use crate::{Session, keys};
 pub const APP_ID: &str = "olivin";
 
 /// Returns false only if window creation failed.
+/// When Git started the program as its password helper (`GIT_ASKPASS`, `SSH_ASKPASS`): hands the question in the first
+/// argument to the app that runs Git and prints its answer for Git. The exit code, or `None` for an ordinary start.
+pub fn git_askpass() -> Option<i32> {
+    let address = std::env::var(olivin_vault::ASKPASS).ok()?;
+    let prompt = std::env::args().nth(1).unwrap_or_default();
+    Some(match olivin_vault::askpass_client(&address, &prompt) {
+        Some(answer) => {
+            println!("{answer}");
+            0
+        }
+        None => 1,
+    })
+}
+
 pub fn open_window(launch: Launch, cx: &mut App) -> bool {
     use gpui::{Bounds, WindowBounds, WindowDecorations, WindowOptions, size};
     if launch.vault.as_ref().is_some_and(|path| keys::activate_vault(path, None, cx)) {

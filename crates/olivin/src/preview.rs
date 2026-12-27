@@ -280,13 +280,24 @@ impl Workspace {
 
     fn preview_note(&mut self, opening: Opening, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let height = height_of(&text);
+        let tables = super::folds::table_widths::of(&self.tables, &opening.path);
         let editor = cx.new(|cx| {
             let mut editor = Editor::new(text, cx);
             editor.set_code_font(self.code_family(), cx);
             editor.set_mode(Mode::Reading, cx);
+            editor.set_table_widths(tables, cx);
             editor
         });
         self.preview_show(opening, Body::Note(editor), height, window, cx);
+    }
+
+    /// The widths the note of the open preview has.
+    #[cfg(test)]
+    pub(crate) fn preview_widths_for_test(&self, cx: &gpui::App) -> Option<Vec<olivin_editor::TableWidths>> {
+        match &self.preview.shown.as_ref()?.body {
+            Body::Note(editor) => Some(editor.read(cx).table_widths()),
+            _ => None,
+        }
     }
 
     fn preview_show(

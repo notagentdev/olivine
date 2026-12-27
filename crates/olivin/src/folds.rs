@@ -12,7 +12,11 @@ use serde_json::{Map, Value};
 
 use super::{AUTOSAVE, TabKind, Workspace, below};
 
-/// What the vault keeps about folds, and whether a write is waiting.
+#[path = "table_widths.rs"]
+pub(super) mod table_widths;
+
+/// What the vault keeps about folds, and whether a write is waiting. The widths of table columns are kept the same way,
+/// in a file of their own.
 pub(super) struct Folds {
     file: PathBuf,
     json: Map<String, Value>,
@@ -52,9 +56,9 @@ impl Write {
 }
 
 impl Folds {
-    /// Reads the file of the vault at `root`: a missing or broken file means no folds.
-    pub(super) fn load(root: &Path) -> Self {
-        let file = root.join(".olivin").join("folds.json");
+    /// Reads the file `name` of the vault at `root`: a missing or broken file means nothing is kept.
+    pub(super) fn load(root: &Path, name: &str) -> Self {
+        let file = root.join(".olivin").join(name);
         let json = match std::fs::read(&file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()) {
             Some(Value::Object(json)) => json,
             _ => Map::new(),
@@ -160,7 +164,7 @@ impl Folds {
 #[test]
 fn failed_fold_write_cleans_up_and_a_late_write_cannot_replace_newer_folds() {
     let dir = tempfile::tempdir().unwrap();
-    let mut folds = Folds::load(dir.path());
+    let mut folds = Folds::load(dir.path(), "folds.json");
     folds.json.insert("notes".into(), Value::Null);
     let path = VaultPath::new("a.md").unwrap();
     assert!(folds.set(&path, vec![(0, "A".into())]));
@@ -176,7 +180,7 @@ fn failed_fold_write_cleans_up_and_a_late_write_cannot_replace_newer_folds() {
     std::fs::remove_dir(&folds.file).unwrap();
     folds.write().unwrap().run().unwrap();
     old.run().unwrap();
-    assert_eq!(Folds::load(dir.path()).offsets(&path, "B"), [0]);
+    assert_eq!(Folds::load(dir.path(), "folds.json").offsets(&path, "B"), [0]);
 }
 
 /// The text of the line that starts at `at`, if one does.
@@ -204,6 +208,19 @@ fn resolve(text: &str, at: usize, line: &str) -> Option<usize> {
     found
 }
 
+/// One of the files that keep something by the path of a note.
+type Store = fn(&mut Workspace) -> &mut Folds;
+
+const STORES: [Store; 2] = [folds, tables];
+
+fn folds(workspace: &mut Workspace) -> &mut Folds {
+    &mut workspace.folds
+}
+
+fn tables(workspace: &mut Workspace) -> &mut Folds {
+    &mut workspace.tables
+}
+
 impl Workspace {
     /// The editor of tab `index` folded or unfolded, or an edit moved a fold.
     pub(super) fn folds_changed(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -213,52 +230,66 @@ impl Workspace {
         let text = editor.text();
         let lines = editor.folds().into_iter().filter_map(|at| Some((at, line_at(text, at)?.to_owned()))).collect();
         if self.folds.set(path, lines) {
-            self.folds_touched(cx);
+            self.store_touched(folds, cx);
         }
     }
 
     /// A file or folder was renamed or moved in the app.
     pub(super) fn folds_moved(&mut self, from: &VaultPath, to: &VaultPath, cx: &mut Context<Self>) {
-        if self.folds.moved(from, to) {
-            self.folds_touched(cx);
+        for store in STORES {
+            if store(self).moved(from, to) {
+                self.store_touched(store, cx);
+            }
         }
     }
 
     /// A file or folder was deleted in the app.
     pub(super) fn folds_removed(&mut self, path: &VaultPath, cx: &mut Context<Self>) {
-        if self.folds.removed(path) {
-            self.folds_touched(cx);
+        for store in STORES {
+            if store(self).removed(path) {
+                self.store_touched(store, cx);
+            }
         }
     }
 
     /// Writes the file a second after the last change, off the main thread.
-    fn folds_touched(&mut self, cx: &mut Context<Self>) {
-        self.folds.generation += 1;
-        self.folds.dirty = true;
-        let generation = self.folds.generation;
+    fn store_touched(&mut self, store: Store, cx: &mut Context<Self>) {
+        let kept = store(self);
+        kept.generation += 1;
+        kept.dirty = true;
+        let generation = kept.generation;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(AUTOSAVE).await;
-            let write = this.update(cx, |this, _| this.folds.write().filter(|_| this.folds.generation == generation));
+            let write = this.update(cx, |this, _| {
+                let kept = store(this);
+                kept.write().filter(|_| kept.generation == generation)
+            });
             let Some(write) = write.ok().flatten() else { return };
             let result = cx.background_executor().spawn(async move { write.run() }).await;
-            this.update(cx, |this, cx| this.folds_written(generation, result, cx)).ok();
+            this.update(cx, |this, cx| this.store_written(store, generation, result, cx)).ok();
         })
         .detach();
     }
 
     /// A write of `generation` ended: the file is up to date unless a change came meanwhile.
-    fn folds_written(&mut self, generation: u64, result: std::io::Result<()>, cx: &mut Context<Self>) {
+    fn store_written(&mut self, store: Store, generation: u64, result: std::io::Result<()>, cx: &mut Context<Self>) {
+        let kept = store(self);
         match result {
-            Ok(()) => self.folds.dirty &= self.folds.generation != generation,
-            Err(error) => self.report(format!("cannot save folds: {error}"), cx),
+            Ok(()) => kept.dirty &= kept.generation != generation,
+            Err(error) => {
+                let file = kept.file.display().to_string();
+                self.report(format!("cannot save {file}: {error}"), cx);
+            }
         }
     }
 
     /// Writes what is waiting now: the app is leaving the vault.
     pub(super) fn flush_folds(&mut self, cx: &mut Context<Self>) {
-        if let Some(write) = self.folds.write() {
-            let generation = self.folds.generation;
-            self.folds_written(generation, write.run(), cx);
+        for store in STORES {
+            if let Some(write) = store(self).write() {
+                let generation = store(self).generation;
+                self.store_written(store, generation, write.run(), cx);
+            }
         }
     }
 }

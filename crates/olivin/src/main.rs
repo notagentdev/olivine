@@ -18,6 +18,10 @@ fn clipboard_html() -> Option<String> {
 }
 
 fn main() {
+    // Started by Git to ask for a password: answer and end, without a window.
+    if let Some(code) = olivin::root::git_askpass() {
+        std::process::exit(code);
+    }
     olivin::root::mark_process_start();
     Application::new().with_assets(olivin_ui::Assets).run(|cx: &mut App| {
         olivin_ui::init(cx);

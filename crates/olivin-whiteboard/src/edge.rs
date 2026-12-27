@@ -80,6 +80,42 @@ pub fn curve(start: Vec2, from_side: Side, end: Vec2, to_side: Side) -> Line {
     Line { start, end, bend: Bend::Curve(start + normal(from_side) * reach, end + normal(to_side) * reach) }
 }
 
+/// How far a loop reaches out of its card, in world units.
+const LOOP_REACH: f32 = 60.0;
+
+/// A link from a card to itself: out of `from_side` and back into `to_side`, as a loop outside the card. On one
+/// side both ends stand apart on it, so the loop is seen; from one side to the one across the card the loop goes
+/// round the card, over the top or under the bottom, never through it.
+pub fn self_loop(rect: Rect, from_side: Side, to_side: Side) -> Line {
+    let out = normal(from_side);
+    // The way the loop turns: along the card, then out of it.
+    let along = Vec2::new(-out.y, out.x);
+    if to_side == opposite(from_side) {
+        // Across the card: out of one side, round the card and in at the other. A curve between the two ports would
+        // only cut through the card, however far its controls reach out.
+        let (start, end) = (port(rect, from_side), port(rect, to_side));
+        let a = start + out * LOOP_REACH;
+        let b = end - out * LOOP_REACH;
+        let half = if along.x == 0.0 { rect.height() / 2.0 } else { rect.width() / 2.0 };
+        let round = rect.center() + along * (half + LOOP_REACH);
+        let corners = if along.x == 0.0 {
+            vec![a, Vec2::new(a.x, round.y), Vec2::new(b.x, round.y), b]
+        } else {
+            vec![a, Vec2::new(round.x, a.y), Vec2::new(round.x, b.y), b]
+        };
+        return Line { start, end, bend: Bend::Corners(corners) };
+    }
+    let (start, end) = if from_side == to_side {
+        let length = if out.x == 0.0 { rect.width() } else { rect.height() };
+        let apart = (length / 4.0).min(40.0);
+        (port(rect, from_side) - along * apart, port(rect, from_side) + along * apart)
+    } else {
+        (port(rect, from_side), port(rect, to_side))
+    };
+    let reach = LOOP_REACH + (end - start).length() / 2.0;
+    Line { start, end, bend: Bend::Curve(start + out * reach, end + normal(to_side) * reach) }
+}
+
 /// The line from `from_side` of `from` to `to_side` of `to`, the way `way`
 /// says.
 pub fn route(way: Way, from: Rect, from_side: Side, to: Rect, to_side: Side) -> Line {
@@ -300,6 +336,42 @@ pub fn arrow_head(tip: Vec2, direction: Vec2, size: f32) -> [Vec2; 3] {
     let across = Vec2::new(-along.y, along.x) * (size * 0.5);
     let base = tip - along * size;
     [tip, base + across, base - across]
+}
+
+#[cfg(test)]
+mod loop_tests {
+    use super::*;
+
+    #[test]
+    fn a_loop_leaves_and_comes_back_outside_its_card() {
+        let rect = Rect::from_origin_size(Vec2::ZERO, Vec2::new(200.0, 100.0));
+        let same = self_loop(rect, Side::Top, Side::Top);
+        assert!(same.start.y == 0.0 && same.end.y == 0.0 && same.start.x < same.end.x, "both ends on the top side");
+        assert!(same.points().iter().all(|point| point.y <= 0.0), "the loop stands above the card");
+        assert!(same.points().iter().any(|point| point.y < -40.0), "and reaches out of it");
+        let corner = self_loop(rect, Side::Right, Side::Bottom);
+        assert_eq!((corner.start, corner.end), (Vec2::new(200.0, 50.0), Vec2::new(100.0, 100.0)));
+    }
+
+    #[test]
+    fn a_loop_from_one_side_to_the_side_across_goes_round_the_card() {
+        let rect = Rect::from_origin_size(Vec2::new(100.0, 100.0), Vec2::new(200.0, 100.0));
+        let pairs = [(Side::Left, Side::Right), (Side::Right, Side::Left), (Side::Top, Side::Bottom)];
+        for (from_side, to_side) in pairs {
+            let line = self_loop(rect, from_side, to_side);
+            assert_eq!(line.start, port(rect, from_side), "it leaves the side it began at");
+            assert_eq!(line.end, port(rect, to_side), "and comes back into the other one");
+            let points = line.points();
+            let inner = points.iter().enumerate().filter(|(index, _)| *index > 0 && index + 1 < points.len());
+            for (index, point) in inner {
+                assert!(!rect.contains(*point), "point {index} at {point:?} lies in the card");
+            }
+            let round = |point: &Vec2| {
+                (rect.min.y - point.y).max(point.y - rect.max.y).max(rect.min.x - point.x).max(point.x - rect.max.x)
+            };
+            assert!(points.iter().any(|point| round(point) > LOOP_REACH / 2.0), "it stands out of the card");
+        }
+    }
 }
 
 #[cfg(test)]

@@ -28,6 +28,8 @@ pub(super) enum Pick {
     EditAddress,
     Convert,
     Jump,
+    /// The background picture of a group.
+    Background,
 }
 
 impl Pick {
@@ -41,12 +43,13 @@ impl Pick {
             Self::Address | Self::EditAddress => "Address of the web page…",
             Self::Convert => "Name of the new note…",
             Self::Jump => "Jump to group…",
+            Self::Background => "Set background picture…",
         }
     }
 
     /// Whether the picker offers rows of the vault rather than only typed text.
     fn has_rows(self) -> bool {
-        matches!(self, Self::Note | Self::Media | Self::Swap | Self::Heading | Self::Jump)
+        matches!(self, Self::Note | Self::Media | Self::Swap | Self::Heading | Self::Jump | Self::Background)
     }
 }
 
@@ -158,6 +161,7 @@ impl Workspace {
             | TabKind::Agent(_)
             | TabKind::Kanban(_)
             | TabKind::Tasks(_)
+            | TabKind::Git(_)
             | TabKind::Panel(_)
             | TabKind::Empty
             | TabKind::Parked => None,
@@ -188,7 +192,7 @@ impl Workspace {
             self.active.and_then(|index| self.tabs.get(index)).and_then(|tab| tab.path()).and_then(VaultPath::parent);
         let node = card.and_then(|card| view.read(cx).doc().node(card).cloned());
         let rows = match pick {
-            Pick::Note | Pick::Media | Pick::Swap => self.file_rows(pick),
+            Pick::Note | Pick::Media | Pick::Swap | Pick::Background => self.file_rows(pick),
             Pick::Heading => node
                 .as_ref()
                 .and_then(|node| node.file.as_deref())
@@ -228,6 +232,7 @@ impl Workspace {
             .filter(|entry| match pick {
                 Pick::Media => entry.path.kind() == FileKind::Other,
                 Pick::Note => entry.path.kind() == FileKind::Note,
+                Pick::Background => super::file_view::is_picture(&entry.path),
                 _ => matches!(entry.path.kind(), FileKind::Note | FileKind::Other),
             })
             .map(|entry| Row::new(entry.path.as_str(), entry.path.as_str()))
@@ -300,6 +305,10 @@ impl Workspace {
             }
             Pick::Convert => self.convert_card(&view, card, folder, value, cx),
             Pick::Jump => view.update(cx, |view, cx| view.jump_to(value, cx)),
+            Pick::Background => {
+                let Some(card) = card else { return };
+                view.update(cx, |view, cx| view.set_group_background(card, Some(value.to_owned()), cx));
+            }
         }
     }
 

@@ -553,3 +553,127 @@ fn a_slow_expression_finds_every_note_of_a_group(cx: &mut TestAppContext) {
     repaint(cx);
     assert_eq!(groups(cx, &ws).first().map(|group| group.ids.clone()), Some(vec!["z.md".to_owned()]));
 }
+
+// ------------------------------------------------- the switches of a local graph
+
+/// `c` in the middle: `a` and `x` lead to it (`x` through `a`), it leads to `b` and on to `y`,
+/// and `a` links to `b`, which is on no way from `c` and none to it.
+fn directions_vault() -> Fixture {
+    Fixture::new(&[("a.md", "[[c]] [[b]]"), ("b.md", "[[y]]"), ("c.md", "[[b]]"), ("x.md", "[[a]]"), ("y.md", "end")])
+}
+
+/// The graph of the note `c`, two links deep, with the box open and every switch off.
+fn open_local<'a>(cx: &'a mut TestAppContext, fixture: &Fixture) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+    let launch = Launch { open: vec!["c.md".to_string()], graph: true, ..opening(fixture) };
+    let (root, cx) = start(cx, fixture, launch);
+    cx.simulate_resize(size(px(1260.), px(1400.)));
+    repaint(cx);
+    click(cx, "graph-controls");
+    let selector = crate::ui_tests::selector("graph-incoming");
+    assert!(cx.debug_bounds(selector).is_none(), "the switches belong to a graph of one note");
+    click(cx, "graph-note");
+    click(cx, "graph-depth-2");
+    (workspace(cx, &root), cx)
+}
+
+/// The links of the graph as `a-c`, sorted.
+fn links(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<String> {
+    let mut links: Vec<String> = edges(cx, workspace)
+        .into_iter()
+        .map(|(a, b)| {
+            let (a, b) = (a.trim_end_matches(".md").to_string(), b.trim_end_matches(".md").to_string());
+            if a < b { format!("{a}-{b}") } else { format!("{b}-{a}") }
+        })
+        .collect();
+    links.sort();
+    links
+}
+
+/// Turns the three switches into the state wanted, from the state `have`.
+fn switches(cx: &mut VisualTestContext, have: &mut [bool; 3], want: [bool; 3]) {
+    for (index, key) in ["graph-incoming", "graph-outgoing", "graph-neighbours"].into_iter().enumerate() {
+        if have.get(index) != want.get(index) {
+            click(cx, key);
+        }
+    }
+    *have = want;
+    repaint(cx);
+}
+
+#[gpui::test]
+fn each_switch_of_a_local_graph_alone_and_all_together(cx: &mut TestAppContext) {
+    let fixture = directions_vault();
+    let (ws, cx) = open_local(cx, &fixture);
+    let mut have = [true; 3];
+    assert_eq!(ids(cx, &ws), ["a.md", "b.md", "c.md", "x.md", "y.md"], "all on is the graph of before");
+    assert_eq!(links(cx, &ws), ["a-b", "a-c", "a-x", "b-c", "b-y"]);
+
+    for (want, nodes, wanted) in [
+        ([true, false, false], vec!["a.md", "c.md", "x.md"], vec!["a-c", "a-x"]),
+        ([false, true, false], vec!["b.md", "c.md", "y.md"], vec!["b-c", "b-y"]),
+        ([false, false, true], vec!["c.md"], vec![]),
+        ([true, true, false], vec!["a.md", "b.md", "c.md", "x.md", "y.md"], vec!["a-c", "a-x", "b-c", "b-y"]),
+        ([true, false, true], vec!["a.md", "b.md", "c.md", "x.md"], vec!["a-b", "a-c", "a-x"]),
+        ([false, true, true], vec!["a.md", "b.md", "c.md", "y.md"], vec!["a-b", "b-c", "b-y"]),
+        ([false, false, false], vec!["c.md"], vec![]),
+        ([true, true, true], vec!["a.md", "b.md", "c.md", "x.md", "y.md"], vec!["a-b", "a-c", "a-x", "b-c", "b-y"]),
+    ] {
+        switches(cx, &mut have, want);
+        assert_eq!(ids(cx, &ws), nodes, "the notes with the switches {want:?}");
+        assert_eq!(links(cx, &ws), wanted, "the links with the switches {want:?}");
+    }
+}
+
+#[gpui::test]
+fn the_switches_of_a_local_graph_are_kept_with_the_vault_and_restored(cx: &mut TestAppContext) {
+    let fixture = directions_vault();
+    let (ws, cx) = open_local(cx, &fixture);
+    let mut have = [true; 3];
+    switches(cx, &mut have, [true, false, true]);
+    advance(cx, 1100);
+
+    let json: serde_json::Value = serde_json::from_str(&disk(&fixture, ".olivin/graph.json")).expect("a JSON file");
+    assert_eq!(json["filters"]["incoming"], true);
+    assert_eq!(json["filters"]["outgoing"], false);
+    assert_eq!(json["filters"]["neighbours"], true);
+    let before = ids(cx, &ws);
+    assert_eq!(before, ["a.md", "b.md", "c.md", "x.md"]);
+
+    // A window opened again on the vault starts with them.
+    let launch = Launch { open: vec!["c.md".to_string()], graph: true, ..opening(&fixture) };
+    let (second, cx) = start(&mut cx.cx, &fixture, launch);
+    cx.simulate_resize(size(px(1260.), px(1400.)));
+    repaint(cx);
+    click(cx, "graph-controls");
+    click(cx, "graph-note");
+    click(cx, "graph-depth-2");
+    let again = workspace(cx, &second);
+    assert_eq!(ids(cx, &again), before, "the switches were read from the file");
+
+    // "Restore default settings" turns all three on again.
+    click(cx, "graph-controls-restore");
+    repaint(cx);
+    assert_eq!(ids(cx, &again), ["a.md", "b.md", "c.md", "x.md", "y.md"]);
+    advance(cx, 1100);
+    let json: serde_json::Value = serde_json::from_str(&disk(&fixture, ".olivin/graph.json")).expect("a JSON file");
+    assert_eq!(json["filters"]["incoming"], true);
+    assert_eq!(json["filters"]["outgoing"], true);
+    assert_eq!(json["filters"]["neighbours"], true);
+}
+
+#[gpui::test]
+fn a_file_without_the_switches_has_them_all_on(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[
+        ("a.md", "[[c]]"),
+        ("c.md", "[[b]]"),
+        ("b.md", ""),
+        (".olivin/graph.json", r#"{"filters": {"tags": false, "outgoing": "no"}}"#),
+    ]);
+    let launch = Launch { open: vec!["c.md".to_string()], graph: true, ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    cx.simulate_resize(size(px(1260.), px(1400.)));
+    repaint(cx);
+    click(cx, "graph-controls");
+    click(cx, "graph-note");
+    assert_eq!(ids(cx, &workspace(cx, &root)), ["a.md", "b.md", "c.md"], "a value that is no flag is on");
+}

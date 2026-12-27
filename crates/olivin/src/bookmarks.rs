@@ -1135,7 +1135,8 @@ impl Workspace {
                 | Target::Panel(_)
                 | Target::Terminal(_)
                 | Target::Agent(_)
-                | Target::Tasks(_),
+                | Target::Tasks(_)
+                | Target::Git(_),
             )
             | None => self.report("Only a file can be bookmarked", cx),
         }

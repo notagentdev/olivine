@@ -102,6 +102,7 @@ pub(super) fn tab_kind_name(tab: &Tab) -> &'static str {
         TabKind::Agent(_) => "agent",
         TabKind::Kanban(_) => "kanban",
         TabKind::Tasks(_) => "tasks",
+        TabKind::Git(_) => "git",
         TabKind::Panel(_) => "panel",
         TabKind::Empty => "empty",
         TabKind::File(_) => "file",
@@ -112,6 +113,7 @@ pub(super) fn tab_kind_name(tab: &Tab) -> &'static str {
             Target::Terminal(_) => "terminal",
             Target::Agent(_) => "agent",
             Target::Tasks(_) => "tasks",
+            Target::Git(_) => "git",
             Target::Empty => "empty",
             Target::Panel(_) => "panel",
             Target::File(path) => {

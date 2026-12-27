@@ -141,6 +141,17 @@ impl SettingsView {
                 ),
             ),
             Item::row(
+                "git-submodules",
+                "Submodules",
+                "Init, update, and commit and sync go through the submodules too.",
+                self.switch(
+                    "settings-git-submodules",
+                    self.config.git.submodules,
+                    |this, _, cx| this.write(|config| config.git.submodules = !config.git.submodules, cx),
+                    cx,
+                ),
+            ),
+            Item::row(
                 "git-message",
                 "Commit message",
                 "{{date}} and {{time}} take the formats of the page Templates.",

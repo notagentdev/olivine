@@ -218,6 +218,9 @@ fn app_commands() -> impl Iterator<Item = &'static Command> {
         .chain(crate::workspace::kanban_tab::COMMANDS)
         .chain(crate::workspace::task_tab::COMMANDS)
         .chain(crate::workspace::pdf_tab::COMMANDS)
+        .chain(crate::workspace::drawn::COMMANDS)
+        .chain(crate::workspace::time_lapse::COMMANDS)
+        .chain(crate::workspace::git::commands::COMMANDS)
 }
 
 fn editor_commands() -> impl Iterator<Item = &'static Command> {

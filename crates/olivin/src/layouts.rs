@@ -146,6 +146,7 @@ impl Layout {
                     Target::Web(address) => Some(json!({ "web": address })),
                     Target::Panel(panel) => Some(json!({ "panel": panel.name() })),
                     Target::Empty | Target::Terminal(_) | Target::Agent(_) | Target::Tasks(_) => None,
+                    Target::Git(_) => None,
                 })
                 .collect();
             let existing = if let Some(ids) = ids {

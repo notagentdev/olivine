@@ -44,7 +44,7 @@ impl Tool {
 }
 
 /// The bar: the tool, the name tests click by, its icon and its tooltip.
-const BAR: [(Tool, &str, IconName, &str); 7] = [
+pub(crate) const BAR: [(Tool, &str, IconName, &str); 7] = [
     (Tool::Select, "tool-select", IconName::Cursor, "Select (V)"),
     (Tool::Connector, "tool-connector", IconName::Link, "Connect (L)"),
     (Tool::Shape(Shape::Card), "tool-shape", IconName::CircleLarge, "Shape (S)"),

@@ -49,6 +49,7 @@ fn main() {
                 WhiteboardEvent::OpenUrl(url) => eprintln!("board: open url {url}"),
                 WhiteboardEvent::Menu { target, .. } => eprintln!("board: menu {target:?}"),
                 WhiteboardEvent::PickFile { kind, at } => eprintln!("board: pick {kind:?} at {at:?}"),
+                _ => eprintln!("board: a card needs the app"),
             });
             _subscription.detach();
             view

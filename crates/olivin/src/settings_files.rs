@@ -1,12 +1,16 @@
 //! The settings page "Files".
 
-use gpui::{Context, Div, Stateful, Window, div, prelude::*};
+use gpui::{AnyElement, Context, Div, Stateful, Window, div, prelude::*, px};
 use olivin_index::LinkFormat;
 use olivin_vault::Trash;
 
 use super::{FieldId, Item, Place, SettingsEvent, SettingsView, button_group};
+use crate::named;
 use crate::settings::{Feature, link_format_name};
+use crate::workspace::file_view::size_text;
 use crate::workspace::pdf_tab::{DEFAULT_PALETTE, palette};
+use crate::workspace::web_pictures::Store;
+use olivin_ui::{FONT_UI_SMALL, theme};
 
 /// The key of "Adapt PDFs to the theme" in `Settings::pdf`.
 pub(crate) const PDF_ADAPT_TO_THEME: &str = "adapt_to_theme";
@@ -191,6 +195,13 @@ impl SettingsView {
                 ),
             ),
             Item::row(
+                "web-picture-cache",
+                "Cache of web pictures",
+                "The pictures from the web kept on this computer, each for a week at most.",
+                self.web_cache_summary(cx),
+            ),
+            Item::Custom(self.web_cache_list(cx)),
+            Item::row(
                 "web-viewer-links",
                 "Open web links in the web viewer",
                 "Open web pages in a tab instead of in the default browser.",
@@ -299,6 +310,65 @@ impl SettingsView {
                 ),
             ),
         ]
+    }
+
+    /// How many pictures the cache of web pictures holds and their size, and "Delete all".
+    fn web_cache_summary(&self, cx: &mut Context<Self>) -> Div {
+        let pictures = Store::cache_list(cx);
+        let size: u64 = pictures.iter().map(|picture| picture.size).sum();
+        let count = match pictures.len() {
+            1 => "1 picture".to_owned(),
+            count => format!("{count} pictures"),
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(named(div(), "settings-web-cache-size").child(format!("{count}, {}", size_text(size))))
+            .child(self.button(
+                "settings-web-cache-clear",
+                "Delete all",
+                false,
+                |_, _, cx| {
+                    Store::delete_cached(None, cx);
+                    cx.notify();
+                },
+                cx,
+            ))
+    }
+
+    /// Each picture of the cache of web pictures: its address, the date it was loaded, its size and "Delete".
+    fn web_cache_list(&self, cx: &mut Context<Self>) -> AnyElement {
+        let pictures = Store::cache_list(cx);
+        let colors = theme(cx).clone();
+        let mut list =
+            named(div(), "settings-web-cache").flex().flex_col().gap_1().px(px(12.)).text_size(FONT_UI_SMALL);
+        for (at, picture) in pictures.into_iter().enumerate() {
+            let address =
+                if picture.address.is_empty() { "Address unknown".to_owned() } else { picture.address.clone() };
+            let date = chrono::DateTime::<chrono::Local>::from(picture.date).format("%Y-%m-%d %H:%M").to_string();
+            let path = picture.path.clone();
+            list = list.child(
+                named(div(), format!("settings-web-cache-{at}"))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().min_w(px(0.)).truncate().text_color(colors.text).child(address))
+                    .child(div().flex_none().text_color(colors.text_muted).child(date))
+                    .child(div().flex_none().text_color(colors.text_muted).child(size_text(picture.size)))
+                    .child(self.button(
+                        &format!("settings-web-cache-delete-{at}"),
+                        "Delete",
+                        false,
+                        move |_, _, cx| {
+                            Store::delete_cached(Some(&path), cx);
+                            cx.notify();
+                        },
+                        cx,
+                    )),
+            );
+        }
+        list.into_any_element()
     }
 
     /// A switch of the PDF settings.

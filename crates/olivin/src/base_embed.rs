@@ -1,4 +1,4 @@
-//! A base owned by a note tab, backed by either a vault file or a fenced block.
+//! A base owned by a note or whiteboard tab, backed by either a vault file or a fenced block.
 
 use gpui::{AnyWindowHandle, EntityId, WeakEntity};
 use olivin_bases::model::BaseFile;
@@ -34,6 +34,8 @@ pub(super) struct HostedBase {
     pub(super) base: BaseTab,
     source: Source,
     view: Entity<EmbeddedBase>,
+    /// The editor a block stands in; `None` for a base file.
+    editor: Option<EntityId>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -70,7 +72,7 @@ impl HostedBase {
             base.shown = shown;
         }
         base.view.update(cx, |view, _| view.set_fit());
-        Self { base, source, view }
+        Self { base, source, view, editor: None }
     }
 
     pub(super) fn id(&self) -> EntityId {
@@ -154,14 +156,41 @@ impl Render for EmbeddedBase {
 impl Workspace {
     pub(super) fn connect_note_bases(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get_mut(index) else { return };
-        let TabKind::Note(editor) = &tab.kind else { return };
         tab.note_bases.window = Some(window.window_handle());
-        editor.update(cx, |editor, cx| {
-            editor.set_host_languages(
-                vec!["base".to_owned(), "tasks".to_owned(), "kanban".to_owned(), "tasknotes".to_owned()],
-                cx,
-            )
+        if let TabKind::Note(editor) = &tab.kind {
+            Self::set_host_languages(editor, cx);
+        }
+    }
+
+    /// The languages of the blocks `refresh_base_blocks` answers.
+    pub(super) fn set_host_languages(editor: &Entity<Editor>, cx: &mut Context<Self>) {
+        let languages = ["base", "tasks", "kanban", "tasknotes"].map(str::to_owned).to_vec();
+        editor.update(cx, |editor, cx| editor.set_host_languages(languages, cx));
+    }
+
+    /// The editors of a tab that can hold such a block, each with the file a query in it calls "this file".
+    fn block_editors(&self, index: usize, cx: &App) -> Option<Vec<(Entity<Editor>, Option<VaultPath>)>> {
+        let tab = self.tabs.get(index)?;
+        match &tab.kind {
+            TabKind::Note(editor) => Some(vec![(editor.clone(), tab.target.path().cloned())]),
+            TabKind::Canvas(board) => {
+                let board = board.read(cx);
+                let cards = board.card_editors().into_iter();
+                Some(cards.map(|(card, editor)| (editor, self.card_source(index, board, &card))).collect())
+            }
+            _ => None,
+        }
+    }
+
+    /// The file a base calls `this`: the note of the card its block stands in, else the file of its tab.
+    pub(super) fn base_place(&self, index: usize, id: EntityId, cx: &App) -> Option<VaultPath> {
+        let tab = self.tabs.get(index)?;
+        let editor = tab.note_bases.blocks.iter().find(|host| host.id() == id).and_then(|host| host.editor);
+        let place = editor.and_then(|editor| {
+            let mut editors = self.block_editors(index, cx)?.into_iter();
+            editors.find(|(other, _)| other.entity_id() == editor)?.1
         });
+        place.or_else(|| tab.path().cloned())
     }
 
     pub(super) fn refresh_base_embeds(&mut self, index: usize, embeds: &mut [(Link, Embed)], cx: &mut Context<Self>) {
@@ -201,49 +230,65 @@ impl Workspace {
     }
 
     pub(super) fn refresh_base_blocks(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(editors) = self.block_editors(index, cx) else { return };
         let Some(tab) = self.tabs.get_mut(index) else { return };
-        let TabKind::Note(editor) = &tab.kind else { return };
         let Some(window) = tab.note_bases.window else { return };
-        let mut previous = std::mem::take(&mut tab.note_bases.blocks).into_iter();
+        let note = matches!(tab.kind, TabKind::Note(_));
+        let mut previous = std::mem::take(&mut tab.note_bases.blocks);
         let mut blocks = Vec::new();
-        let mut views = Vec::new();
         let mut changed = Vec::new();
-        let root = self.session.vault().root();
-        tab.note_bases.has_tasks = false;
-        for block in editor.read(cx).host_blocks() {
-            if block.language == "tasknotes" {
-                tab.note_bases.has_tasks = true;
-                views.push(Some(Self::task_embed(&block.text, cx)));
-                continue;
-            }
-            if matches!(block.language.as_str(), "tasks" | "kanban") {
-                tab.note_bases.has_tasks = true;
-                let text = editor.read(cx).text().to_owned();
-                let file = tab.target.path().map(|path| (path, text.as_str()));
-                let view = if block.language == "kanban" {
-                    self.tasks.query_board(&block.text, file, cx)
-                } else {
-                    self.tasks.results(&block.text, file, window, cx).into()
-                };
-                views.push(Some(HostView { view, height: px(HEIGHT), fit: Some(px(0.)) }));
-                continue;
-            }
-            let source = Source::Block(block.text);
-            let host = if let Some(mut host) = previous.next() {
-                if host.replace(source) {
-                    changed.push(host.id());
+        let mut has_tasks = false;
+        let root = self.session.vault().root().to_owned();
+        for (editor, path) in editors {
+            let id = Some(editor.entity_id());
+            let mut views = Vec::new();
+            for block in editor.read(cx).host_blocks() {
+                // The editor matches fence languages without case and retains the original spelling.
+                let language = block.language.to_ascii_lowercase();
+                if language == "tasknotes" {
+                    has_tasks = true;
+                    views.push(Some(Self::task_embed(&block.text, cx)));
+                    continue;
                 }
-                host
-            } else {
-                let host = HostedBase::new(source, window, root.to_owned(), cx);
-                changed.push(host.id());
-                host
-            };
-            views.push(Some(host.answer()));
-            blocks.push(host);
+                if matches!(language.as_str(), "tasks" | "kanban") {
+                    has_tasks = true;
+                    // A card may show only a part of its note; the properties are those of the whole file.
+                    let text = if note {
+                        editor.read(cx).text().to_owned()
+                    } else {
+                        path.as_ref().and_then(|path| self.note_text(path, cx).ok()).unwrap_or_default()
+                    };
+                    let file = path.as_ref().map(|path| (path, text.as_str()));
+                    let view = if language == "kanban" {
+                        self.tasks.query_board(&block.text, file, cx)
+                    } else {
+                        self.tasks.results(&block.text, file, window, cx).into()
+                    };
+                    views.push(Some(HostView { view, height: px(HEIGHT), fit: Some(px(0.)) }));
+                    continue;
+                }
+                let source = Source::Block(block.text);
+                let host = if let Some(position) = previous.iter().position(|host| host.editor == id) {
+                    let mut host = previous.remove(position);
+                    if host.replace(source) {
+                        changed.push(host.id());
+                    }
+                    host
+                } else {
+                    let mut host = HostedBase::new(source, window, root.clone(), cx);
+                    host.editor = id;
+                    changed.push(host.id());
+                    host
+                };
+                views.push(Some(host.answer()));
+                blocks.push(host);
+            }
+            editor.update(cx, |editor, cx| editor.set_host_views(views, cx));
         }
-        tab.note_bases.blocks = blocks;
-        editor.update(cx, |editor, cx| editor.set_host_views(views, cx));
+        if let Some(tab) = self.tabs.get_mut(index) {
+            tab.note_bases.blocks = blocks;
+            tab.note_bases.has_tasks = has_tasks;
+        }
         self.query_host_bases(changed, cx);
     }
 
@@ -291,12 +336,21 @@ impl Workspace {
             self.query_bases(Some(&path), cx);
             return;
         }
-        let TabKind::Note(editor) = &tab.kind else { return };
-        let Some((ordinal, host)) = tab.note_bases.blocks.iter().enumerate().find(|(_, host)| host.id() == id) else {
+        let Some(host) = tab.note_bases.blocks.iter().find(|host| host.id() == id) else { return };
+        let Some((editor, _)) = self
+            .block_editors(index, cx)
+            .and_then(|editors| editors.into_iter().find(|(editor, _)| host.editor == Some(editor.entity_id())))
+        else {
             return;
         };
-        let Some(block) =
-            editor.read(cx).host_blocks().into_iter().filter(|block| block.language == "base").nth(ordinal)
+        let mut here = tab.note_bases.blocks.iter().filter(|other| other.editor == host.editor);
+        let Some(ordinal) = here.position(|other| other.id() == id) else { return };
+        let Some(block) = editor
+            .read(cx)
+            .host_blocks()
+            .into_iter()
+            .filter(|block| block.language.eq_ignore_ascii_case("base"))
+            .nth(ordinal)
         else {
             return;
         };

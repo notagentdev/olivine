@@ -237,6 +237,13 @@ pub(crate) fn events(view: &Entity<WhiteboardView>, cx: &mut TestAppContext) -> 
                     MenuTarget::Link => format!("menu link at {} {}", f32::from(position.x), f32::from(position.y)),
                 },
                 WhiteboardEvent::PickFile { kind, at } => format!("pick {kind:?} {} {}", at.x, at.y),
+                WhiteboardEvent::CardsShown => return,
+                WhiteboardEvent::OpenLink { card, link } => format!("link {card} {}", link.target),
+                WhiteboardEvent::NoteEdited { file, subpath, text, .. } => {
+                    format!("note {file}{} {text}", subpath.as_deref().unwrap_or_default())
+                }
+                WhiteboardEvent::ShowPage { id, url, always } => format!("page {id} {url} {always}"),
+                WhiteboardEvent::LoadWebPicture { address, always } => format!("picture {address} {always}"),
             });
         })
         .detach();
@@ -471,7 +478,7 @@ fn draws_cards_without_text_and_cards_with_an_impossible_size(cx: &mut TestAppCo
 fn draws_odd_text(cx: &mut TestAppContext) {
     let long = "long ".repeat(200);
     let mut doc = CanvasDoc::default();
-    doc.add_text_node(Rect::from_origin_size(Vec2::ZERO, Vec2::new(200.0, 100.0)), &long);
+    let scrolls = doc.add_text_node(Rect::from_origin_size(Vec2::ZERO, Vec2::new(200.0, 100.0)), &long);
     doc.add_text_node(Rect::from_origin_size(Vec2::new(300.0, 0.0), Vec2::new(200.0, 100.0)), "日本語のテキスト");
     doc.add_text_node(Rect::from_origin_size(Vec2::new(600.0, 0.0), Vec2::new(200.0, 100.0)), "🙂 emoji");
     doc.add_text_node(Rect::from_origin_size(Vec2::new(0.0, 200.0), Vec2::new(200.0, 100.0)), "line\nline\n\nlast");
@@ -485,7 +492,10 @@ fn draws_odd_text(cx: &mut TestAppContext) {
     let camera = Camera { center: Vec2::new(400.0, 150.0), zoom: 1.0 };
 
     place(&view, cx, camera);
-    assert_eq!(text_size(&view, cx, &long), Some(FONT_SIZE));
+    assert!(
+        view.read_with(cx, |view, _| view.readers.contains_key(&scrolls)),
+        "text longer than its card scrolls in an editor"
+    );
     assert_eq!(text_size(&view, cx, "日本語のテキスト"), Some(FONT_SIZE));
     assert_eq!(text_size(&view, cx, "🙂 emoji"), Some(FONT_SIZE));
     assert_eq!(text_size(&view, cx, "line\nline\n\nlast"), Some(FONT_SIZE));
@@ -1258,8 +1268,10 @@ fn front_matter_is_skipped_in_a_file_card(cx: &mut TestAppContext) {
     let (view, cx) = open(file_board("Notes/Ideas.md"), cx);
     set_texts(&view, cx, &[("Notes/Ideas.md", "---\ntags: [a]\n---\n# Title\nbody")]);
 
-    place(&view, cx, camera());
-    assert_eq!(text_size(&view, cx, "# Title\nbody"), Some(FONT_SIZE), "the note starts after its front matter");
+    // Drawn as blocks: a readable zoom draws the note in Reading view.
+    let zoom = READABLE_ZOOM * 0.9;
+    place(&view, cx, Camera { zoom, ..camera() });
+    assert_eq!(text_size(&view, cx, "# Title\nbody"), Some(FONT_SIZE * zoom), "the note starts after its front matter");
     assert!(shaped(&view, cx).iter().all(|(body, _)| !body.contains("tags")), "the front matter itself is not drawn");
 }
 
@@ -1273,7 +1285,8 @@ fn a_file_card_shows_as_much_of_its_note_as_it_has_room_for(cx: &mut TestAppCont
     let (view, cx) = open(doc, cx);
     set_texts(&view, cx, &[("Small.md", &text), ("Large.md", &format!("a{text}"))]);
 
-    place(&view, cx, camera());
+    // At a readable zoom an editor scrolls the note; below it the board draws the note itself.
+    place(&view, cx, Camera { zoom: READABLE_ZOOM * 0.9, ..camera() });
     let longest = |start: char| {
         let bodies = shaped(&view, cx).into_iter().map(|(body, _)| body);
         bodies.filter(|body| body.starts_with(start) && body.contains('é')).map(|body| body.len()).max().unwrap()

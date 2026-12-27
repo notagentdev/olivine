@@ -283,9 +283,7 @@ impl Workspace {
 
     pub(super) fn query_base(&mut self, id: EntityId, cx: &mut Context<Self>) {
         let Some(records) = self.base_records.snapshot.clone() else { return };
-        let Some(path) = self.base_index(id).and_then(|index| self.tabs.get(index)).and_then(Tab::path).cloned() else {
-            return;
-        };
+        let Some(path) = self.base_index(id).and_then(|index| self.base_place(index, id, cx)) else { return };
         let Some(base) = self.base_mut(id) else { return };
         base.query_job = base.query_job.wrapping_add(1);
         if base.search_timer.is_some() || base.current().is_none() {

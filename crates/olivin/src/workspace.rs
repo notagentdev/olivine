@@ -41,6 +41,8 @@ mod base_records;
 mod base_tab;
 #[path = "base_toolbar.rs"]
 mod base_toolbar;
+#[path = "board_cards.rs"]
+mod board_cards;
 #[path = "board_menu.rs"]
 pub(crate) mod board_menu;
 #[path = "board_picker.rs"]
@@ -56,6 +58,8 @@ mod composer;
 mod counts;
 #[path = "daily.rs"]
 mod daily;
+#[path = "drawn.rs"]
+pub(crate) mod drawn;
 #[path = "empty_tab.rs"]
 mod empty_tab;
 #[path = "epub_tab.rs"]
@@ -63,7 +67,7 @@ mod epub_tab;
 #[path = "file_view.rs"]
 pub(crate) mod file_view;
 #[path = "git.rs"]
-mod git;
+pub(crate) mod git;
 #[cfg(test)]
 #[path = "git_tests.rs"]
 mod git_tests;
@@ -106,12 +110,16 @@ mod terminal_tab;
 #[cfg(test)]
 #[path = "terminal_tab_tests.rs"]
 mod terminal_tab_tests;
+#[path = "time_lapse.rs"]
+pub(crate) mod time_lapse;
 #[path = "toolbar/mod.rs"]
 pub(crate) mod toolbar;
 #[path = "unique.rs"]
 mod unique;
 #[path = "unlinked.rs"]
 mod unlinked;
+#[path = "vim_host.rs"]
+mod vim_host;
 #[path = "web_pictures.rs"]
 pub(crate) mod web_pictures;
 #[path = "web_tab.rs"]
@@ -168,7 +176,7 @@ use olivin_whiteboard::{Tool, WhiteboardEvent, WhiteboardView};
 use crate::Change;
 use crate::Session;
 use crate::footnotes::{self, Footnotes, FootnotesEvent};
-use crate::graph_bar::{GraphBar, GraphBarEvent, GraphMode, GraphSwitch};
+use crate::graph_bar::{GraphBar, GraphBarEvent, GraphMode};
 use crate::graph_groups::{self, GraphFile, GraphGroup, GraphSettings};
 use crate::history::History;
 use crate::keys;
@@ -263,6 +271,8 @@ enum Target {
     Agent(u32),
     /// A task view (`task_tab.rs`).
     Tasks(task_tab::Kind),
+    /// A difference or a version of Git (`git/tab.rs`); never restored after a restart.
+    Git(git::tab::GitTarget),
     Panel(PanelKind),
     /// A new tab that shows no file (`empty_tab.rs`).
     Empty,
@@ -278,6 +288,7 @@ impl Target {
             | Self::Terminal(_)
             | Self::Agent(_)
             | Self::Tasks(_)
+            | Self::Git(_)
             | Self::Panel(_)
             | Self::Empty => None,
         }
@@ -288,6 +299,7 @@ impl Target {
         match self {
             Self::File(_) | Self::Graph | Self::Web(_) | Self::Panel(_) => true,
             Self::Terminal(_) | Self::Agent(_) | Self::Tasks(_) | Self::Empty => false,
+            Self::Git(_) => false,
         }
     }
 }
@@ -313,6 +325,7 @@ enum TabKind {
     /// A note shown as a Kanban board (`kanban_tab.rs`).
     Kanban(Entity<olivin_kanban_view::KanbanView>),
     Tasks(task_tab::TaskTab),
+    Git(Box<git::tab::GitTab>),
     Panel(PanelKind),
     Empty,
     File(Entity<FileView>),
@@ -393,6 +406,7 @@ impl Tab {
             })),
             TabKind::Graph(_)
             | TabKind::Tasks(_)
+            | TabKind::Git(_)
             | TabKind::Web(_)
             | TabKind::Terminal(_)
             | TabKind::Agent(_)
@@ -643,6 +657,8 @@ pub struct Workspace {
     slides: Option<slides::Slides>,
     /// The folds of the notes, kept with the vault.
     folds: folds::Folds,
+    /// The widths of table columns, kept with the vault.
+    tables: folds::Folds,
     /// The search panel, while it stands in for the file tree.
     search: Option<Entity<SearchPanel>>,
     /// Whether the sidebar was last told a whiteboard is open.
@@ -794,7 +810,8 @@ impl Workspace {
             library: widgets_panel::Library::default(),
             slides: None,
             epub: epub_tab::Positions::load(session.vault(), cx),
-            folds: folds::Folds::load(session.vault().root()),
+            folds: folds::Folds::load(session.vault().root(), "folds.json"),
+            tables: folds::Folds::load(session.vault().root(), folds::table_widths::FILE),
             layouts: layouts::Layouts::load(session.vault().root()),
             property_rename: property_rename::PropertyRename::default(),
             tag_rename: tag_rename::TagRename::default(),
@@ -892,7 +909,7 @@ impl Workspace {
             preview: preview::Preview::default(),
             settings_view: None,
             toolbar: Default::default(),
-            git: git::State::new(cx.background_executor().now()),
+            git: git::State::new(cx),
             search: None,
             board_open: false,
             _live: live,
@@ -977,6 +994,7 @@ impl Workspace {
             Target::Tasks(kind) => {
                 return self.build_task_tab(*kind, window, cx).map(|tab| (TabKind::Tasks(tab), SaveState::default()));
             }
+            Target::Git(target) => return Some((self.build_git_tab(target, cx), SaveState::default())),
             Target::Panel(panel) => return Some((TabKind::Panel(*panel), SaveState::default())),
             Target::Graph => {
                 let graph = self.graph_data();
@@ -1040,6 +1058,7 @@ impl Workspace {
             FileKind::Note => {
                 let mode = self.editor_mode;
                 let folds = self.folds.offsets(path, &text);
+                let tables = folds::table_widths::of(&self.tables, path);
                 TabKind::Note(cx.new(|cx| {
                     let mut editor = Editor::new(text, cx);
                     editor.set_code_font(self.code_family(), cx);
@@ -1053,6 +1072,9 @@ impl Workspace {
                     editor.set_vim_keys(self.vim_keys, cx);
                     if !folds.is_empty() {
                         editor.set_folds(&folds, cx);
+                    }
+                    if !tables.is_empty() {
+                        editor.set_table_widths(tables, cx);
                     }
                     editor
                 }))
@@ -1188,6 +1210,7 @@ impl Workspace {
                 .detach();
             }
             TabKind::Panel(_) | TabKind::Empty | TabKind::Widget(_) | TabKind::Parked => {}
+            TabKind::Git(_) => {}
         }
         let base = match kind {
             TabKind::Base(base) => Some(base.view.entity_id()),
@@ -1262,6 +1285,8 @@ impl Workspace {
     fn try_save(&mut self, index: usize, cx: &mut Context<Self>) -> Result<(), String> {
         // Retry any failed attachment write before committing references to it.
         self.save_drawings(index, cx)?;
+        // A note that cannot take the text of its open card does not hold up the board itself.
+        let card = self.save_board_edit(index, cx);
         let Some(tab) = self.tabs.get(index) else { return Ok(()) };
         let Some(path) = tab.path().cloned() else { return Ok(()) };
         let text = match tab.document(cx) {
@@ -1282,9 +1307,9 @@ impl Workspace {
             self.note_writes += 1;
         }
         self.set_save_base(&target, text.as_str());
-        self.update_save_state(&target, |save| save.saved(true));
+        self.update_save_state(&target, |save| save.saved(card.is_ok()));
         self.saved_document(path, text, result, cx);
-        Ok(())
+        card
     }
 
     /// Olivine wrote a text file of the vault: every open conversation is told, so that the agent's Undo leaves
@@ -1651,12 +1676,8 @@ impl Workspace {
         match event {
             GraphBarEvent::Toggle(switch) => {
                 let options = &mut self.graph_settings.options;
-                match switch {
-                    GraphSwitch::Tags => options.tags = !options.tags,
-                    GraphSwitch::Unresolved => options.unresolved = !options.unresolved,
-                    GraphSwitch::Orphans => options.orphans = !options.orphans,
-                    GraphSwitch::Attachments => options.attachments = !options.attachments,
-                }
+                let on = switch.of(options);
+                *on = !*on;
             }
             GraphBarEvent::Mode(mode) => self.graph_mode = *mode,
             GraphBarEvent::Depth(depth) => self.graph_depth = (*depth).max(1),
@@ -2354,6 +2375,7 @@ impl Workspace {
             Target::Graph | Target::Web(_) | Target::Panel(_) => true,
             Target::Empty => false,
             Target::Terminal(_) | Target::Agent(_) | Target::Tasks(_) => self.tab_of(target).is_some(),
+            Target::Git(_) => self.tab_of(target).is_some(),
             Target::File(path) => {
                 let entries = self.session.entries();
                 entries
@@ -2377,6 +2399,7 @@ impl Workspace {
                 }
             }
             Target::Panel(panel) => self.show_panel(panel, window, cx),
+            Target::Git(target) => self.open_git_target(target, window, cx),
             Target::Empty => {}
         }
     }
@@ -2425,6 +2448,7 @@ impl Workspace {
             | TabKind::Empty
             | TabKind::Kanban(_)
             | TabKind::Tasks(_)
+            | TabKind::Git(_)
             | TabKind::File(_)
             | TabKind::Widget(_)
             | TabKind::Parked => {}
@@ -2806,6 +2830,7 @@ impl Workspace {
             Some(Tab {
                 kind:
                     TabKind::Web(_)
+                    | TabKind::Git(_)
                     | TabKind::Panel(_)
                     | TabKind::Empty
                     | TabKind::File(_)
@@ -2847,6 +2872,8 @@ impl Workspace {
         let close_question = self.close_question.take();
         let about = self.about.take();
         let board_picker = self.board_picker.take();
+        let git_dialog = self.git.dialog().is_some();
+        self.close_git_dialog(window, cx);
         if self.palette.take().is_none()
             && dialog.is_none()
             && switcher.is_none()
@@ -2858,6 +2885,7 @@ impl Workspace {
             && close_question.is_none()
             && about.is_none()
             && board_picker.is_none()
+            && !git_dialog
         {
             return;
         }
@@ -3809,6 +3837,7 @@ impl Workspace {
             | TabKind::Terminal(_)
             | TabKind::Agent(_)
             | TabKind::Tasks(_)
+            | TabKind::Git(_)
             | TabKind::Panel(_)
             | TabKind::Empty
             | TabKind::File(_)
@@ -4037,6 +4066,10 @@ impl Workspace {
             EditorEvent::SaveRequested => self.save_from_editor(index, cx),
             EditorEvent::LeadRequested => self.focus_inline_title(index, window, cx),
             EditorEvent::FoldsChanged => self.folds_changed(index, cx),
+            EditorEvent::TableWidths(tables) => self.table_widths_changed(index, tables, cx),
+            EditorEvent::TableWidthsFrom { widths, from } => {
+                self.passage_table_widths_changed(index, view, from, widths, cx)
+            }
             EditorEvent::EmbedsChanged => self.refresh_embeds(index, false, cx),
             EditorEvent::HostBlocksChanged => self.refresh_base_blocks(index, cx),
             EditorEvent::EmbedEdited { link, text } => self.edit_embed(index, link, text, cx),
@@ -4085,6 +4118,9 @@ impl Workspace {
             EditorEvent::Command(id) => self.run_command(id, window, cx),
             // The status bar says which Vim mode the note is in.
             EditorEvent::VimModeChanged => cx.notify(),
+            EditorEvent::Vim(request) => self.vim_host(index, view, request, window, cx),
+            EditorEvent::LoadWebPicture { address, always_host } => self.load_web_picture(address, *always_host, cx),
+            EditorEvent::LineNoteClicked(line) => self.line_note_clicked(view, *line, window, cx),
             // The editor's events grow with its features; what the workspace does not serve yet is not for it.
             _ => {}
         }
@@ -4140,6 +4176,7 @@ impl Workspace {
             WhiteboardEvent::OpenUrl(address) => self.open_board_address(address, window, cx),
             WhiteboardEvent::Menu { target, position } => self.open_board_menu(target.clone(), *position, window, cx),
             WhiteboardEvent::PickFile { kind, at } => self.pick_board_file(*kind, *at, window, cx),
+            event => self.board_card_event(index, event, window, cx),
         }
     }
 
@@ -4220,6 +4257,7 @@ impl Workspace {
             .or_else(|| self.board_picker.clone().map(IntoElement::into_any_element))
             .or_else(|| self.delete_file.clone().map(IntoElement::into_any_element))
             .or_else(|| self.close_question.clone().map(IntoElement::into_any_element))
+            .or_else(|| self.git.modal())
             .or_else(|| self.toolbar_dialog(cx));
         let widths = self.layout_groups(window);
         let (header, ribbon, centre) = (
@@ -4241,7 +4279,16 @@ impl Workspace {
             Self::pdf_actions(
                 Self::task_actions(
                     Self::kanban_actions(
-                        Self::base_actions(Self::widget_actions(Self::web_actions(div(), cx), cx), cx),
+                        Self::base_actions(
+                            Self::widget_actions(
+                                Self::web_actions(
+                                    Self::time_lapse_actions(Self::drawn_actions(Self::git_actions(div(), cx), cx), cx),
+                                    cx,
+                                ),
+                                cx,
+                            ),
+                            cx,
+                        ),
                         cx,
                     ),
                     cx,
@@ -4271,6 +4318,7 @@ impl Workspace {
                 && self.move_file.is_none()
                 && self.delete_file.is_none()
                 && self.close_question.is_none()
+                && !self.git.modal_open()
                 && self.about.is_none()
                 && self.toolbar.dialog.is_none()
                 && self.board_picker.is_none(),
@@ -4977,6 +5025,7 @@ fn title(target: &Target) -> String {
         Target::Terminal(_) => "Terminal".to_string(),
         Target::Agent(_) => "Agent".to_string(),
         Target::Tasks(kind) => task_tab::title(*kind),
+        Target::Git(target) => target.title(),
         Target::Empty => "New tab".to_string(),
         Target::Panel(panel) => panel.chrome().2.to_owned(),
     }
@@ -4993,6 +5042,7 @@ fn tab_icon(target: &Target) -> Option<IconName> {
         Target::Terminal(_) => Some(IconName::Terminal),
         Target::Agent(_) => Some(IconName::Robot),
         Target::Tasks(_) => Some(IconName::Checklist),
+        Target::Git(_) => Some(IconName::SourceControl),
         Target::File(_) | Target::Empty => None,
         Target::Panel(panel) => Some(panel.chrome().0),
     }
@@ -5015,6 +5065,7 @@ fn crumbs(target: &Target) -> Vec<(Crumb, String)> {
         Target::Graph => return vec![(Crumb::Name, "Graph".to_string())],
         Target::Web(address) => return vec![(Crumb::Name, web_tab::address_title(address))],
         Target::Terminal(_) | Target::Agent(_) | Target::Tasks(_) => return vec![(Crumb::Name, title(target))],
+        Target::Git(_) => return vec![(Crumb::Name, title(target))],
         Target::Empty => return vec![(Crumb::Name, "New tab".to_string())],
         Target::Panel(panel) => return vec![(Crumb::Name, panel.chrome().2.to_owned())],
         Target::File(path) => path,

@@ -6,7 +6,7 @@ use gpui::{
     AnyElement, Context, FocusHandle, KeyDownEvent, Pixels, Point, Subscription, Window, anchored, deferred, div,
     prelude::*, px,
 };
-use olivin_canvas::NodeType;
+use olivin_canvas::{BackgroundStyle, NodeType};
 use olivin_core::{FileKind, VaultPath};
 use olivin_ui::{IconName, theme};
 use olivin_whiteboard::{CardInfo, LinkDirection, MenuTarget, WhiteboardView};
@@ -39,6 +39,16 @@ pub(super) enum MenuAction {
     OpenBrowser,
     EditAddress,
     RenameGroup,
+    SetBackground,
+    /// Opens the rows of the three styles in place of the menu.
+    BackgroundStyles,
+    Style(BackgroundStyle),
+    RemoveBackground,
+    SelectAll,
+    Undo,
+    Redo,
+    Paste,
+    Shortcuts,
     Duplicate,
     Group,
     Zoom,
@@ -89,8 +99,9 @@ fn menu_parts(view: &WhiteboardView, target: &MenuTarget) -> Parts {
 /// The rows of a right click on the board itself: what it can make where the
 /// pointer was. A board that is only read offers nothing.
 fn board_parts(view: &WhiteboardView) -> Parts {
+    let help = vec![("Select all", MenuAction::SelectAll), ("Shortcuts", MenuAction::Shortcuts)];
     if view.settings().read_only {
-        return Vec::new();
+        return vec![help];
     }
     vec![
         vec![("Add card", MenuAction::AddCard)],
@@ -100,6 +111,25 @@ fn board_parts(view: &WhiteboardView) -> Parts {
             ("Add web page", MenuAction::AddWebPage),
         ],
         vec![("Create group", MenuAction::CreateGroup)],
+        vec![("Undo", MenuAction::Undo), ("Redo", MenuAction::Redo), ("Paste", MenuAction::Paste)],
+        help,
+    ]
+}
+
+/// The rows of the styles of a group's background picture, which "Background style" opens.
+fn style_parts() -> Parts {
+    vec![
+        BackgroundStyle::ALL
+            .into_iter()
+            .map(|style| {
+                let label = match style {
+                    BackgroundStyle::Cover => "Cover",
+                    BackgroundStyle::Ratio => "Keep ratio",
+                    BackgroundStyle::Repeat => "Repeat",
+                };
+                (label, MenuAction::Style(style))
+            })
+            .collect(),
     ]
 }
 
@@ -137,7 +167,14 @@ fn card_parts(view: &WhiteboardView) -> Parts {
                     rows.push(("Edit address", MenuAction::EditAddress));
                 }
             }
-            NodeType::Group if !read_only => rows.push(("Rename group", MenuAction::RenameGroup)),
+            NodeType::Group if !read_only => {
+                rows.push(("Rename group", MenuAction::RenameGroup));
+                rows.push(("Set background picture…", MenuAction::SetBackground));
+                if view.doc().node(&card.id).and_then(|node| node.background_picture()).is_some() {
+                    rows.push(("Background style", MenuAction::BackgroundStyles));
+                    rows.push(("Remove background picture", MenuAction::RemoveBackground));
+                }
+            }
             NodeType::File | NodeType::Text | NodeType::Link | NodeType::Group => {}
         }
         if !rows.is_empty() {
@@ -228,6 +265,19 @@ impl Workspace {
             MenuTarget::Board(at) => at,
             _ => olivin_core::Vec2::ZERO,
         };
+        self.show_board_menu((parts, checked), at, card, position, window, cx);
+    }
+
+    /// Puts these rows, with the one that carries the check mark, on screen at `position`.
+    fn show_board_menu(
+        &mut self,
+        (parts, checked): (Parts, Option<&'static str>),
+        at: olivin_core::Vec2,
+        card: Option<CardInfo>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let focus = cx.focus_handle();
         let blur = cx.on_blur(&focus, window, |this, _, cx| {
             this.board_menu = None;
@@ -270,7 +320,7 @@ impl Workspace {
                 rows.push(
                     item.on_click(cx.listener(move |this, _, window, cx| {
                         this.board_menu = None;
-                        this.board_menu_action(action, at, card.as_deref(), window, cx);
+                        this.board_menu_action(action, at, card.as_deref(), position, window, cx);
                         cx.notify();
                     }))
                     .into_any_element(),
@@ -296,6 +346,7 @@ impl Workspace {
         action: MenuAction,
         at: olivin_core::Vec2,
         card: Option<&str>,
+        position: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -332,6 +383,36 @@ impl Workspace {
             }
             MenuAction::EditAddress => self.pick_board(Pick::EditAddress, at, card, window, cx),
             MenuAction::RenameGroup => view.update(cx, |view, cx| view.rename_group(window, cx)),
+            MenuAction::SetBackground => self.pick_board(Pick::Background, at, card, window, cx),
+            MenuAction::BackgroundStyles => {
+                let Some(card) = card else { return };
+                let style = view.read(cx).doc().node(card).map(|node| node.background_style());
+                let checked = style_parts()
+                    .into_iter()
+                    .flatten()
+                    .find(|(_, action)| style.is_some_and(|style| *action == MenuAction::Style(style)))
+                    .map(|(label, _)| label);
+                let info = view.read(cx).selected_cards().into_iter().find(|info| info.id == card);
+                self.show_board_menu((style_parts(), checked), at, info, position, window, cx);
+            }
+            MenuAction::Style(style) => {
+                let Some(card) = card else { return };
+                view.update(cx, |view, cx| view.set_group_background_style(card, style, cx));
+            }
+            MenuAction::RemoveBackground => {
+                let Some(card) = card else { return };
+                view.update(cx, |view, cx| view.set_group_background(card, None, cx));
+            }
+            MenuAction::SelectAll => view.update(cx, |view, cx| view.select_all_cards(cx)),
+            MenuAction::Undo => view.update(cx, |view, cx| view.undo_now(cx)),
+            MenuAction::Redo => view.update(cx, |view, cx| view.redo_now(cx)),
+            MenuAction::Paste => {
+                let text = cx.read_from_clipboard().and_then(|item| item.text());
+                if let Some(text) = text {
+                    view.update(cx, |view, cx| view.paste_at(at, &text, cx));
+                }
+            }
+            MenuAction::Shortcuts => view.update(cx, |view, cx| view.show_shortcuts(cx)),
             MenuAction::Duplicate => view.update(cx, |view, cx| view.duplicate_selection(cx)),
             MenuAction::Zoom => view.update(cx, |view, cx| view.zoom_to_selection(cx)),
             MenuAction::Remove => view.update(cx, |view, cx| view.remove_selection(cx)),

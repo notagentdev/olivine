@@ -148,16 +148,19 @@ impl Workspace {
         let mut wanted = HashMap::new();
         let doc = board.read(cx).doc();
         for node in &doc.nodes {
-            if node.kind != NodeType::File || doc.drawings.contains_key(&node.id) {
-                continue;
-            }
-            let Some(file) = &node.file else { continue };
+            // The picture of a file card, and the background picture of a group.
+            let (file, card) = match node.kind {
+                NodeType::File if !doc.drawings.contains_key(&node.id) => (node.file.as_deref(), true),
+                NodeType::Group => (node.background_picture(), false),
+                _ => (None, false),
+            };
+            let Some(file) = file else { continue };
             let Some(path) = VaultPath::new(file) else { continue };
-            let page = pdf_page(node);
+            let page = if card { pdf_page(node) } else { None };
             if page.is_none() && !file_view::is_picture(&path) {
                 continue;
             }
-            let part = node.subpath.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let part = node.subpath.as_deref().map(str::trim).filter(|s| !s.is_empty() && card);
             let side = node.width.max(node.height).clamp(1, 4096) as u32;
             let (_, _, largest) = wanted.entry(part_key(file, part)).or_insert((path, page, side));
             *largest = (*largest).max(side);

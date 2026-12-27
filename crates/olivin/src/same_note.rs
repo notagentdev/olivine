@@ -116,6 +116,7 @@ impl Workspace {
         let editor = view.read(cx);
         let (text, mode, scroll, folds) =
             (editor.text().to_owned(), editor.mode(), editor.scroll_top(), editor.folds());
+        let tables = editor.table_widths();
         cx.new(|cx| {
             let mut editor = Editor::new(text, cx);
             editor.set_code_font(self.code_family(), cx);
@@ -128,6 +129,7 @@ impl Workspace {
             editor.set_html_paste(self.html_source(cx), cx);
             editor.set_vim_keys(self.vim_keys, cx);
             editor.set_folds(&folds, cx);
+            editor.set_table_widths(tables, cx);
             editor.set_scroll_top(scroll, cx);
             editor
         })

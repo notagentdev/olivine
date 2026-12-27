@@ -84,6 +84,7 @@ pub(crate) enum RightTab {
     Properties,
     Footnotes,
     Git,
+    GitHistory,
 }
 
 impl RightTab {
@@ -96,6 +97,7 @@ impl RightTab {
             Self::Properties => "properties",
             Self::Footnotes => "footnotes",
             Self::Git => "git",
+            Self::GitHistory => "git-history",
         }
     }
 
@@ -108,6 +110,7 @@ impl RightTab {
             "properties" => Some(Self::Properties),
             "footnotes" => Some(Self::Footnotes),
             "git" => Some(Self::Git),
+            "git-history" => Some(Self::GitHistory),
             _ => None,
         }
     }
@@ -221,6 +224,10 @@ pub(crate) struct Settings {
     pub page_preview: bool,
     pub load_web_pictures: bool,
     pub web_viewer_links: bool,
+    /// The hosts whose web pictures load while "Load pictures from the web" is off ("Always from <host>").
+    pub web_picture_hosts: Vec<String>,
+    /// The web pages a link card on a whiteboard shows at once ("Always show this page").
+    pub board_pages: Vec<String>,
     pub hotkeys: BTreeMap<String, Option<String>>,
     /// Whether the search compares the terms with their case.
     pub search_match_case: bool,
@@ -377,6 +384,8 @@ impl Default for Settings {
             page_preview: true,
             load_web_pictures: false,
             web_viewer_links: false,
+            web_picture_hosts: Vec::new(),
+            board_pages: Vec::new(),
             hotkeys: BTreeMap::new(),
             search_match_case: false,
             search: Search::default(),
@@ -510,6 +519,16 @@ pub(crate) fn from_json(json: &serde_json::Value, themes: &ThemeCatalog) -> Sett
         page_preview: json.get("page_preview").and_then(serde_json::Value::as_bool).unwrap_or(true),
         load_web_pictures: json.get("load_web_pictures").and_then(serde_json::Value::as_bool).unwrap_or(false),
         web_viewer_links: json.get("web_viewer_links").and_then(serde_json::Value::as_bool).unwrap_or(false),
+        web_picture_hosts: json
+            .get("web_picture_hosts")
+            .and_then(serde_json::Value::as_array)
+            .map(|list| list.iter().filter_map(|item| item.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default(),
+        board_pages: json
+            .get("board_pages")
+            .and_then(serde_json::Value::as_array)
+            .map(|list| list.iter().filter_map(|item| item.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default(),
         hotkeys: json
             .get("hotkeys")
             .and_then(serde_json::Value::as_object)
@@ -716,6 +735,8 @@ pub(crate) fn to_json(settings: &Settings) -> serde_json::Value {
         fields.insert("search_office".into(), search.office.into());
         fields.insert("search_images".into(), search.images.into());
         fields.insert("window_frame".into(), window_frame_name(settings.window_frame).into());
+        fields.insert("web_picture_hosts".into(), serde_json::json!(settings.web_picture_hosts));
+        fields.insert("board_pages".into(), serde_json::json!(settings.board_pages));
         fields.insert("kanban".into(), settings.kanban.clone().into());
         fields.insert("tasks".into(), settings.tasks.clone().into());
         fields.insert("task_notes".into(), settings.task_notes.clone().into());

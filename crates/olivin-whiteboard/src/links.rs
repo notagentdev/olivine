@@ -118,6 +118,11 @@ pub fn line(doc: &CanvasDoc, id: &str) -> Option<Line> {
 /// The line of `link` the way it takes, if both of its cards are there and
 /// shown.
 pub fn line_of(doc: &CanvasDoc, link: &Edge) -> Option<Line> {
+    if link.from_node == link.to_node {
+        let node = doc.node(&link.from_node).filter(|node| !node.hidden())?;
+        let from = link.from_side.unwrap_or(olivin_canvas::Side::Right);
+        return Some(edge::self_loop(node.rect(), from, link.to_side.unwrap_or(from)));
+    }
     let (_, from_side, _, to_side) = doc.edge_route(link)?;
     let from = doc.node(&link.from_node)?.rect();
     let to = doc.node(&link.to_node)?.rect();

@@ -46,6 +46,8 @@ pub(crate) enum Panel {
     Direction,
     Shape,
     Line,
+    /// The help panel of the keys and the mouse.
+    Help,
 }
 
 /// What a click on a control does.
@@ -145,7 +147,7 @@ impl WhiteboardView {
         cx.notify();
     }
 
-    /// Starts the edit of the text of the one selected text card.
+    /// Starts the edit of the one selected card: its text, or the note a note card shows.
     pub fn edit_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.locked() {
             return;
@@ -153,9 +155,13 @@ impl WhiteboardView {
         let [id] = self.selected.as_slice() else {
             return;
         };
-        let Some(node) = self.doc.node(id) else {
+        let Some(node) = self.doc.node(id).cloned() else {
             return;
         };
+        if node.kind == NodeType::File {
+            self.begin_note_edit(&node, window, cx);
+            return;
+        }
         if node.kind != NodeType::Text {
             return;
         }
@@ -187,7 +193,11 @@ impl WhiteboardView {
         }
         if let Some(editing) = self.edit.take() {
             let text = editing.editor.read(cx).text().to_owned();
-            changed |= interact::end_edit(&mut self.doc, &mut self.history, &editing.edit, &text);
+            if editing.note.is_some() {
+                self.end_note_edit(editing, text, cx);
+            } else {
+                changed |= interact::end_edit(&mut self.doc, &mut self.history, &editing.edit, &text);
+            }
         }
         if changed {
             cx.emit(WhiteboardEvent::Changed);
@@ -747,6 +757,7 @@ fn panel_button(panel: Panel) -> &'static str {
         Panel::Direction => "selection-direction",
         Panel::Shape => "selection-shape",
         Panel::Line => "selection-line",
+        Panel::Help => "board-help",
     }
 }
 
@@ -789,7 +800,7 @@ fn control(
 
 /// One row of a panel: 28 high, its name at the left in the small font and,
 /// when it is on, a check mark at its right in the accent colour.
-fn row(
+pub(crate) fn row(
     palette: &Theme,
     id: &'static str,
     name: &'static str,

@@ -327,6 +327,8 @@ fn known_command_ids_and_default_keys_are_unique() {
         .iter()
         .chain(crate::workspace::task_tab::COMMANDS)
         .chain(crate::workspace::pdf_tab::COMMANDS)
+        .chain(crate::workspace::drawn::COMMANDS)
+        .chain(crate::workspace::time_lapse::COMMANDS)
         .map(|command| command.id);
     let app: BTreeSet<_> = expected.into_iter().chain(features.clone()).collect();
     let editor = olivin_editor::commands();

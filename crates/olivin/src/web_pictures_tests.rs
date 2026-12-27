@@ -249,7 +249,9 @@ fn cache_reuses_fresh_files_expires_old_files_and_evicts_the_oldest_use() {
     let newest = picture(limits.load(&server.url("/c")));
     assert!(file.is_file() && newest.is_file());
     assert!(!other.exists());
-    assert_eq!(fs::read_dir(folder).unwrap().count(), 2);
+    let pictures =
+        fs::read_dir(&folder).unwrap().filter(|entry| entry.as_ref().unwrap().file_name() != "addresses.tsv");
+    assert_eq!(pictures.count(), 2);
     assert_eq!(server.count(), 4);
 }
 
@@ -357,4 +359,53 @@ fn the_switch_loads_once_and_answers_both_shown_notes_without_blocking_a_frame(c
         assert!(request.starts_with("get /picture ") && request.contains("\r\nuser-agent: olivine\r\n"));
         assert!(!request.contains("\r\ncookie:") && !request.contains("\r\nreferer:"));
     }
+}
+
+#[gpui::test]
+fn the_buttons_of_a_web_picture_in_a_note_load_it_or_every_picture_of_its_host(cx: &mut TestAppContext) {
+    let server = Server::serve(|_, socket| png(socket));
+    let (first, second) = (server.url("/first"), server.url("/second"));
+    let note = format!("![[{first}]]\n\n![[{second}]]\n\nnext");
+    let fixture = Fixture::new(&[("a.md", &note)]);
+    let cache = fixture.dir.path().join("cache");
+    let file = fixture.dir.path().join("settings.json");
+    cx.update(|cx| cx.set_global(Store::for_test(config(&cache))));
+    let (root, cx) = start(cx, &fixture, Launch { open: vec!["a.md".into()], ..opening(&fixture) });
+    let workspace = workspace(cx, &root);
+    workspace.update(cx, |workspace, cx| workspace.set_settings_file(file.clone(), cx));
+    let editor = cx.read(|cx| workspace.read(cx).note_for_test().cloned()).expect("the note");
+    editor.update(cx, |editor, cx| editor.move_to_end(cx));
+    repaint(cx);
+    let buttons = cx.read(|cx| editor.read(cx).web_picture_buttons());
+    let labels: Vec<_> = buttons.iter().map(|(label, _, always)| (label.as_str(), *always)).collect();
+    assert_eq!(
+        labels,
+        [
+            ("Load this picture", false),
+            ("Always from 127.0.0.1", true),
+            ("Load this picture", false),
+            ("Always from 127.0.0.1", true)
+        ]
+    );
+    assert_eq!(server.count(), 0, "nothing loads before a button is pressed");
+    let at = |index: usize| buttons.get(index).map(|(_, bounds, _)| bounds.center()).expect("a button");
+    cx.simulate_click(at(0), gpui::Modifiers::none());
+    wait_until(|| {
+        repaint(cx);
+        delivered(cx, editor.entity_id()).len() == 1
+    });
+    assert_eq!(delivered(cx, editor.entity_id()).first().map(|(address, _)| address.clone()), Some(first.clone()));
+    assert!(crate::settings::load_from(&file).web_picture_hosts.is_empty(), "one picture, not its host");
+
+    // The first picture took the place of its box: the box of the second is the one with buttons now.
+    let buttons = cx.read(|cx| editor.read(cx).web_picture_buttons());
+    assert_eq!(buttons.len(), 2);
+    let always = buttons.get(1).map(|(_, bounds, _)| bounds.center()).expect("Always from");
+    cx.simulate_click(always, gpui::Modifiers::none());
+    wait_until(|| {
+        repaint(cx);
+        delivered(cx, editor.entity_id()).len() == 2
+    });
+    assert_eq!(crate::settings::load_from(&file).web_picture_hosts, ["127.0.0.1"]);
+    assert_eq!(server.count(), 2);
 }

@@ -137,6 +137,11 @@ pub enum Drag {
     Pan {
         last: Vec2,
     },
+    /// Dragging the background with alt draws a free line; what lies inside it is selected.
+    Lasso {
+        points: Vec<Vec2>,
+        before: Vec<String>,
+    },
     /// Dragging the background draws a box and selects what it touches.
     Select {
         start: Vec2,
@@ -174,6 +179,9 @@ pub enum Drag {
         side: Option<Side>,
         /// The card it began at, as it was then.
         rect: Rect,
+        /// Whether the pointer has left that card since: a drag that comes back to the side it began at is then a
+        /// loop there, where a press on a port and a click on it draw nothing.
+        left: bool,
         cursor: Vec2,
     },
     /// Pressing a link selects it; the view owns which links that is.
@@ -230,6 +238,23 @@ impl Drag {
             Self::Shape { square, .. } => *square = set.shift,
             Self::Draw { straight, .. } => *straight = set.shift,
             _ => {}
+        }
+    }
+
+    /// Turns a box into a lasso, for an alt drag on the empty board.
+    pub fn lasso(&mut self) -> bool {
+        let Self::Select { start, before, .. } = self else {
+            return false;
+        };
+        *self = Self::Lasso { points: vec![*start], before: std::mem::take(before) };
+        true
+    }
+
+    /// The free line a lasso drag has drawn, if any.
+    pub fn lasso_line(&self) -> Option<&[Vec2]> {
+        match self {
+            Self::Lasso { points, .. } => Some(points),
+            _ => None,
         }
     }
 
@@ -358,7 +383,7 @@ pub fn press(
         }
         Target::Port(id, side) => {
             let rect = doc.node(&id)?.rect();
-            Some(Drag::Connect { from: id, side: Some(side), rect, cursor: point })
+            Some(Drag::Connect { from: id, side: Some(side), rect, left: false, cursor: point })
         }
         Target::Resize(handle) => {
             let node = single(selected).and_then(|id| doc.node(id))?;
@@ -418,13 +443,13 @@ pub fn release(
         doc.keep_mind_width(id);
     }
     match drag {
-        Drag::Pan { .. } | Drag::Select { .. } | Drag::Shape { .. } | Drag::Draw { .. } => false,
+        Drag::Pan { .. } | Drag::Select { .. } | Drag::Lasso { .. } | Drag::Shape { .. } | Drag::Draw { .. } => false,
         Drag::Move { before, .. } | Drag::Resize { before, .. } | Drag::Erase { before, .. } => {
             commit(history, doc, before)
         }
-        Drag::Connect { from, side, .. } => {
+        Drag::Connect { from, side, left, .. } => {
             let world = camera.view_to_world(view, viewport);
-            connect(doc, history, &from, side, world, camera.zoom).is_some_and(|(_, made)| made)
+            connect(doc, history, &from, side, left, world, camera.zoom).is_some_and(|(_, made)| made)
         }
         Drag::Link(_) => false,
         Drag::LinkEnd { id, end, grab, before } => {
@@ -571,8 +596,16 @@ fn edit(doc: &mut CanvasDoc, drag: &mut Drag, world: Vec2) {
             // `resize_node` rounds and keeps the minimum size.
             doc.resize_node(id, rect);
         }
-        Drag::Connect { cursor, .. } => *cursor = world,
+        Drag::Connect { rect, left, cursor, .. } => {
+            *cursor = world;
+            *left |= !rect.contains(world);
+        }
         Drag::Select { cursor, .. } | Drag::Shape { cursor, .. } => *cursor = world,
+        Drag::Lasso { points, .. } => {
+            if points.last() != Some(&world) {
+                points.push(world);
+            }
+        }
         Drag::Draw { stroke, .. } => {
             if stroke.points.last() != Some(&world) {
                 stroke.points.push(world);
@@ -594,7 +627,7 @@ fn commit(history: &mut History, doc: &CanvasDoc, before: CanvasDoc) -> bool {
 /// A drag with the tool "Connect" from the card `id`: no side at its start.
 pub fn connect_from(doc: &CanvasDoc, id: &str, world: Vec2) -> Option<Drag> {
     let rect = doc.node(id)?.rect();
-    Some(Drag::Connect { from: id.to_owned(), side: None, rect, cursor: world })
+    Some(Drag::Connect { from: id.to_owned(), side: None, rect, left: false, cursor: world })
 }
 
 /// The card a link can begin or end at: the one under the pointer, and a drawing anywhere in its box, not only near
@@ -625,12 +658,23 @@ pub fn connect(
     history: &mut History,
     from: &str,
     side: Option<Side>,
+    left: bool,
     world: Vec2,
     zoom: f32,
 ) -> Option<(String, bool)> {
     let (to, to_side) = end_at(doc, world, zoom)?;
     if to == from {
-        return None;
+        // Let go at another port of the card it began at: a loop at those sides. Anywhere else on it: no link.
+        let (Some(from_side), Some(to_side)) = (side, to_side) else {
+            return None;
+        };
+        if from_side == to_side && !left {
+            return None;
+        }
+        let before = doc.clone();
+        let id = doc.add_loop(from, from_side, to_side)?;
+        history.record(&before);
+        return Some((id, true));
     }
     if let Some(id) = links::find(doc, from, &to) {
         return Some((id, false));
@@ -987,7 +1031,7 @@ mod tests {
         assert_eq!(end_at(&doc, Vec2::new(250.0, 30.0), 1.0), Some((two.clone(), None)));
         assert_eq!(end_at(&doc, Vec2::new(150.0, 30.0), 1.0), None);
 
-        let made = connect(&mut doc, &mut history, &one, None, Vec2::new(195.0, 50.0), 1.0);
+        let made = connect(&mut doc, &mut history, &one, None, false, Vec2::new(195.0, 50.0), 1.0);
         let Some((id, true)) = made else {
             panic!("a link is made: {made:?}");
         };
@@ -996,13 +1040,16 @@ mod tests {
         assert!(!link.is_branch(), "a link drawn by hand is an ordinary one");
 
         // The second link of the same two cards in that direction is the first.
-        let again = connect(&mut doc, &mut history, &one, Some(Side::Right), Vec2::new(250.0, 30.0), 1.0);
+        let again = connect(&mut doc, &mut history, &one, Some(Side::Right), false, Vec2::new(250.0, 30.0), 1.0);
         assert_eq!(again, Some((id, false)));
         assert_eq!(doc.edges.len(), 1);
         // The other way round is another link.
-        assert!(connect(&mut doc, &mut history, &two, None, Vec2::new(50.0, 50.0), 1.0).is_some_and(|(_, made)| made));
+        assert!(
+            connect(&mut doc, &mut history, &two, None, false, Vec2::new(50.0, 50.0), 1.0)
+                .is_some_and(|(_, made)| made)
+        );
         // On the card it began at: nothing.
-        assert_eq!(connect(&mut doc, &mut history, &one, None, Vec2::new(50.0, 50.0), 1.0), None);
+        assert_eq!(connect(&mut doc, &mut history, &one, None, false, Vec2::new(50.0, 50.0), 1.0), None);
         assert_eq!(doc.edges.len(), 2);
     }
 

@@ -60,6 +60,7 @@ sha2 = "0.11"
 tempfile = "3"
 tokio = { version = "1", features = ["net", "rt", "time"] }
 unicode-segmentation = "1.13.3"
+resvg = { version = "0.45.1", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 usvg = { version = "0.45", default-features = false }
 
 [dev-dependencies]

@@ -201,3 +201,28 @@ fn a_picture_svg_in_place_of_a_drawing_is_not_kept_and_not_replaced(cx: &mut Tes
     assert!(result.unwrap_err().contains("no recovery snapshot was taken"));
     assert_eq!(disk(&fixture, "d.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
 }
+
+#[gpui::test]
+fn the_background_picture_of_a_group_is_loaded_for_the_board(cx: &mut TestAppContext) {
+    let board = r#"{"nodes":[
+        {"id":"g","type":"group","x":0,"y":0,"width":400,"height":300,"background":"sky.svg","backgroundStyle":"repeat"}],"edges":[]}"#;
+    let sky = r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10" fill="#38f"/></svg>"##;
+    let fixture = Fixture::new(&[("board.canvas", board), ("sky.svg", sky)]);
+    let launch = Launch { open: vec!["board.canvas".into()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let ws = workspace(cx, &root);
+    repaint(cx);
+    let loaded = |cx: &TestAppContext| {
+        cx.read(|app| matches!(ws.read(app).tabs[0].file_images.0.get("sky.svg"), Some(State::Loaded(Ok(_)))))
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !loaded(cx) {
+        assert!(std::time::Instant::now() < deadline, "the background picture was not loaded");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        repaint(cx);
+    }
+    let view = cx.read(|app| ws.read(app).whiteboard_for_test().cloned()).unwrap();
+    view.update(cx, |view, cx| view.set_group_background("g", None, cx));
+    repaint(cx);
+    assert!(cx.read(|app| ws.read(app).tabs[0].file_images.0.is_empty()), "a picture no group shows is let go");
+}
