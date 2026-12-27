@@ -48,6 +48,7 @@ const EDGE_STEP: f32 = 8.0;
 pub enum SidebarEvent {
     /// A file row was clicked.
     Open(VaultPath),
+    DropFile(VaultPath, Point<Pixels>),
     BookmarkFiles(Vec<VaultPath>),
     OpenRight(VaultPath),
     NewNote,
@@ -660,10 +661,13 @@ impl Sidebar {
         cx.emit(SidebarEvent::Move { from: drag.path, into: drop.into });
     }
 
-    /// The release outside the sidebar: nothing moves.
-    fn released_outside(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.drag.take().is_some() {
-            cx.notify();
+    /// Releasing outside the tree never moves a file on disk. A document can accept a reference.
+    fn released_outside(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.take() else { return };
+        cx.notify();
+        // A fast drag can cross the edge before the tree receives a mouse move.
+        if !drag.is_dir && (event.position - drag.start).magnitude() > DRAG_THRESHOLD {
+            cx.emit(SidebarEvent::DropFile(drag.path, event.position));
         }
     }
 
@@ -1709,6 +1713,7 @@ mod ui_tests {
         let place = |path: &Option<VaultPath>| path.as_ref().map_or("-".to_owned(), |path| path.as_str().to_owned());
         match event {
             SidebarEvent::BookmarkFiles(paths) => format!("bookmark {} files", paths.len()),
+            SidebarEvent::DropFile(path, _) => format!("drop {}", path.as_str()),
             SidebarEvent::Open(path) => format!("open {}", path.as_str()),
             SidebarEvent::OpenRight(path) => format!("open {} to the right", path.as_str()),
             SidebarEvent::NewNote => "new note".to_owned(),

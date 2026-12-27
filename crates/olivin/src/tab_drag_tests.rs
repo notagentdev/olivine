@@ -526,3 +526,50 @@ fn a_second_view_dragged_onto_an_edge_of_its_own_group_changes_nothing(cx: &mut 
     }
     assert_eq!(active_path(cx, &ws).as_deref(), Some("a.md"));
 }
+
+#[gpui::test]
+fn tree_file_drop_on_a_strip_reuses_the_chosen_group(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "A"), ("b.md", "B"), ("c.md", "C")]);
+    let (ws, cx) = beside(cx, &fixture);
+    let from = row_of(cx, &ws, "b.md");
+    let to = bounds(cx, "group-1-tab-0-label").center();
+    drag_tab(cx, &from, to);
+    groups(cx, &ws, 1, &[&["b", "c"], &["a", "b"]]);
+    assert_eq!(text(cx, &ws).as_deref(), Some("B"));
+    assert_eq!(disk(&fixture, "b.md"), "B");
+}
+
+#[gpui::test]
+fn tree_file_drop_in_a_note_inserts_one_undoable_reference(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "Original"), ("b.md", "B")]);
+    let (ws, cx) = open(cx, &fixture, &["a"]);
+    let from = row_of(cx, &ws, "b.md");
+    let to = bounds(cx, "document").center();
+    drag_tab(cx, &from, to);
+    assert_eq!(text(cx, &ws).as_deref(), Some("Original[[b]]"));
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("a.md"));
+    keys(cx, "secondary-z");
+    assert_eq!(text(cx, &ws).as_deref(), Some("Original"));
+    assert_eq!(disk(&fixture, "b.md"), "B");
+}
+
+#[gpui::test]
+fn tree_file_drop_on_a_canvas_adds_a_card_without_moving_the_file(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("board.canvas", r#"{"nodes":[],"edges":[]}"#), ("b.md", "B")]);
+    let launch = Launch { open: vec!["board.canvas".to_owned()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let ws = workspace(cx, &root);
+    repaint(cx);
+    let from = row_of(cx, &ws, "b.md");
+    let to = bounds(cx, "document").center();
+    drag_tab(cx, &from, to);
+    let board = ws.read_with(cx, |ws, _| ws.whiteboard_for_test().unwrap().clone());
+    board.read_with(cx, |board, _| {
+        let nodes = &board.doc().nodes;
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes.first().and_then(|card| card.file.as_deref()), Some("b.md"));
+    });
+    keys(cx, "secondary-z");
+    assert!(board.read_with(cx, |board, _| board.doc().nodes.is_empty()));
+    assert_eq!(disk(&fixture, "b.md"), "B");
+}

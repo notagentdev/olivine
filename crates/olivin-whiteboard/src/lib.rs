@@ -621,6 +621,12 @@ impl WhiteboardView {
         self.begin_label_edit(id, window, cx);
     }
 
+    /// Place the card at a window position using the current pan and zoom.
+    pub fn drop_file(&mut self, file: String, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let world = self.camera().view_to_world(self.view_at(position), self.viewport());
+        self.add_file_card_at(file, world, cx);
+    }
+
     /// A file card for `file` with its middle at `at`, selected, as one undo
     /// step.
     pub fn add_file_card_at(&mut self, file: String, at: Vec2, cx: &mut Context<Self>) {

@@ -169,6 +169,15 @@ impl Editor {
         }
     }
 
+    /// Insert a link at the window position where the host released a file from the vault.
+    pub fn drop_link(&mut self, text: &str, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.is_input() || self.passages.is_child() || crate::reading::on(self.mode) {
+            return;
+        }
+        self.move_to(self.offset_for(position), cx);
+        self.insert(text, cx);
+    }
+
     pub(crate) fn drop_external(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_paths(paths.paths().to_vec(), window.mouse_position(), cx);
     }

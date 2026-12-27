@@ -257,6 +257,58 @@ impl TabDrag {
 }
 
 impl Workspace {
+    pub(super) fn drop_tree_file(
+        &mut self,
+        path: &olivin_core::VaultPath,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let strip =
+            self.tab_drag.strips.borrow().iter().find_map(|(group, _, bounds)| bounds.contains(&at).then_some(*group));
+        let document =
+            self.tab_drag.documents.borrow().iter().find_map(|(group, bounds)| bounds.contains(&at).then_some(*group));
+        let Some(group) = strip.or(document) else { return };
+        self.preview_close(cx);
+        self.focus_group(group, window, cx);
+        // A drag begins in the sidebar. Even within the focused group its
+        // document needs the keyboard back for the next edit or undo.
+        self.focus_active(window, cx);
+        if strip.is_none()
+            && let Some(tab) = self.groups.active(group).and_then(|index| self.tabs.get(index))
+        {
+            match &tab.kind {
+                super::TabKind::Canvas(board) => {
+                    board.update(cx, |board, cx| board.drop_file(path.as_str().to_owned(), at, cx));
+                    return;
+                }
+                super::TabKind::Note(editor) if editor.read(cx).mode() != olivin_editor::Mode::Reading => {
+                    let Some(note) = tab.path() else { return };
+                    let link = olivin_index::NewLink { embed: crate::embeds::picture(path), ..self.new_link() };
+                    let text = self.session.index().link_markup(path, note, &link);
+                    editor.update(cx, |editor, cx| editor.drop_link(&text, at, cx));
+                    return;
+                }
+                _ => {}
+            }
+        }
+        // A drop on a strip (or a read-only document) opens the file in that group.
+        let target = Target::File(path.clone());
+        if let Some(index) = self.index_in_group(group, &target) {
+            self.activate(index, window, cx);
+        } else if let Some(index) = self.index_of(&target) {
+            if path.kind() == olivin_core::FileKind::Note {
+                self.show_note_in_group(index, group, window, cx);
+            } else {
+                self.move_to_existing_group(index, group, None, window, cx);
+            }
+        } else {
+            self.open_path(path, window, cx);
+        }
+    }
+}
+
+impl Workspace {
     pub(super) fn drag_tab(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         if self.tab_drag.drag.is_none() {
             let source = if let Some((source, start)) = self.tab_drag.press {
