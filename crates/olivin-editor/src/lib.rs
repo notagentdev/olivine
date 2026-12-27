@@ -46,6 +46,9 @@ mod line_notes;
 mod math;
 #[cfg(test)]
 mod math_tests;
+mod occurrence;
+#[cfg(test)]
+mod occurrence_tests;
 mod options;
 #[cfg(test)]
 mod options_tests;
@@ -138,6 +141,7 @@ actions!(
         SelectDocStart,
         SelectDocEnd,
         SelectAll,
+        SelectNextOccurrence,
         Copy,
         Cut,
         Paste,
@@ -1700,6 +1704,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::doc_end))
             .on_action(cx.listener(Self::select_doc_end))
             .on_action(cx.listener(Self::select_all_key))
+            .on_action(cx.listener(Self::select_next_occurrence_key))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
@@ -2011,7 +2016,7 @@ mod ui_tests {
     }
 
     /// A one-line input field in its own window, bound, drawn once.
-    fn open_input<'a>(
+    pub(crate) fn open_input<'a>(
         source: &str,
         placeholder: &str,
         cx: &'a mut TestAppContext,

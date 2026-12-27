@@ -85,6 +85,8 @@ table! {
     ;;
     crate::find::OpenFind, "editor:open-search", "Search in the note", Some("secondary-f");
     crate::find::OpenReplace, "editor:open-search-replace", "Search and replace in the note", Some("secondary-h");
+    crate::SelectNextOccurrence, "editor:select-next-occurrence", "Select next occurrence",
+        Some("secondary-d");
     crate::fold::ToggleFold, "editor:toggle-fold", "Toggle fold on the current line", None;
     crate::fold::FoldMore, "editor:fold-more", "Fold more", None;
     crate::fold::FoldLess, "editor:fold-less", "Fold less", None;
