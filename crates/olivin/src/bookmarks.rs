@@ -20,7 +20,7 @@ use olivin_ui::{FONT_UI_SMALL, IconName, RADIUS_S, Theme, icon, icon_button, the
 use olivin_vault::{Entry, Vault};
 use serde_json::{Map, Value};
 
-use super::{PanelKind, Tab, Target, Workspace, composer};
+use super::{PanelKind, Target, Workspace, composer};
 use crate::graph_bar::GraphMode;
 use crate::named;
 use crate::sidebar::menu_at;
@@ -50,6 +50,7 @@ pub(super) enum Kind {
     File(VaultPath, Option<String>),
     Folder(VaultPath),
     Search(String),
+    Web(String),
     /// The graph of the vault.
     Graph,
     /// A list of bookmarks; they are the `items` of the `Bookmark` itself.
@@ -59,10 +60,19 @@ pub(super) enum Kind {
 }
 
 impl Kind {
+    fn web(address: &str) -> Option<Self> {
+        let url = reqwest::Url::parse(address).ok()?;
+        (matches!(url.scheme(), "http" | "https")
+            && url.has_host()
+            && url.username().is_empty()
+            && url.password().is_none())
+        .then(|| Self::Web(address.to_owned()))
+    }
+
     fn path(&self) -> Option<&VaultPath> {
         match self {
             Self::File(path, _) | Self::Folder(path) => Some(path),
-            Self::Search(_) | Self::Graph | Self::Group { .. } => None,
+            Self::Search(_) | Self::Web(_) | Self::Graph | Self::Group { .. } => None,
         }
     }
 
@@ -87,6 +97,7 @@ impl Kind {
             }
             Self::Folder(path) => file_name(path),
             Self::Search(query) => query.clone(),
+            Self::Web(url) => url.clone(),
             Self::Graph => "Graph".to_owned(),
             Self::Group { .. } => "Group".to_owned(),
         }
@@ -98,6 +109,7 @@ impl Kind {
             Self::File(..) => IconName::File,
             Self::Folder(_) | Self::Group { .. } => IconName::Folder,
             Self::Search(_) => IconName::Search,
+            Self::Web(_) => IconName::Globe,
             Self::Graph => IconName::RepoForked,
         }
     }
@@ -135,6 +147,7 @@ impl Bookmark {
             }
             "folder" => (Kind::Folder(VaultPath::new(text("path")?)?), &["path"]),
             "search" => (Kind::Search(text("query")?.to_owned()), &["query"]),
+            "url" => (Kind::web(text("url")?)?, &["url"]),
             "graph" => (Kind::Graph, &[]),
             // A group is known by its title: one without a title is an item this version keeps for
             // another and shows nothing of.
@@ -169,6 +182,7 @@ impl Bookmark {
             Kind::File(..) => "file",
             Kind::Folder(_) => "folder",
             Kind::Search(_) => "search",
+            Kind::Web(_) => "url",
             Kind::Graph => "graph",
             Kind::Group { .. } => "group",
         };
@@ -185,6 +199,9 @@ impl Bookmark {
             }
             Kind::Search(query) => {
                 map.insert("query".into(), query.as_str().into());
+            }
+            Kind::Web(url) => {
+                map.insert("url".into(), url.as_str().into());
             }
             Kind::Graph => {}
             Kind::Group { collapsed } => {
@@ -327,7 +344,7 @@ impl List {
                         moved = true;
                     }
                 }
-                Kind::Search(_) | Kind::Graph | Kind::Group { .. } => {}
+                Kind::Search(_) | Kind::Web(_) | Kind::Graph | Kind::Group { .. } => {}
             }
             moved |= Self::follow(&mut item.items, from, to);
         }
@@ -358,6 +375,8 @@ pub(super) enum BookmarksEvent {
     Gone(VaultPath),
     /// The button at the top: bookmark the active tab.
     AddActive,
+    AddWithTitle,
+    AddOpenFiles,
     /// The list changed: it is to be written.
     Changed,
 }
@@ -438,6 +457,8 @@ pub(super) struct BookmarksPanel {
     menu: Option<(Vec<usize>, Point<Pixels>)>,
     /// The bookmark whose name is a field.
     rename: Option<(Vec<usize>, Entity<Editor>)>,
+    /// An unsaved bookmark. Escape discards it without touching the file.
+    draft: Option<(Kind, Entity<Editor>)>,
     /// The bookmark the pointer holds.
     drag: Option<Drag>,
 }
@@ -462,6 +483,7 @@ impl BookmarksPanel {
             area: Rc::new(RefCell::new(Bounds::default())),
             menu: None,
             rename: None,
+            draft: None,
             drag: None,
         };
         panel.read_file();
@@ -544,13 +566,36 @@ impl BookmarksPanel {
 
     /// Bookmarks `kind`, unless it is bookmarked already.
     pub(super) fn add(&mut self, kind: Kind, cx: &mut Context<Self>) -> bool {
+        self.add_items([Bookmark::new(kind)], cx)
+    }
+
+    fn add_items(&mut self, items: impl IntoIterator<Item = Bookmark>, cx: &mut Context<Self>) -> bool {
         self.reload(cx);
-        if List::holds(&self.list.items, &kind) {
+        let before = self.list.items.len();
+        for item in items {
+            if !List::holds(&self.list.items, &item.kind) {
+                self.list.items.push(item);
+            }
+        }
+        if self.list.items.len() == before {
             return false;
         }
-        self.list.items.push(Bookmark::new(kind));
         self.changed(cx);
         true
+    }
+
+    fn begin_add(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::single_line(kind.name(), "Bookmark title", cx);
+            editor.select_all(cx);
+            editor
+        });
+        self.rename = None;
+        self.menu = None;
+        window.focus(&editor.focus_handle(cx));
+        window.prevent_default();
+        self.draft = Some((kind, editor));
+        cx.notify();
     }
 
     /// "Bookmark" and "Remove bookmark" of the file tree.
@@ -686,6 +731,23 @@ impl BookmarksPanel {
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
+            "enter" if self.draft.is_some() => {
+                let Some((kind, editor)) = self.draft.take() else { return };
+                let mut item = Bookmark::new(kind);
+                let title = editor.read(cx).text().trim();
+                if !title.is_empty() && title != item.kind.name() {
+                    item.title = Some(title.to_owned());
+                }
+                window.focus(&self.focus);
+                self.add_items([item], cx);
+                cx.notify();
+                cx.stop_propagation();
+            }
+            "escape" if self.draft.take().is_some() => {
+                window.focus(&self.focus);
+                cx.notify();
+                cx.stop_propagation();
+            }
             "enter" if self.rename.is_some() => {
                 self.commit_rename(window, cx);
                 cx.stop_propagation();
@@ -705,7 +767,7 @@ impl BookmarksPanel {
 
     /// A left press that the rename field did not take ends the rename.
     fn pressed(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.rename.take().is_some() {
+        if self.draft.take().is_some() || self.rename.take().is_some() {
             cx.notify();
         }
     }
@@ -918,18 +980,49 @@ impl Render for BookmarksPanel {
                     .justify_center()
                     .gap(px(BUTTON_GAP))
                     .h(px(TOOLBAR_HEIGHT))
-                    .child(
-                        icon_button("bookmarks-add", IconName::Add, cx)
-                            .debug_selector(|| "bookmarks-add".to_owned())
-                            .tooltip(tooltip("Bookmark the active tab"))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(BookmarksEvent::AddActive))),
-                    )
-                    .child(
-                        icon_button("bookmarks-add-group", IconName::NewFolder, cx)
-                            .debug_selector(|| "bookmarks-add-group".to_owned())
-                            .tooltip(tooltip("New bookmark group"))
-                            .on_click(cx.listener(|this, _, window, cx| this.add_group(window, cx))),
-                    ),
+                    .when_some(self.draft.as_ref(), |bar, (_, editor)| {
+                        bar.child(
+                            named(
+                                div()
+                                    .flex_1()
+                                    .mx(px(PADDING))
+                                    .h(px(ROW_HEIGHT))
+                                    .rounded(RADIUS_S)
+                                    .border_1()
+                                    .border_color(theme.accent)
+                                    .bg(theme.background),
+                                "bookmark-title",
+                            )
+                            .child(editor.clone())
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                        )
+                    })
+                    .when(self.draft.is_none(), |bar| {
+                        bar.child(
+                            icon_button("bookmarks-add", IconName::Add, cx)
+                                .debug_selector(|| "bookmarks-add".to_owned())
+                                .tooltip(tooltip("Bookmark the active tab"))
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(BookmarksEvent::AddActive))),
+                        )
+                        .child(
+                            icon_button("bookmarks-with-title", IconName::Edit, cx)
+                                .debug_selector(|| "bookmarks-with-title".to_owned())
+                                .tooltip(tooltip("Bookmark the active tab with a title"))
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(BookmarksEvent::AddWithTitle))),
+                        )
+                        .child(
+                            icon_button("bookmarks-open-files", IconName::Files, cx)
+                                .debug_selector(|| "bookmarks-open-files".to_owned())
+                                .tooltip(tooltip("Bookmark all open files"))
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(BookmarksEvent::AddOpenFiles))),
+                        )
+                        .child(
+                            icon_button("bookmarks-add-group", IconName::NewFolder, cx)
+                                .debug_selector(|| "bookmarks-add-group".to_owned())
+                                .tooltip(tooltip("New bookmark group"))
+                                .on_click(cx.listener(|this, _, window, cx| this.add_group(window, cx))),
+                        )
+                    }),
             )
             .child(body)
             .children(menu)
@@ -1080,6 +1173,7 @@ impl Workspace {
                     search.update(cx, |search, cx| search.set_query(query.clone(), cx));
                 }
             }
+            BookmarksEvent::Open(Kind::Web(url)) => self.show_web(url, window, cx),
             BookmarksEvent::Open(Kind::Graph) => {
                 self.graph_mode = GraphMode::Vault;
                 self.open_graph(window, cx);
@@ -1090,6 +1184,19 @@ impl Workspace {
                 self.report(format!("{} is not in the vault any more", path.file_name()), cx);
             }
             BookmarksEvent::AddActive => self.bookmark_active(cx),
+            BookmarksEvent::AddWithTitle => match self.active_bookmark() {
+                Ok(kind) => self.bookmarks.update(cx, |panel, cx| panel.begin_add(kind, window, cx)),
+                Err(error) => self.report(error, cx),
+            },
+            BookmarksEvent::AddOpenFiles => {
+                let files = self.tabs.iter().filter_map(|tab| match &tab.target {
+                    Target::File(path) => Some(Bookmark::new(Kind::File(path.clone(), None))),
+                    _ => None,
+                });
+                if !self.bookmarks.update(cx, |panel, cx| panel.add_items(files, cx)) {
+                    self.report("No new files to bookmark", cx);
+                }
+            }
             BookmarksEvent::Changed => {
                 let vault = self.session.vault();
                 match self.bookmarks.update(cx, |panel, _| panel.save(vault)) {
@@ -1120,25 +1227,22 @@ impl Workspace {
         }
     }
 
-    /// "Bookmark the active tab": the file it shows, or the graph.
-    pub(super) fn bookmark_active(&mut self, cx: &mut Context<Self>) {
-        let target = self.active.and_then(|index| self.tabs.get(index)).map(|Tab { target, .. }| target.clone());
-        match target {
-            Some(Target::File(path)) => self.bookmark(Kind::File(path, None), cx),
+    fn active_bookmark(&self) -> Result<Kind, &'static str> {
+        match self.active.and_then(|index| self.tabs.get(index)).map(|tab| &tab.target) {
+            Some(Target::File(path)) => Ok(Kind::File(path.clone(), None)),
+            Some(Target::Web(url)) => Kind::web(url).ok_or("Open a web page to bookmark it"),
             Some(Target::Graph) => match self.graph_mode {
-                GraphMode::Vault => self.bookmark(Kind::Graph, cx),
-                GraphMode::Note => self.report("The graph of a note cannot be bookmarked", cx),
+                GraphMode::Vault => Ok(Kind::Graph),
+                GraphMode::Note => Err("The graph of a note cannot be bookmarked"),
             },
-            Some(
-                Target::Empty
-                | Target::Web(_)
-                | Target::Panel(_)
-                | Target::Terminal(_)
-                | Target::Agent(_)
-                | Target::Tasks(_)
-                | Target::Git(_),
-            )
-            | None => self.report("Only a file can be bookmarked", cx),
+            _ => Err("Only a file, web page or vault graph can be bookmarked"),
+        }
+    }
+
+    pub(super) fn bookmark_active(&mut self, cx: &mut Context<Self>) {
+        match self.active_bookmark() {
+            Ok(kind) => self.bookmark(kind, cx),
+            Err(error) => self.report(error, cx),
         }
     }
 

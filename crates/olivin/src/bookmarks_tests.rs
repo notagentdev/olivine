@@ -658,7 +658,7 @@ fn missing_bookmark_targets_do_not_write_a_file(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[]);
     let (ws, cx) = open(cx, &fixture, &[]);
     for (command, message) in [
-        ("Bookmark the active tab", "Only a file can be bookmarked"),
+        ("Bookmark the active tab", "Only a file, web page or vault graph can be bookmarked"),
         ("Bookmark the current search", "There is no search to bookmark"),
         ("Bookmark heading under cursor", "No heading here"),
         ("Bookmark block under cursor", "There is no block at the caret"),
@@ -767,4 +767,81 @@ fn a_change_here_keeps_the_bookmarks_that_came_from_outside(cx: &mut TestAppCont
     repaint(cx);
     assert_eq!(disk(&fixture, FILE), conflict);
     assert!(status(cx, &ws).is_some_and(|status| status.starts_with("cannot save the bookmarks")));
+}
+
+#[gpui::test]
+fn bookmark_title_can_be_cancelled_before_writing_and_saved_on_enter(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (ws, cx) = open(cx, &fixture, &["a.md"]);
+    show(cx);
+    click(cx, "bookmarks-with-title");
+    repaint(cx);
+    bounds(cx, "bookmark-title");
+    cx.simulate_input("Discard this");
+    cx.simulate_keystrokes("escape");
+    repaint(cx);
+    assert!(items_missing(&fixture));
+    click(cx, "bookmarks-with-title");
+    repaint(cx);
+    cx.simulate_input("  A title  ");
+    assert!(items_missing(&fixture));
+    cx.simulate_keystrokes("enter");
+    repaint(cx);
+    assert_eq!(names(cx, &ws), ["A title"]);
+    assert_eq!(items(&fixture), [json!({"type": "file", "path": "a.md", "title": "A title"})]);
+}
+
+#[gpui::test]
+fn bookmark_open_files_keeps_existing_groups_and_skips_duplicates(cx: &mut TestAppContext) {
+    let group = json!({"type":"group","title":"Kept","items":[{"type":"file","path":"a.md","title":"Custom"}]});
+    let fixture = seed(&[("a.md", "a"), ("b.md", "b"), ("c.md", "c")], json!({"items":[group]}));
+    let (ws, cx) = open(cx, &fixture, &["a.md", "b.md", "c.md"]);
+    show(cx);
+    for _ in 0..2 {
+        click(cx, "bookmarks-open-files");
+        repaint(cx);
+        assert_eq!(
+            items(&fixture),
+            [group.clone(), json!({"type":"file","path":"b.md"}), json!({"type":"file","path":"c.md"})]
+        );
+    }
+    assert_eq!(status(cx, &ws).as_deref(), Some("No new files to bookmark"));
+}
+
+#[gpui::test]
+fn bookmark_web_page_saves_the_address_and_a_click_reopens_it(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("note.md", "body")]);
+    let (ws, cx) = open(cx, &fixture, &["note.md"]);
+    run(cx, "Web viewer: Open");
+    cx.simulate_input("example.com");
+    cx.simulate_keystrokes("enter");
+    repaint(cx);
+    show(cx);
+    click(cx, "bookmarks-add");
+    repaint(cx);
+    assert_eq!(items(&fixture), [json!({"type":"url","url":"https://example.com"})]);
+    click(cx, "tab-0-label");
+    repaint(cx);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("note.md"));
+    click(cx, "bookmark-row-0");
+    repaint(cx);
+    assert_eq!(active_path(cx, &ws), None);
+    assert_eq!(titles(cx, &ws), ["note", "example.com"]);
+}
+
+#[gpui::test]
+fn bookmark_web_page_only_opens_http_and_preserves_unrecognized_items(cx: &mut TestAppContext) {
+    let unknown = json!({"type":"url","url":"javascript:alert(1)"});
+    let private = json!({"type":"url","url":"https://user:password@example.org/"});
+    let url = json!({"type":"url","url":"https://example.org/help#start","title":"Help","custom":4});
+    let fixture = seed(&[("a.md", "one")], json!({"items":[url,unknown,private]}));
+    let (ws, cx) = open(cx, &fixture, &["a.md"]);
+    show(cx);
+    assert_eq!(names(cx, &ws), ["Help"]);
+    click(cx, "bookmarks-add");
+    repaint(cx);
+    assert_eq!(items(&fixture), [url, json!({"type":"file","path":"a.md"}), unknown, private]);
+    click(cx, "bookmark-row-0");
+    repaint(cx);
+    assert_eq!(titles(cx, &ws), ["a", "example.org"]);
 }
