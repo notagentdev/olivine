@@ -713,7 +713,8 @@ impl Render for SearchPanel {
                         // not a flex item, so nothing else gives it one.
                         uniform_list("search-rows", visible.len(), move |range: Range<usize>, window, _| {
                             let width = drawn_width(&place, window);
-                            rows_in_range(&rows, &visible, range, marked, &folded, &entity, width, &row_theme)
+                            let shown = range.filter_map(|index| Some((index, rows.get(*visible.get(index)?)?)));
+                            rows_in_range(shown, marked, &folded, &entity, width, &row_theme)
                         })
                         .track_scroll(scroll)
                         .h_full(),
@@ -958,20 +959,17 @@ pub(crate) fn drawn_width(scroll: &UniformListScrollHandle, window: &Window) -> 
     if width > px(0.) { width } else { window.viewport_size().width }
 }
 
-/// The elements for `range` of the list: only what the list shows.
-fn rows_in_range(
-    rows: &Rc<Vec<Row>>,
-    visible: &Rc<Vec<usize>>,
-    range: Range<usize>,
+/// The elements for the rows the list shows, each with its place in the list.
+fn rows_in_range<'a>(
+    shown: impl Iterator<Item = (usize, &'a Row)>,
     marked: Option<usize>,
     folded: &BTreeSet<VaultPath>,
     panel: &WeakEntity<SearchPanel>,
     width: Pixels,
     theme: &Theme,
 ) -> Vec<Stateful<Div>> {
-    range
-        .filter_map(|index| {
-            let row = visible.get(index).and_then(|row| rows.get(*row))?;
+    shown
+        .map(|(index, row)| {
             let entity = panel.clone();
             let mut element = named(
                 div()
@@ -1019,7 +1017,7 @@ fn rows_in_range(
                         .when_some(whole_line(&parts, width), |row, line| row.tooltip(line))
                 }
             };
-            Some(element)
+            element
         })
         .collect()
 }
