@@ -13,10 +13,11 @@ use gpui::{
     ScrollHandle, ScrollStrategy, SharedString, Stateful, Subscription, UniformListScrollHandle, Window, actions,
     deferred, div, point, prelude::*, px, uniform_list,
 };
+use olivin_agents::{DiffLine, diff};
 use olivin_canvas::CanvasDoc;
 use olivin_core::{Edit, FileKind, VaultPath};
 use olivin_editor::{Editor, EditorEvent};
-use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, IconName, RADIUS_M, RADIUS_S, Theme, icon, icon_button, theme};
+use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, Hue, IconName, RADIUS_M, RADIUS_S, Theme, icon, icon_button, theme};
 use olivin_vault::{Snapshot, Snapshots, VaultError, VaultEvent, format, moment_at};
 
 use crate::named;
@@ -32,6 +33,8 @@ const MONOSPACE: &str = if cfg!(target_os = "macos") {
 } else {
     "DejaVu Sans Mono"
 };
+/// Unchanged lines kept around each change, as in the agent diff.
+const DIFF_CONTEXT: usize = 3;
 
 actions!(recovery, [CloseRecovery]);
 
@@ -459,6 +462,22 @@ impl From<Snapshot> for SnapshotRow {
     }
 }
 
+/// The difference between two versions of the chosen note, older one first.
+struct Changes {
+    older: SharedString,
+    newer: SharedString,
+    lines: Vec<DiffLine>,
+    added: usize,
+    removed: usize,
+}
+
+/// Comparing the chosen version with one other version of the same note.
+struct Compare {
+    /// The other version; `None` until there is one to compare with.
+    other: Option<u64>,
+    changes: Option<Rc<Changes>>,
+}
+
 enum RecoveryEvent {
     Close,
     Error(String),
@@ -479,11 +498,14 @@ pub(crate) struct RecoveryView {
     code_font: Option<SharedString>,
     loading: bool,
     restoring: bool,
+    compare: Option<Compare>,
     selection_job: usize,
     filter_job: usize,
+    compare_job: usize,
     note_scroll: UniformListScrollHandle,
     snapshot_scroll: UniformListScrollHandle,
     text_scroll: ScrollHandle,
+    diff_scroll: UniformListScrollHandle,
     _changed: Subscription,
 }
 
@@ -541,11 +563,14 @@ impl RecoveryView {
             bytes: None,
             code_font,
             restoring: false,
+            compare: None,
             selection_job: 0,
             filter_job: 0,
+            compare_job: 0,
             note_scroll: UniformListScrollHandle::new(),
             snapshot_scroll: UniformListScrollHandle::new(),
             text_scroll: ScrollHandle::new(),
+            diff_scroll: UniformListScrollHandle::new(),
             _changed: changed,
         }
     }
@@ -590,6 +615,8 @@ impl RecoveryView {
         self.taken = None;
         self.text = None;
         self.bytes = None;
+        self.compare = None;
+        self.compare_job += 1;
         self.selection_job += 1;
         let job = self.selection_job;
         let receive = queue.run(move |store| Ok(store.of(&path)?.into_iter().map(SnapshotRow::from).collect()));
@@ -649,6 +676,105 @@ impl RecoveryView {
         cx.notify();
     }
 
+    /// A click on a version: the other side of a comparison, or the previewed version.
+    fn pick_snapshot(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
+        if self.compare.is_some() {
+            self.choose_other(snapshot.taken, cx);
+        } else {
+            self.select_snapshot(snapshot, cx);
+        }
+    }
+
+    /// Starts comparing with the neighbour of the chosen version, or stops comparing.
+    fn toggle_compare(&mut self, cx: &mut Context<Self>) {
+        if self.restoring {
+            return;
+        }
+        if self.compare.is_some() {
+            self.compare = None;
+            self.compare_job += 1;
+            cx.notify();
+            return;
+        }
+        if self.text.is_none() || self.snapshots.len() < 2 {
+            return;
+        }
+        self.compare = Some(Compare { other: None, changes: None });
+        let neighbour = self.taken.and_then(|chosen| {
+            let index = self.snapshots.iter().position(|row| row.snapshot.taken == chosen)?;
+            index
+                .checked_add(1)
+                .and_then(|next| self.snapshots.get(next))
+                .or_else(|| index.checked_sub(1).and_then(|previous| self.snapshots.get(previous)))
+                .map(|row| row.snapshot.taken)
+        });
+        match neighbour {
+            Some(taken) => self.choose_other(taken, cx),
+            None => cx.notify(),
+        }
+    }
+
+    /// Compares the chosen version with `taken`, whichever of the two is older.
+    fn choose_other(&mut self, taken: u64, cx: &mut Context<Self>) {
+        if self.restoring || self.compare.is_none() || self.taken == Some(taken) {
+            return;
+        }
+        if let Some(compare) = self.compare.as_mut() {
+            compare.other = Some(taken);
+            compare.changes = None;
+        }
+        self.diff_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.load_compare(cx);
+        cx.notify();
+    }
+
+    /// Reads both versions in the worker and diffs them, older to newer.
+    fn load_compare(&mut self, cx: &mut Context<Self>) {
+        let Some(queue) = &self.queue else { return };
+        let Some(other) = self.compare.as_ref().and_then(|compare| compare.other) else { return };
+        let Some(chosen) = self.taken else { return };
+        let (older, newer) = (chosen.min(other), chosen.max(other));
+        let Some(older_row) = self.snapshots.iter().find(|row| row.snapshot.taken == older) else { return };
+        let Some(newer_row) = self.snapshots.iter().find(|row| row.snapshot.taken == newer) else { return };
+        let (older_snapshot, newer_snapshot) = (older_row.snapshot.clone(), newer_row.snapshot.clone());
+        let (older_date, newer_date) = (older_row.date.clone(), newer_row.date.clone());
+        self.compare_job += 1;
+        let job = self.compare_job;
+        let receive = queue.run(move |store| -> Result<(String, String), VaultError> {
+            let older_text = store.text(&older_snapshot)?;
+            let newer_text = store.text(&newer_snapshot)?;
+            Ok((older_text, newer_text))
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(result) = receive.recv().await else { return };
+            let result = match result {
+                Ok((older, newer)) => Ok(cx
+                    .background_executor()
+                    .spawn(async move {
+                        let lines = diff(&older, &newer, DIFF_CONTEXT);
+                        let (added, removed) = change_counts(&lines);
+                        (lines, added, removed)
+                    })
+                    .await),
+                Err(error) => Err(error),
+            };
+            let _ = this.update(cx, |this, cx| {
+                if job != this.compare_job {
+                    return;
+                }
+                match result {
+                    Ok((lines, added, removed)) => {
+                        let changes = Changes { older: older_date, newer: newer_date, lines, added, removed };
+                        this.compare = Some(Compare { other: Some(other), changes: Some(Rc::new(changes)) });
+                    }
+                    Err(error) => cx.emit(RecoveryEvent::Error(format!("cannot read a version to compare: {error}"))),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn set_restoring(&mut self, restoring: bool, cx: &mut Context<Self>) {
         self.restoring = restoring;
         cx.notify();
@@ -682,6 +808,7 @@ impl RecoveryView {
 
     fn snapshots_list(&self, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
         let (snapshots, taken) = (self.snapshots.clone(), self.taken);
+        let other = self.compare.as_ref().and_then(|compare| compare.other);
         let (theme, view) = (theme.clone(), cx.weak_entity());
         uniform_list("recovery-snapshots", snapshots.len(), move |range: Range<usize>, _, _| {
             range
@@ -691,6 +818,7 @@ impl RecoveryView {
                     let view = view.clone();
                     Some(
                         row(format!("recovery-time-{}", snapshot.taken), taken == Some(snapshot.taken), &theme)
+                            .when(other == Some(snapshot.taken), |row| row.bg(theme.control))
                             .child(row_data.date.clone())
                             .child(
                                 div()
@@ -699,7 +827,7 @@ impl RecoveryView {
                                     .child(row_data.size.clone()),
                             )
                             .on_click(move |_, _, cx| {
-                                let _ = view.update(cx, |view, cx| view.select_snapshot(snapshot.clone(), cx));
+                                let _ = view.update(cx, |view, cx| view.pick_snapshot(snapshot.clone(), cx));
                             }),
                     )
                 })
@@ -708,6 +836,114 @@ impl RecoveryView {
         .track_scroll(self.snapshot_scroll.clone())
         .h_full()
     }
+
+    fn preview(&self) -> Div {
+        div()
+            .relative()
+            .flex_1()
+            .min_w(px(0.))
+            .overflow_hidden()
+            .child(
+                named(div(), "recovery-preview")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.text_scroll)
+                    .p(px(16.))
+                    .pr(px(40.))
+                    .font_family(self.code_font.clone().unwrap_or_else(|| MONOSPACE.into()))
+                    .children(self.text.clone()),
+            )
+            .child(olivin_ui::scrollbar("recovery-preview-bar", gpui::Axis::Vertical, &self.text_scroll))
+    }
+
+    fn diff_view(&self, theme: &Theme) -> Div {
+        let changes = self.compare.as_ref().and_then(|compare| compare.changes.clone());
+        let Some(changes) = changes else {
+            return div().relative().flex().flex_col().flex_1().min_w(px(0.)).overflow_hidden().child(
+                named(div(), "recovery-compare-hint")
+                    .flex()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .text_color(theme.text_faint)
+                    .child("Pick another version to compare"),
+            );
+        };
+        let view = div().relative().flex().flex_col().flex_1().min_w(px(0.)).overflow_hidden().child(
+            named(div(), "recovery-diff-header")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_2()
+                .px(px(12.))
+                .py(px(6.))
+                .text_size(FONT_UI_SMALLER)
+                .text_color(theme.text_muted)
+                .child(div().text_color(theme.text_faint).child("older"))
+                .child(changes.older.clone())
+                .child(div().text_color(theme.text_faint).child("\u{2192}"))
+                .child(div().text_color(theme.text_faint).child("newer"))
+                .child(changes.newer.clone())
+                .child(div().flex_1())
+                .child(div().text_color(theme.success).child(format!("+{}", changes.added)))
+                .child(div().text_color(theme.error).child(format!("\u{2212}{}", changes.removed))),
+        );
+        if changes.added == 0 && changes.removed == 0 {
+            return view.child(
+                named(div(), "recovery-versions-equal")
+                    .flex_1()
+                    .px(px(12.))
+                    .py(px(8.))
+                    .text_color(theme.text_faint)
+                    .child("These versions are the same"),
+            );
+        }
+        view.child(
+            named(div(), "recovery-diff-view")
+                .relative()
+                .flex_1()
+                .overflow_hidden()
+                .font_family(self.code_font.clone().unwrap_or_else(|| MONOSPACE.into()))
+                .text_size(px(12.))
+                .child(self.diff_list(theme))
+                .child(olivin_ui::scrollbar("recovery-diff-bar", gpui::Axis::Vertical, &self.diff_scroll)),
+        )
+    }
+
+    fn diff_list(&self, theme: &Theme) -> impl IntoElement {
+        let changes = self.compare.as_ref().and_then(|compare| compare.changes.clone());
+        let count = changes.as_ref().map_or(0, |changes| changes.lines.len());
+        let (theme, scroll) = (theme.clone(), self.diff_scroll.clone());
+        uniform_list("recovery-diff", count, move |range: Range<usize>, _, _| {
+            range
+                .filter_map(|index| {
+                    let changes = changes.clone()?;
+                    let line = changes.lines.get(index)?;
+                    let row = div().h(px(18.)).px(px(8.)).whitespace_nowrap().overflow_hidden();
+                    Some(match line {
+                        DiffLine::Same(text) => row.child(format!("  {text}")),
+                        DiffLine::Added(text) => row.bg(theme.hue(Hue::Green).opacity(0.13)).child(format!("+ {text}")),
+                        DiffLine::Removed(text) => {
+                            row.bg(theme.hue(Hue::Red).opacity(0.13)).child(format!("\u{2212} {text}"))
+                        }
+                        DiffLine::Gap(lines) => {
+                            row.text_color(theme.text_faint).child(format!("\u{2026} {lines} lines"))
+                        }
+                    })
+                })
+                .collect()
+        })
+        .track_scroll(scroll)
+        .h_full()
+    }
+}
+
+fn change_counts(lines: &[DiffLine]) -> (usize, usize) {
+    lines.iter().fold((0, 0), |(added, removed), line| match line {
+        DiffLine::Added(_) => (added + 1, removed),
+        DiffLine::Removed(_) => (added, removed + 1),
+        _ => (added, removed),
+    })
 }
 
 fn row(id: String, selected: bool, theme: &Theme) -> Stateful<Div> {
@@ -745,6 +981,8 @@ impl Render for RecoveryView {
         let has_text = self.text.is_some();
         let has_bytes = self.bytes.is_some();
         let ready = (has_text || has_bytes) && !self.restoring;
+        let comparing = self.compare.is_some();
+        let can_compare = !self.restoring && (comparing || (has_text && self.snapshots.len() > 1));
         let close = |_: &mut Self, _: &_, _: &mut Window, cx: &mut Context<Self>| cx.emit(RecoveryEvent::Close);
         let mut panel = named(div(), "file-recovery")
             .key_context(CONTEXT)
@@ -826,18 +1064,7 @@ impl Render for RecoveryView {
                     .flex_col()
                     .flex_1()
                     .min_w(px(0.))
-                    .child(
-                        named(div(), "recovery-preview")
-                            .flex_1()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.text_scroll)
-                            .p(px(16.))
-                            .pr(px(40.))
-                            .font_family(self.code_font.clone().unwrap_or_else(|| MONOSPACE.into()))
-                            .children(self.text.clone()),
-                    )
-                    .relative()
-                    .child(olivin_ui::scrollbar("recovery-preview-bar", gpui::Axis::Vertical, &self.text_scroll))
+                    .child(if self.compare.is_some() { self.diff_view(&theme) } else { self.preview() })
                     .child(
                         div()
                             .h(px(44.))
@@ -849,6 +1076,15 @@ impl Render for RecoveryView {
                             .gap_2()
                             .border_t_1()
                             .border_color(theme.border)
+                            .child(
+                                button(
+                                    "recovery-compare",
+                                    if comparing { "Stop comparing" } else { "Compare" },
+                                    can_compare,
+                                    &theme,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_compare(cx))),
+                            )
                             .child(button("recovery-copy", "Copy", has_text, &theme).on_click(cx.listener(
                                 |this, _, _, cx| {
                                     if let Some(text) = &this.text {
@@ -937,6 +1173,41 @@ impl RecoveryView {
 
     pub(crate) fn preview_offset_for_test(&self) -> gpui::Pixels {
         self.text_scroll.offset().y
+    }
+
+    pub(crate) fn comparing_for_test(&self) -> bool {
+        self.compare.is_some()
+    }
+
+    pub(crate) fn compare_other_for_test(&self) -> Option<u64> {
+        self.compare.as_ref().and_then(|compare| compare.other)
+    }
+
+    pub(crate) fn compare_for_test(&self) -> Option<(SharedString, SharedString, Vec<String>)> {
+        let changes = self.compare.as_ref()?.changes.as_ref()?;
+        let lines = changes
+            .lines
+            .iter()
+            .map(|line| match line {
+                DiffLine::Same(text) => format!("  {text}"),
+                DiffLine::Added(text) => format!("+ {text}"),
+                DiffLine::Removed(text) => format!("\u{2212} {text}"),
+                DiffLine::Gap(count) => format!("\u{2026} {count} lines"),
+            })
+            .collect();
+        Some((changes.older.clone(), changes.newer.clone(), lines))
+    }
+
+    pub(crate) fn diff_counts_for_test(&self) -> Option<(usize, usize)> {
+        self.compare.as_ref()?.changes.as_ref().map(|changes| (changes.added, changes.removed))
+    }
+
+    pub(crate) fn diff_offset_for_test(&self) -> gpui::Pixels {
+        self.diff_scroll.0.borrow().base_handle.offset().y
+    }
+
+    pub(crate) fn diff_is_scrollable_for_test(&self) -> bool {
+        self.diff_scroll.is_scrollable()
     }
 }
 

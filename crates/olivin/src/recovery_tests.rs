@@ -522,3 +522,199 @@ fn saving_with_a_large_recovery_store_does_not_wait_for_it(cx: &mut TestAppConte
     repaint(cx);
     assert_eq!(history(&store, "note-0.md").first(), Some(&(NOW, original)));
 }
+
+fn compare(cx: &TestAppContext, view: &Entity<RecoveryView>) -> Option<(String, String, Vec<String>)> {
+    cx.read(|app| {
+        view.read(app).compare_for_test().map(|(older, newer, lines)| (older.to_string(), newer.to_string(), lines))
+    })
+}
+
+fn comparing(cx: &TestAppContext, view: &Entity<RecoveryView>) -> bool {
+    cx.read(|app| view.read(app).comparing_for_test())
+}
+
+#[gpui::test]
+fn comparing_shows_the_changes_from_the_older_version_to_the_newer(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "current")]);
+    let store = copies(&fixture);
+    seed(&store, "a.md", NOW - 30, "alpha\nbeta\ngamma\n");
+    seed(&store, "a.md", NOW - 20, "alpha\nBETA\ngamma\n");
+    seed(&store, "a.md", NOW - 10, "alpha\nBETA\ngamma\ndelta\n");
+    let (workspace, cx) = launch(cx, &fixture, &["a.md"]);
+    let view = open_recovery(cx, &workspace);
+    assert_eq!(selected(cx, &view).0.as_deref(), Some("a.md"));
+    assert!(!comparing(cx, &view));
+
+    click_on(cx, "recovery-compare");
+    assert!(comparing(cx, &view));
+    assert_eq!(cx.read(|app| view.read(app).compare_other_for_test()), Some(NOW - 20));
+    // The newest version is the chosen one, so the diff runs older to newer.
+    let older = format(&moment_at(NOW - 20), "YYYY-MM-DD HH:mm");
+    let newer = format(&moment_at(NOW - 10), "YYYY-MM-DD HH:mm");
+    let (shown_older, shown_newer, lines) = compare(cx, &view).expect("the versions were compared");
+    assert_eq!((shown_older.as_str(), shown_newer.as_str()), (older.as_str(), newer.as_str()));
+    assert_eq!(lines, ["  alpha", "  BETA", "  gamma", "+ delta"]);
+    assert_eq!(cx.read(|app| view.read(app).diff_counts_for_test()), Some((1, 0)));
+    bounds(cx, "recovery-diff-header");
+    bounds(cx, "recovery-diff-view");
+
+    // Comparing only reads: neither the note nor its snapshots change.
+    assert_eq!(disk(&fixture, "a.md"), "current");
+    assert_eq!(history(&store, "a.md").len(), 3);
+    assert_eq!(selected(cx, &view).1.as_deref(), Some("alpha\nBETA\ngamma\ndelta\n"));
+
+    click_on(cx, "recovery-compare");
+    assert!(!comparing(cx, &view));
+    assert_eq!(compare(cx, &view), None);
+}
+
+#[gpui::test]
+fn choosing_another_version_replaces_the_other_side_and_keeps_the_older_first(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "current")]);
+    let store = copies(&fixture);
+    seed(&store, "a.md", NOW - 30, "alpha\nbeta\ngamma\n");
+    seed(&store, "a.md", NOW - 20, "alpha\nBETA\ngamma\n");
+    seed(&store, "a.md", NOW - 10, "alpha\nBETA\ngamma\ndelta\n");
+    let (workspace, cx) = launch(cx, &fixture, &["a.md"]);
+    let view = open_recovery(cx, &workspace);
+    click_on(cx, "recovery-compare");
+
+    click_on(cx, &format!("recovery-time-{}", NOW - 30));
+    assert_eq!(cx.read(|app| view.read(app).compare_other_for_test()), Some(NOW - 30));
+    let older = format(&moment_at(NOW - 30), "YYYY-MM-DD HH:mm");
+    let newer = format(&moment_at(NOW - 10), "YYYY-MM-DD HH:mm");
+    let (shown_older, shown_newer, lines) = compare(cx, &view).expect("the versions were compared");
+    assert_eq!((shown_older.as_str(), shown_newer.as_str()), (older.as_str(), newer.as_str()));
+    assert!(lines.contains(&"\u{2212} beta".to_owned()), "{lines:?}");
+    assert!(lines.contains(&"+ BETA".to_owned()), "{lines:?}");
+    assert!(lines.contains(&"+ delta".to_owned()), "{lines:?}");
+
+    // Picking the chosen version itself changes nothing.
+    click_on(cx, &format!("recovery-time-{}", NOW - 10));
+    assert_eq!(cx.read(|app| view.read(app).compare_other_for_test()), Some(NOW - 30));
+    assert_eq!(selected(cx, &view).1.as_deref(), Some("alpha\nBETA\ngamma\ndelta\n"));
+}
+
+#[gpui::test]
+fn versions_that_differ_only_in_line_endings_are_the_same(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "current")]);
+    let store = copies(&fixture);
+    seed(&store, "a.md", NOW - 20, "same\nsecond\n");
+    seed(&store, "a.md", NOW - 10, "same\r\nsecond\r\n");
+    let (workspace, cx) = launch(cx, &fixture, &["a.md"]);
+    let view = open_recovery(cx, &workspace);
+    click_on(cx, "recovery-compare");
+    assert_eq!(cx.read(|app| view.read(app).diff_counts_for_test()), Some((0, 0)));
+    bounds(cx, "recovery-versions-equal");
+}
+
+#[gpui::test]
+fn an_empty_version_compares_as_all_added(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "current")]);
+    let store = copies(&fixture);
+    seed(&store, "a.md", NOW - 20, "");
+    seed(&store, "a.md", NOW - 10, "one\ntwo\n");
+    let (workspace, cx) = launch(cx, &fixture, &["a.md"]);
+    let view = open_recovery(cx, &workspace);
+    click_on(cx, "recovery-compare");
+    assert_eq!(cx.read(|app| view.read(app).diff_counts_for_test()), Some((2, 0)));
+    let (_, _, lines) = compare(cx, &view).expect("the versions were compared");
+    assert_eq!(lines, ["+ one", "+ two"]);
+    assert_eq!(disk(&fixture, "a.md"), "current");
+}
+
+#[gpui::test]
+fn comparing_needs_two_versions(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "current")]);
+    let store = copies(&fixture);
+    seed(&store, "a.md", NOW, "only");
+    let (workspace, cx) = launch(cx, &fixture, &["a.md"]);
+    let view = open_recovery(cx, &workspace);
+    click_on(cx, "recovery-compare");
+    assert!(!comparing(cx, &view));
+    assert_eq!(compare(cx, &view), None);
+}
+
+#[gpui::test]
+fn a_version_that_cannot_be_read_reports_an_error(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "current")]);
+    let store = copies(&fixture);
+    seed(&store, "a.md", NOW - 20, "one\n");
+    seed(&store, "a.md", NOW - 10, "two\n");
+    let (workspace, cx) = launch(cx, &fixture, &["a.md"]);
+    let view = open_recovery(cx, &workspace);
+    // The versions disappear after the list was read, before the comparison reads them.
+    fs::remove_dir_all(fixture.dir.path().join("copies")).unwrap();
+    click_on(cx, "recovery-compare");
+    let message = status(cx, &workspace).expect("the failure was reported");
+    assert!(message.starts_with("File recovery: cannot read a version to compare"), "{message}");
+    assert!(comparing(cx, &view));
+    assert_eq!(compare(cx, &view), None);
+    bounds(cx, "recovery-compare-hint");
+}
+
+#[gpui::test]
+fn switching_notes_clears_the_comparison(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "in a"), ("b.md", "in b")]);
+    let store = copies(&fixture);
+    for note in ["a.md", "b.md"] {
+        seed(&store, note, NOW - 20, "one\n");
+        seed(&store, note, NOW - 10, "two\n");
+    }
+    let (workspace, cx) = launch(cx, &fixture, &["a.md"]);
+    let view = open_recovery(cx, &workspace);
+    click_on(cx, "recovery-compare");
+    assert!(comparing(cx, &view));
+    click_on(cx, "recovery-note-b.md");
+    assert_eq!(selected(cx, &view).0.as_deref(), Some("b.md"));
+    assert!(!comparing(cx, &view));
+    assert_eq!(compare(cx, &view), None);
+}
+
+#[gpui::test]
+fn a_comparison_still_running_when_the_note_changes_never_lands(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "in a"), ("b.md", "in b")]);
+    let store = copies(&fixture);
+    for note in ["a.md", "b.md"] {
+        seed(&store, note, NOW - 20, "one\n");
+        seed(&store, note, NOW - 10, "two\n");
+    }
+    let (workspace, cx) = launch(cx, &fixture, &["a.md"]);
+    let view = open_recovery(cx, &workspace);
+    // Start the diff without letting it finish, then change the note under it.
+    click(cx, "recovery-compare");
+    click(cx, "recovery-note-b.md");
+    repaint(cx);
+    repaint(cx);
+    assert!(shown(cx, &workspace).is_some());
+    assert_eq!(selected(cx, &view).0.as_deref(), Some("b.md"));
+    assert!(!comparing(cx, &view));
+    assert_eq!(compare(cx, &view), None);
+}
+
+#[gpui::test]
+fn the_comparison_scrolls_through_many_changes(cx: &mut TestAppContext) {
+    let old: String = (0..400).map(|line| format!("line {line}\n")).collect();
+    let new: String = (0..400)
+        .map(|line| if line % 5 == 0 { format!("changed {line}\n") } else { format!("line {line}\n") })
+        .collect();
+    let fixture = Fixture::new(&[("a.md", "current")]);
+    let store = copies(&fixture);
+    seed(&store, "a.md", NOW - 20, &old);
+    seed(&store, "a.md", NOW - 10, &new);
+    let (workspace, cx) = launch(cx, &fixture, &["a.md"]);
+    let view = open_recovery(cx, &workspace);
+    click_on(cx, "recovery-compare");
+    let viewport = bounds(cx, "recovery-diff-view");
+    assert!(cx.read(|app| view.read(app).diff_is_scrollable_for_test()));
+    assert_eq!(cx.read(|app| view.read(app).diff_offset_for_test()), px(0.));
+    cx.simulate_event(ScrollWheelEvent {
+        position: viewport.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-240.))),
+        modifiers: Modifiers::none(),
+        touch_phase: TouchPhase::Moved,
+    });
+    repaint(cx);
+    let after_wheel = cx.read(|app| view.read(app).diff_offset_for_test());
+    assert!(after_wheel < px(0.), "the wheel did not move the diff: {after_wheel:?}");
+}
