@@ -47,6 +47,7 @@
 //!   finished until it is played again or seeks back.
 
 mod flac;
+mod id3;
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
@@ -612,6 +613,7 @@ pub(crate) struct Player {
 pub(crate) struct Decoded(Wave);
 
 pub(crate) fn decode_audio(bytes: &[u8]) -> Result<Decoded, String> {
+    let bytes = id3::audio(bytes).map_err(|error| error.to_string())?;
     let wave = if bytes.starts_with(b"fLaC") { flac::decode(bytes) } else { parse(bytes) };
     wave.map(Decoded).map_err(|error| error.to_string())
 }
@@ -794,6 +796,14 @@ pub(crate) const FLAC_IMPULSE: &[u8] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tagged_flac_frame_reaches_the_player_without_a_device() {
+        let tagged = [b"ID3\x04\x00\x00\x00\x00\x00\x03abc".as_slice(), FLAC_IMPULSE].concat();
+        let recording = decode_audio(&tagged).unwrap();
+        assert_eq!(recording.0.rate, 8000);
+        assert_eq!(recording.0.channels, 1);
+    }
 
     #[test]
     fn a_flac_frame_reaches_the_player_without_a_device() {

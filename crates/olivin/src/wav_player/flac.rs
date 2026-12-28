@@ -15,9 +15,16 @@ fn too_large() -> PlayerError {
     PlayerError::Unsupported("the decoded FLAC exceeds the sample limit".into())
 }
 
+fn refused(error: claxon::Error) -> PlayerError {
+    match error {
+        claxon::Error::Unsupported(feature) => PlayerError::Unsupported(format!("unsupported FLAC feature: {feature}")),
+        other => damaged(other.to_string()),
+    }
+}
+
 pub(super) fn decode(bytes: &[u8]) -> Result<Wave, PlayerError> {
     let options = FlacReaderOptions { metadata_only: false, read_vorbis_comment: false };
-    let mut reader = FlacReader::new_ext(Cursor::new(bytes), options).map_err(|e| damaged(e.to_string()))?;
+    let mut reader = FlacReader::new_ext(Cursor::new(bytes), options).map_err(refused)?;
     let info = reader.streaminfo();
     let rate = info.sample_rate;
     let channels = u16::try_from(info.channels).map_err(|_| damaged("invalid channel count"))?;
@@ -27,11 +34,15 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Wave, PlayerError> {
     if !(4..=32).contains(&info.bits_per_sample) {
         return Err(damaged("invalid FLAC sample width"));
     }
+    // Claxon 0.4 needs a width encoded in the frame header.
+    if !matches!(info.bits_per_sample, 8 | 12 | 16 | 20 | 24) {
+        return Err(PlayerError::Unsupported("unsupported FLAC sample width".into()));
+    }
     let count = sample_count(info.samples, channels)?;
     let scale = (1_u32 << (info.bits_per_sample - 1)) as f32;
     let mut samples = Vec::new();
     for sample in reader.samples() {
-        let value = sample.map_err(|e| damaged(e.to_string()))?;
+        let value = sample.map_err(refused)?;
         if samples.len() >= LIMIT {
             return Err(too_large());
         }
@@ -52,6 +63,17 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Wave, PlayerError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn distinguishes_unsupported_features_from_corrupt_audio() {
+        assert!(matches!(refused(claxon::Error::Unsupported("frame")), PlayerError::Unsupported(_)));
+        assert!(matches!(decode(b"fLaC"), Err(PlayerError::Damaged(_))));
+        let mut wide = crate::wav_player::FLAC_IMPULSE.to_vec();
+        // STREAMINFO packs the sample width minus one into five bits at offset 20.
+        wide[20] |= 1;
+        wide[21] |= 0xf0;
+        assert!(matches!(decode(&wide), Err(PlayerError::Unsupported(_))));
+    }
+
     #[test]
     fn flac_limits_count_channels_and_reject_overflow() {
         assert_eq!(sample_count(None, 2).unwrap(), None);
