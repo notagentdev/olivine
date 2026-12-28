@@ -483,3 +483,53 @@ fn stacked_tabs_scroll_to_the_active_tab_and_back(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds(selector("group-1-pane")).is_some());
     assert!(cx.debug_bounds(selector("group-1-stack-strip-0")).is_none());
 }
+
+#[gpui::test]
+fn a_nested_split_only_divides_its_row_and_restores_the_inner_width(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
+    let (ws, cx) = open(cx, &fixture, &["a", "b"]);
+    command(cx, "Split down");
+    let above = bounds(cx, "group-0-pane");
+    command(cx, "Split right");
+    groups(cx, &ws, 2, &[&["a", "b"], &["b"], &["b"]]);
+    let left = bounds(cx, "group-1-pane");
+    let right = bounds(cx, "group-2-pane");
+    assert_eq!(bounds(cx, "group-0-pane"), above);
+    assert!(left.top() >= above.bottom() && left.right() <= right.left());
+    assert_eq!(left.top(), right.top());
+    assert_eq!(right.right(), above.right());
+    command(cx, "Focus the group on the left");
+    groups(cx, &ws, 1, &[&["a", "b"], &["b"], &["b"]]);
+    let grip = "group-nested-splitter-1";
+    let at = bounds(cx, grip).center();
+    drag(cx, at, point(at.x + px(70.), at.y));
+    let resized = bounds(cx, "group-1-pane");
+    assert!((resized.size.width - left.size.width - px(70.)).abs() <= px(1.));
+    assert_eq!(bounds(cx, "group-0-pane"), above);
+    advance(cx, 1001);
+    let saved = ws.read_with(cx, |ws, _| ws.layout_for_test());
+    assert!(saved.get("nested_groups").is_some());
+    let (restored, cx) = open(cx, &fixture, &[]);
+    assert_eq!(restored.read_with(cx, |ws, _| ws.layout_for_test()), saved);
+    assert_eq!(bounds(cx, "group-1-pane"), resized);
+    double_click(cx, grip);
+    assert!((bounds(cx, "group-1-pane").size.width - left.size.width).abs() <= px(1.));
+}
+
+#[gpui::test]
+fn a_nested_split_can_split_again_and_collapse_when_its_tab_closes(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (ws, cx) = open(cx, &fixture, &["a"]);
+    command(cx, "Split down");
+    command(cx, "Split right");
+    let before = bounds(cx, "group-2-pane");
+    command(cx, "Split down");
+    groups(cx, &ws, 3, &[&["a"], &["a"], &["a"], &["a"]]);
+    let lower = bounds(cx, "group-3-pane");
+    assert_eq!(lower.left(), before.left());
+    assert_eq!(lower.bottom(), before.bottom());
+    assert!(lower.top() > before.top());
+    keys(cx, "secondary-w");
+    assert_eq!(bounds(cx, "group-2-pane"), before);
+    assert_eq!(ws.read_with(cx, |ws, _| ws.groups_for_test().1.len()), 3);
+}

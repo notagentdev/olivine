@@ -524,6 +524,7 @@ enum Splitter {
     Links,
     Group(GroupId),
     GroupRow(GroupId),
+    Nested(usize, bool),
     DockRow(Side, usize),
 }
 
@@ -2795,7 +2796,7 @@ impl Workspace {
         let theme = theme(cx).clone();
         let (accent, border) = (theme.accent, theme.border);
         let dragging = self.splitter_drag.is_some_and(|drag| drag.panel == panel);
-        let row = matches!(panel, Splitter::GroupRow(_) | Splitter::DockRow(..));
+        let row = matches!(panel, Splitter::GroupRow(_) | Splitter::Nested(_, true) | Splitter::DockRow(..));
         let bar = move |line: Div, thickness| {
             if row { line.h(px(thickness)).w_full() } else { line.w(px(thickness)).h_full() }
         };
@@ -3901,6 +3902,7 @@ impl Workspace {
             Splitter::Links => self.links_width,
             Splitter::Group(id) => self.group_width(id, window).unwrap_or_default(),
             Splitter::GroupRow(id) => self.group_height(id, window).unwrap_or_default(),
+            Splitter::Nested(index, _) => self.nested_size(index),
             Splitter::DockRow(side, row) => self.dock_height(side, row, window),
         };
         self.splitter_drag = Some(SplitterDrag { panel, start_x: x, start_width });
@@ -3916,6 +3918,11 @@ impl Workspace {
     /// the document its own.
     fn drag_splitter(&mut self, position: gpui::Point<gpui::Pixels>, window: &Window, cx: &mut Context<Self>) {
         let Some(drag) = self.splitter_drag else { return };
+        if let Splitter::Nested(index, row) = drag.panel {
+            let position = if row { position.y } else { position.x };
+            self.resize_nested(index, Some(drag.start_width + f32::from(position) - drag.start_x), cx);
+            return;
+        }
         if let Splitter::GroupRow(upper) = drag.panel {
             self.resize_group_rows(upper, Some(drag.start_width + f32::from(position.y) - drag.start_x), window, cx);
             return;
@@ -3936,14 +3943,14 @@ impl Workspace {
                 (x - drag.start_x, if self.links_shown { self.links_width + SPLITTER_WIDTH } else { 0. })
             }
             Splitter::Links => (drag.start_x - x, self.left_width()),
-            Splitter::Group(_) | Splitter::GroupRow(_) | Splitter::DockRow(..) => return,
+            Splitter::Group(_) | Splitter::GroupRow(_) | Splitter::Nested(..) | Splitter::DockRow(..) => return,
         };
         let max = (fixed - taken).max(settings::MIN_PANEL_WIDTH);
         let width = (drag.start_width + delta).clamp(settings::MIN_PANEL_WIDTH, max);
         let current = match drag.panel {
             Splitter::Sidebar => &mut self.sidebar_width,
             Splitter::Links => &mut self.links_width,
-            Splitter::Group(_) | Splitter::GroupRow(_) | Splitter::DockRow(..) => return,
+            Splitter::Group(_) | Splitter::GroupRow(_) | Splitter::Nested(..) | Splitter::DockRow(..) => return,
         };
         if std::mem::replace(current, width) != width {
             self.layout_changed(cx);
@@ -3968,6 +3975,7 @@ impl Workspace {
             Splitter::Links => (&mut self.links_width, settings::LINKS_WIDTH),
             Splitter::Group(left) => return self.equal_group_splitter(left, cx),
             Splitter::GroupRow(upper) => return self.resize_group_rows(upper, None, window, cx),
+            Splitter::Nested(index, _) => return self.resize_nested(index, None, cx),
             Splitter::DockRow(side, row) => return self.resize_dock(side, row, None, window, cx),
         };
         if std::mem::replace(current, width) != width {

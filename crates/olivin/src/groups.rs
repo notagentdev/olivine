@@ -1,5 +1,10 @@
 //! The workspace's ordered groups. Tabs stay in one list so their views and saves move with them.
 
+#[path = "groups/nested.rs"]
+mod nested;
+#[path = "groups/splits.rs"]
+mod splits;
+
 use gpui::{Pixels, Point, ScrollHandle, anchored, deferred};
 use olivin_ui::icon;
 
@@ -92,6 +97,8 @@ pub(super) struct Groups {
     scroll: ScrollHandle,
     reveal: bool,
     viewport: (f32, f32),
+    nested: Option<splits::Splits>,
+    nested_scroll: ScrollHandle,
 }
 
 impl Group {
@@ -130,6 +137,8 @@ impl Groups {
             scroll: ScrollHandle::new(),
             reveal: false,
             viewport: (0., 0.),
+            nested: None,
+            nested_scroll: ScrollHandle::new(),
         }
     }
 
@@ -155,6 +164,9 @@ impl Groups {
     }
 
     pub(super) fn minimum_width(&self) -> f32 {
+        if let Some(tree) = &self.nested {
+            return tree.minimum_width(MIN_WIDTH, SPLITTER_WIDTH);
+        }
         let count = self.columns.len();
         MIN_WIDTH * count as f32 + SPLITTER_WIDTH * count.saturating_sub(1) as f32
     }
@@ -207,6 +219,10 @@ impl Groups {
     }
 
     fn neighbour(&self, id: GroupId, direction: Direction, window: &Window) -> Option<GroupId> {
+        if let Some(tree) = &self.nested {
+            let frame = self.geometry(self.viewport.0, centre_height(window))?;
+            return tree.neighbour_in(&frame.leaves, id, direction);
+        }
         let index = self.position(id)?;
         let column = self.ordered.get(index)?.column;
         if direction.vertical() {
@@ -244,6 +260,17 @@ impl Groups {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) -> GroupId {
+        self.start_nesting(beside, direction);
+        if let Some(tree) = self.nested.as_mut() {
+            let id = GroupId(self.next_id);
+            if !tree.split(beside, direction, id) {
+                return self.focused;
+            }
+            self.next_id += 1;
+            self.ordered.push(Group::new(id, 0, 1., window, cx));
+            self.order_nested();
+            return id;
+        }
         let Some(index) = self.position(beside) else { return self.focused };
         let Some(group) = self.ordered.get(index) else { return self.focused };
         let column = group.column;
@@ -300,6 +327,12 @@ impl Groups {
         if self.ordered.len() == 1 || self.active(id).is_some() {
             return;
         }
+        if let Some(tree) = self.nested.as_mut() {
+            if tree.remove(id) {
+                self.order_nested();
+            }
+            return;
+        }
         let Some(index) = self.position(id) else { return };
         let Some(group) = self.ordered.get(index) else { return };
         let column = group.column;
@@ -337,6 +370,12 @@ impl Groups {
     pub(super) fn move_beside(&mut self, id: GroupId, target: GroupId, direction: Direction) -> bool {
         if id == target {
             return false;
+        }
+        self.start_nesting(target, direction);
+        if let Some(tree) = self.nested.as_mut() {
+            let changed = tree.move_beside(id, target, direction);
+            self.order_nested();
+            return changed;
         }
         let (Some(column), Some(destination)) = (self.column_of(id), self.column_of(target)) else {
             return false;
@@ -453,6 +492,9 @@ impl Groups {
     pub(super) fn focus(&mut self, id: GroupId) {
         if self.focused != id && self.position(id).is_some() {
             let previous = std::mem::replace(&mut self.focused, id);
+            if let Some(tree) = self.nested.as_mut() {
+                tree.focus(id);
+            }
             self.remove_empty(previous);
         }
     }
@@ -1135,6 +1177,14 @@ impl Workspace {
         let widths = self.group_widths(window);
         let (width, height) = (self.centre_width(window), centre_height(window));
         let resized = std::mem::replace(&mut self.groups.viewport, (width, height)) != (width, height);
+        if let Some(geometry) = self.groups.geometry(width, height) {
+            if std::mem::take(&mut self.groups.reveal) || resized {
+                self.groups.reveal_nested(&geometry);
+            }
+            let widths = geometry.leaves.iter().map(|(_, area)| area.width).collect::<Vec<_>>();
+            self.reveal_stacked(&widths);
+            return widths;
+        }
         if (std::mem::take(&mut self.groups.reveal) || resized)
             && let Some(group) = self.groups.ordered.iter().find(|group| group.id == self.groups.focused)
             && let Some(column_width) = widths.get(group.column)
@@ -1164,6 +1214,9 @@ impl Workspace {
     }
 
     pub(super) fn group_width(&self, id: GroupId, window: &Window) -> Option<f32> {
+        if let Some(geometry) = self.groups.geometry(self.centre_width(window), centre_height(window)) {
+            return geometry.leaves.iter().find(|(group, _)| *group == id).map(|(_, area)| area.width);
+        }
         let column = self.groups.ordered.get(self.groups.position(id)?)?.column;
         self.group_widths(window).get(column).copied()
     }
@@ -1198,6 +1251,9 @@ impl Workspace {
     }
 
     pub(super) fn group_height(&self, id: GroupId, window: &Window) -> Option<f32> {
+        if let Some(geometry) = self.groups.geometry(self.centre_width(window), centre_height(window)) {
+            return geometry.leaves.iter().find(|(group, _)| *group == id).map(|(_, area)| area.height);
+        }
         let column = self.groups.ordered.get(self.groups.position(id)?)?.column;
         let groups = self.groups.column(column);
         let index = groups.iter().position(|group| group.id == id)?;
@@ -1268,6 +1324,9 @@ impl Workspace {
     }
 
     pub(super) fn group_strips(&self, widths: &[f32], right_inset: f32, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(geometry) = self.groups.geometry(self.groups.viewport.0, self.groups.viewport.1) {
+            return self.nested_strips(geometry, right_inset, cx);
+        }
         let mut row = div().flex().h_full().flex_1().min_w(px(0.));
         let mut index = 0;
         for (column, width) in self.groups.ordered.chunk_by(|a, b| a.column == b.column).zip(widths) {
@@ -1625,6 +1684,18 @@ impl Workspace {
         });
         let status = self.status_box(footer, STATUS_HEIGHT, cx);
         let height = (centre_height(window) - if footer && status.is_some() { STATUS_HEIGHT } else { 0. }).max(0.);
+        if let Some(geometry) = self.groups.geometry(self.centre_width(window), height) {
+            return div()
+                .relative()
+                .flex()
+                .flex_1()
+                .min_w(px(0.))
+                .h_full()
+                .flex_col()
+                .bg(olivin_ui::theme(cx).background)
+                .child(self.nested_documents(geometry, window, cx))
+                .children(status);
+        }
         let mut row =
             div().relative().flex().flex_1().min_w(px(0.)).min_h(px(0.)).h_full().bg(olivin_ui::theme(cx).background);
         let mut index = 0;

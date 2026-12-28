@@ -28,6 +28,7 @@ pub(super) struct GroupLayout {
 }
 
 struct Layout {
+    nested: Option<Value>,
     groups: Vec<GroupLayout>,
     focused: usize,
     sidebar_width: f32,
@@ -139,6 +140,7 @@ impl Layout {
         }
         Some(Self {
             groups,
+            nested: value.get("nested_groups").cloned(),
             focused,
             sidebar_width: width("sidebar_width")?,
             links_width: width("links_width")?,
@@ -214,6 +216,11 @@ impl Layout {
         });
         layout.insert("groups".into(), Value::Array(groups.collect()));
         layout.insert("focused".into(), json!(self.focused));
+        if let Some(nested) = self.nested {
+            layout.insert("nested_groups".into(), nested);
+        } else {
+            layout.remove("nested_groups");
+        }
         layout.insert("sidebar_width".into(), json!(self.sidebar_width));
         layout.insert("links_width".into(), json!(self.links_width));
         layout.insert("links_shown".into(), json!(self.links_shown));
@@ -408,6 +415,7 @@ impl Workspace {
         let (groups, focused) = self.group_layout();
         Layout {
             groups,
+            nested: self.groups.nested_layout(),
             focused,
             sidebar_width: self.sidebar_width,
             links_width: self.links_width,
@@ -437,6 +445,9 @@ impl Workspace {
     ) -> Option<Vec<Option<GroupId>>> {
         self.layouts.building = true;
         let applied = self.build_groups(layout.groups, layout.focused, startup, window, cx);
+        if let Some(ids) = &applied {
+            self.groups.restore_nested(layout.nested, ids);
+        }
         self.docks = layout.docks;
         self.sidebar_width = layout.sidebar_width;
         self.links_width = layout.links_width;
