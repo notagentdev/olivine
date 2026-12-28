@@ -41,18 +41,18 @@ impl Editor {
         let as_markdown = self.layout.borrow_mut().paste_converts(self.buffer.text(), std::slice::from_ref(&(at..at)));
         cx.spawn(async move |this, cx| {
             let Ok((text, html)) = fragment.await else { return };
-            let insert = if as_markdown && !html.is_empty() {
-                cx.background_executor().spawn(async move { markdown(&html).unwrap_or(text) }).await
+            let converted = if as_markdown && !html.is_empty() {
+                cx.background_executor().spawn(async move { markdown(&html) }).await
             } else {
-                text
+                None
             };
-            if insert.is_empty() {
-                return;
-            }
             this.update(cx, |editor, cx| {
                 if editor.buffer.version() == version && !crate::reading::on(editor.mode) {
-                    editor.move_to(at, cx);
-                    editor.insert(&insert, cx);
+                    let insert = if editor.html_paste.is_some() { converted.unwrap_or(text) } else { text };
+                    if !insert.is_empty() {
+                        editor.move_to(at, cx);
+                        editor.insert(&insert, cx);
+                    }
                 }
             })
             .ok();

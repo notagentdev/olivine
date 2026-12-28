@@ -3,6 +3,7 @@
 
 use std::path::Path;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use olivin_core::Link;
@@ -54,6 +55,63 @@ fn set_embed(view: &Entity<Editor>, cx: &mut VisualTestContext, body: &str) -> L
     paint(view, cx);
     paint(view, cx);
     link
+}
+
+#[gpui::test]
+fn a_dropped_fragment_respects_the_html_conversion_preference(cx: &mut TestAppContext) {
+    let (view, cx) = open("", cx);
+    view.update(cx, |view, cx| view.set_html_paste(None, cx));
+    let drag = crate::HtmlDrag::default();
+    drag.capture(gpui::Task::ready(Ok(("chosen".into(), "<strong>chosen</strong>".into()))));
+    view.update_in(cx, |view, window, cx| view.drop_fragment(&drag, window, cx));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |view, _| view.text().to_owned()), "chosen");
+}
+
+fn delayed_fragment(view: &Entity<Editor>, cx: &mut VisualTestContext) {
+    let drag = crate::HtmlDrag::default();
+    let timer = cx.executor().timer(Duration::from_millis(100));
+    drag.capture(cx.executor().spawn(async move {
+        timer.await;
+        Ok(("chosen".into(), "<strong>chosen</strong>".into()))
+    }));
+    view.update_in(cx, |view, window, cx| view.drop_fragment(&drag, window, cx));
+    cx.run_until_parked();
+}
+
+fn finish_fragment(cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_delayed_fragment_does_not_overwrite_a_changed_or_reloaded_note(cx: &mut TestAppContext) {
+    let (view, cx) = open("old", cx);
+    delayed_fragment(&view, cx);
+    view.update(cx, |view, cx| view.set_text("edited".into(), cx));
+    finish_fragment(cx);
+    assert_eq!(view.read_with(cx, |view, _| view.text().to_owned()), "edited");
+
+    delayed_fragment(&view, cx);
+    view.update(cx, |view, cx| view.set_text("another note".into(), cx));
+    finish_fragment(cx);
+    assert_eq!(view.read_with(cx, |view, _| view.text().to_owned()), "another note");
+}
+
+#[gpui::test]
+fn a_delayed_fragment_uses_the_preference_at_insertion(cx: &mut TestAppContext) {
+    let (view, cx) = open("", cx);
+    view.update(cx, |view, cx| view.set_html_paste(html(""), cx));
+    delayed_fragment(&view, cx);
+    view.update(cx, |view, cx| view.set_html_paste(None, cx));
+    finish_fragment(cx);
+    assert_eq!(view.read_with(cx, |view, _| view.text().to_owned()), "chosen");
+
+    view.update(cx, |view, cx| view.set_text("".into(), cx));
+    delayed_fragment(&view, cx);
+    view.update(cx, |view, cx| view.set_html_paste(html(""), cx));
+    finish_fragment(cx);
+    assert_eq!(view.read_with(cx, |view, _| view.text().to_owned()), "**chosen**");
 }
 
 #[test]
