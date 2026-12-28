@@ -153,6 +153,7 @@ pub(crate) static COMMANDS: &[Command] = &[
     task_command!("edit-note","Edit current task note",Operation::EditNote),
     task_command!("repair-note","Repair current task note",Operation::RepairNote),
     task_command!("preview-restore","Restore TaskNotes metadata from backup…",Operation::PreviewRestore),
+    task_command!("generate-task-type","Generate TaskNotes type",Operation::GenerateType),
     task_command!("preview-upgrade","Preview metadata upgrade",Operation::PreviewUpgrade),
     task_command!("quick-search","Quick search",Operation::Search),
     Command { id: "tasks:sync-caldav", title: "Tasks: Sync with CalDAV", key: None, action: || Box::new(actions::SyncCalDav) },

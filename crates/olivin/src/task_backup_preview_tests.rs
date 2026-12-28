@@ -364,3 +364,6 @@ fn the_reviewed_files_are_copied_only_after_confirmation(cx: &mut TestAppContext
         assert_eq!(disk(&f, copy.as_str()), disk(&f, name));
     }
 }
+
+#[path = "task_type_ui_tests.rs"]
+mod task_type_ui_tests;

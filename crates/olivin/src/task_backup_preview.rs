@@ -272,6 +272,7 @@ fn parts(path: &VaultPath) -> Vec<VaultPath> {
 }
 
 enum Pending {
+    Generate(super::task_type_plan::Generation),
     Upgrade(task_mdbase_backup::Prepared),
     Restore(task_backup_restore::Restore),
 }
@@ -408,13 +409,20 @@ impl BackupPreviewDialog {
         self.extra = None;
         let root = self.root.clone();
         self.busy = true;
-        let restore = matches!(plan, Pending::Restore(_));
-        self.status = if restore {
-            "Restoring metadata from the selected backup…"
-        } else {
-            "Creating backups before upgrading the metadata…"
-        }
-        .into();
+        let (progress, success, failure) = match &plan {
+            Pending::Generate(_) => ("Creating the task type…", "The TaskNotes type is ready.", "Creation stopped."),
+            Pending::Restore(_) => (
+                "Restoring metadata from the selected backup…",
+                "Metadata restored. The backup has been kept.",
+                "Recovery stopped.",
+            ),
+            Pending::Upgrade(_) => (
+                "Creating backups before upgrading the metadata…",
+                "Metadata upgraded. The original files are in the backup locations shown above.",
+                "Upgrade stopped.",
+            ),
+        };
+        self.status = progress.into();
         cx.notify();
         let work = cx.background_spawn(async move {
             let vault = olivin_vault::Vault::open(&root).map_err(|error| error.to_string())?;
@@ -422,6 +430,7 @@ impl BackupPreviewDialog {
                 return Err("The vault moved. Open the preview again.".to_owned());
             }
             match plan {
+                Pending::Generate(generation) => generation.apply(&vault),
                 Pending::Upgrade(upgrade) => super::task_backup_apply::apply(&vault, &upgrade),
                 Pending::Restore(recovery) => recovery.apply(&vault),
             }
@@ -431,10 +440,8 @@ impl BackupPreviewDialog {
             this.update(cx, |this, cx| {
                 this.busy = false;
                 this.status = match result {
-                    Ok(()) if restore => "Metadata restored. The backup has been kept.".into(),
-                    Ok(()) => "Metadata upgraded. The original files are in the backup locations shown above.".into(),
-                    Err(error) if restore => format!("Recovery stopped. {error}"),
-                    Err(error) => format!("Upgrade stopped. {error}"),
+                    Ok(()) => success.into(),
+                    Err(error) => format!("{failure} {error}"),
                 };
                 cx.notify();
             })
@@ -447,7 +454,10 @@ impl BackupPreviewDialog {
 impl Render for BackupPreviewDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = olivin_ui::theme(cx);
-        let (button, label) = if matches!(self.pending, Some(Pending::Restore(_))) {
+        let generating = matches!(self.pending, Some(Pending::Generate(_)));
+        let (button, label) = if generating {
+            ("confirm-task-type", "Create missing files")
+        } else if matches!(self.pending, Some(Pending::Restore(_))) {
             ("confirm-task-restore", "Restore mdbase.yaml from backup")
         } else {
             ("confirm-task-upgrade", "Create backups and upgrade metadata")
@@ -519,7 +529,20 @@ impl Render for BackupPreviewDialog {
                                 )
                             })
                     })
-                    .children(rows)
+                    .map(|panel| {
+                        if generating {
+                            panel.child(
+                                div()
+                                    .id("task-type-source")
+                                    .max_h(px(190.))
+                                    .flex_shrink_0()
+                                    .overflow_y_scroll()
+                                    .children(rows),
+                            )
+                        } else {
+                            panel.children(rows)
+                        }
+                    })
                     .when(self.pending.is_some() && !changed, |panel| {
                         panel.child(
                             div()
@@ -544,6 +567,26 @@ impl Render for BackupPreviewDialog {
 }
 
 impl Workspace {
+    pub(in crate::workspace) fn preview_task_type(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let vault = self.session.vault();
+        let root = vault.root().to_path_buf();
+        let (lines, pending) = match super::task_type_plan::Generation::prepare(vault, self.task_type_fields()) {
+            Ok((lines, plan)) => (lines, plan.map(Pending::Generate)),
+            Err(reason) => (vec![reason], None),
+        };
+        let view = cx.new(|cx| BackupPreviewDialog {
+            lines,
+            pending,
+            root,
+            extra: None,
+            title: "Generate TaskNotes type",
+            status: String::new(),
+            busy: false,
+            focus: cx.focus_handle(),
+        });
+        self.show_task_dialog(view, window, cx);
+    }
+
     pub(in crate::workspace) fn preview_task_mdbase_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let root = self.session.vault().root().to_path_buf();
         let view = cx.new(|cx| BackupPreviewDialog::restore(root, cx));

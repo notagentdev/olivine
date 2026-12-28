@@ -26,6 +26,20 @@ mod task_mdbase_backup;
 mod task_mdbase_repair;
 #[path = "task_repair_dialog.rs"]
 mod task_repair_dialog;
+#[path = "task_type_config.rs"]
+mod task_type_config;
+#[path = "task_type_create.rs"]
+mod task_type_create;
+#[path = "task_type_document.rs"]
+mod task_type_document;
+#[path = "task_type_fields.rs"]
+mod task_type_fields;
+#[path = "task_type_match.rs"]
+mod task_type_match;
+#[path = "task_type_path.rs"]
+mod task_type_path;
+#[path = "task_type_plan.rs"]
+mod task_type_plan;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Operation {
@@ -49,6 +63,7 @@ pub(super) enum Operation {
     Refresh,
     ArchiveDone,
     CheckCollection,
+    GenerateType,
     RepairNote,
     PreviewUpgrade,
     PreviewRestore,
@@ -61,6 +76,7 @@ impl Workspace {
             Operation::Export => return self.export_tasks(true, cx),
             Operation::Refresh => return self.refresh_feeds(cx),
             Operation::ArchiveDone => return self.archive_done_tasks(cx),
+            Operation::GenerateType => return self.preview_task_type(window, cx),
             Operation::CheckCollection => return self.check_task_mdbase(cx),
             Operation::PreviewRestore => return self.preview_task_mdbase_restore(window, cx),
             Operation::PreviewUpgrade => return self.preview_task_mdbase_upgrade(window, cx),
