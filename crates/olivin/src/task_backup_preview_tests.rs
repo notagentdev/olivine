@@ -278,7 +278,10 @@ fn the_upgrade_button_keeps_both_originals_before_replacing_the_schema(cx: &mut 
     ws.update_in(cx, |this, window, cx| this.preview_task_mdbase_upgrade(window, cx));
     repaint(cx);
     let shown = dialog(cx, &ws).expect("an upgrade preview");
-    let stamp = cx.read(|app| shown.read(app).pending.as_ref().unwrap().stamp().to_owned());
+    let stamp = cx.read(|app| match &shown.read(app).pending {
+        Some(Pending::Upgrade(plan)) => plan.stamp().to_owned(),
+        _ => panic!("a pending upgrade"),
+    });
     assert_eq!(disk(&f, "mdbase.yaml"), SCHEMA);
     assert!(!f.root.join(".tasknotes").exists());
     crate::ui_tests::click(cx, "confirm-task-upgrade");
@@ -294,4 +297,32 @@ fn the_upgrade_button_keeps_both_originals_before_replacing_the_schema(cx: &mut 
     assert_eq!(disk(&f, "Bases/Tasks.base"), BASE);
     press(cx, "escape");
     assert!(dialog(cx, &ws).is_none());
+}
+
+#[gpui::test]
+fn restoration_waits_for_a_click_and_keeps_the_backup(cx: &mut TestAppContext) {
+    let source = mdbase::backup_path(&path(mdbase::CONFIG), STAMP).unwrap();
+    let f = Fixture::new(&[("a.md", "Body.\n"), (source.as_str(), SCHEMA), ("Tasks.base", BASE)]);
+    let (root, cx) = start(cx, &f, opening(&f));
+    let ws = workspace(cx, &root);
+    for confirm in [false, true] {
+        ws.update_in(cx, |this, window, cx| this.preview_task_mdbase_restore(window, cx));
+        cx.run_until_parked();
+        repaint(cx);
+        let shown = dialog(cx, &ws).expect("a restoration preview");
+        bounds(cx, "confirm-task-restore");
+        assert!(!f.root.join(mdbase::CONFIG).exists());
+        if confirm {
+            crate::ui_tests::click(cx, "confirm-task-restore");
+            cx.run_until_parked();
+            repaint(cx);
+            let status = cx.read(|app| shown.read(app).status.clone());
+            assert!(status.starts_with("Metadata restored."), "{status}");
+            assert_eq!(disk(&f, mdbase::CONFIG), SCHEMA);
+        }
+        press(cx, "escape");
+        assert!(dialog(cx, &ws).is_none());
+        assert_eq!(disk(&f, source.as_str()), SCHEMA);
+        assert_eq!(disk(&f, "Tasks.base"), BASE);
+    }
 }

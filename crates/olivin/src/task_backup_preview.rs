@@ -27,7 +27,7 @@ use olivin_tasks::mdbase;
 
 use crate::workspace::Workspace;
 
-use super::task_mdbase_backup;
+use super::{task_backup_restore, task_mdbase_backup};
 
 /// What the caller found at one path the plan names.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -271,11 +271,17 @@ fn parts(path: &VaultPath) -> Vec<VaultPath> {
     parts
 }
 
+enum Pending {
+    Upgrade(task_mdbase_backup::Prepared),
+    Restore(task_backup_restore::Restore),
+}
+
 /// The plan is consumed when the user confirms. An unsuccessful attempt requires a fresh preview.
 pub(super) struct BackupPreviewDialog {
     lines: Vec<String>,
     root: std::path::PathBuf,
-    pending: Option<task_mdbase_backup::Prepared>,
+    pending: Option<Pending>,
+    title: &'static str,
     status: String,
     busy: bool,
     focus: FocusHandle,
@@ -294,31 +300,91 @@ impl BackupPreviewDialog {
     fn new(preview: Preflight, root: std::path::PathBuf, cx: &mut Context<Self>) -> Self {
         let lines = preview.lines();
         let pending = match preview.outcome {
-            Outcome::Ready(plan) => Some(plan),
+            Outcome::Ready(plan) => Some(Pending::Upgrade(plan)),
             _ => None,
         };
-        Self { lines, root, pending, status: String::new(), busy: false, focus: cx.focus_handle() }
+        Self {
+            title: "TaskNotes metadata upgrade",
+            lines,
+            root,
+            pending,
+            status: String::new(),
+            busy: false,
+            focus: cx.focus_handle(),
+        }
+    }
+
+    fn restore(root: std::path::PathBuf, cx: &mut Context<Self>) -> Self {
+        let folder = root.clone();
+        let work = cx.background_spawn(async move {
+            let vault = olivin_vault::Vault::open(&folder).map_err(|error| error.to_string())?;
+            if vault.root() != folder {
+                return Err("The vault moved. Preview the recovery again.".to_owned());
+            }
+            task_backup_restore::preview(&vault)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(plan) => {
+                        this.lines = vec![
+                            format!("Backup file  {}", plan.source()),
+                            format!("Version to restore  {}", plan.version()),
+                            "Only mdbase.yaml will change. Notes, custom Bases and backup files will be kept."
+                                .to_owned(),
+                        ];
+                        this.status = plan.summary();
+                        this.pending = Some(Pending::Restore(plan));
+                    }
+                    Err(reason) => this.status = reason,
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        Self {
+            title: "Restore TaskNotes metadata",
+            lines: Vec::new(),
+            root,
+            pending: None,
+            status: "Looking for the latest compatible metadata backup…".into(),
+            busy: false,
+            focus: cx.focus_handle(),
+        }
     }
 
     fn confirm(&mut self, cx: &mut Context<Self>) {
         let Some(plan) = self.pending.take() else { return };
         let root = self.root.clone();
         self.busy = true;
-        self.status = "Creating backups before upgrading the metadata…".into();
+        let restore = matches!(plan, Pending::Restore(_));
+        self.status = if restore {
+            "Restoring metadata from the selected backup…"
+        } else {
+            "Creating backups before upgrading the metadata…"
+        }
+        .into();
         cx.notify();
         let work = cx.background_spawn(async move {
             let vault = olivin_vault::Vault::open(&root).map_err(|error| error.to_string())?;
             if vault.root() != root {
-                return Err("The vault moved. Preview the upgrade again.".to_owned());
+                return Err("The vault moved. Open the preview again.".to_owned());
             }
-            super::task_backup_apply::apply(&vault, &plan)
+            match plan {
+                Pending::Upgrade(upgrade) => super::task_backup_apply::apply(&vault, &upgrade),
+                Pending::Restore(recovery) => recovery.apply(&vault),
+            }
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             this.update(cx, |this, cx| {
                 this.busy = false;
                 this.status = match result {
+                    Ok(()) if restore => "Metadata restored. The backup has been kept.".into(),
                     Ok(()) => "Metadata upgraded. The original files are in the backup locations shown above.".into(),
+                    Err(error) if restore => format!("Recovery stopped. {error}"),
                     Err(error) => format!("Upgrade stopped. {error}"),
                 };
                 cx.notify();
@@ -332,6 +398,11 @@ impl BackupPreviewDialog {
 impl Render for BackupPreviewDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = olivin_ui::theme(cx);
+        let (button, label) = if matches!(self.pending, Some(Pending::Restore(_))) {
+            ("confirm-task-restore", "Restore mdbase.yaml from backup")
+        } else {
+            ("confirm-task-upgrade", "Create backups and upgrade metadata")
+        };
         let rows =
             self.lines.iter().enumerate().map(|(index, line)| {
                 div().id(index).pb_1().text_xs().text_color(colors.text_muted).child(line.clone())
@@ -367,7 +438,7 @@ impl Render for BackupPreviewDialog {
                     .text_color(colors.text)
                     .p_3()
                     .rounded_lg()
-                    .child(div().pb_1().child("TaskNotes metadata upgrade"))
+                    .child(div().pb_1().child(self.title))
                     .child(div().pb_2().text_xs().text_color(colors.text_faint).child(if self.status.is_empty() {
                         "Review the files below. No changes have been made.".to_owned()
                     } else {
@@ -377,19 +448,19 @@ impl Render for BackupPreviewDialog {
                     .when(self.pending.is_some(), |panel| {
                         panel.child(
                             div()
-                                .id("confirm-task-upgrade")
-                                .debug_selector(|| "confirm-task-upgrade".into())
+                                .id(button)
+                                .debug_selector(move || button.into())
                                 .cursor_pointer()
                                 .mt_2()
                                 .rounded_md()
                                 .p_2()
                                 .bg(colors.surface_hover)
-                                .child("Create backups and upgrade metadata")
+                                .child(label)
                                 .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
                         )
                     })
                     .child(div().pt_2().text_xs().text_color(colors.text_faint).child(if self.busy {
-                        "Please wait for the backup to finish."
+                        "Please wait for the file operation to finish."
                     } else {
                         "Esc closes this dialog"
                     })),
@@ -398,6 +469,12 @@ impl Render for BackupPreviewDialog {
 }
 
 impl Workspace {
+    pub(in crate::workspace) fn preview_task_mdbase_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let root = self.session.vault().root().to_path_buf();
+        let view = cx.new(|cx| BackupPreviewDialog::restore(root, cx));
+        self.show_task_dialog(view, window, cx);
+    }
+
     /// Show what an upgrade of the generated metadata would do in this vault, read-only (X02): the version of
     /// `mdbase.yaml`, the custom Bases the vault holds, and the copies and rewrites of the plan, or why there is
     /// none. Nothing is copied and nothing is rewritten.
