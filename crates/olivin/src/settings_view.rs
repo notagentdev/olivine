@@ -28,7 +28,7 @@ pub(crate) mod agent_window;
 #[path = "settings_agents.rs"]
 mod agents;
 #[path = "settings_appearance.rs"]
-mod appearance;
+pub(crate) mod appearance;
 #[path = "settings_editor.rs"]
 mod editor;
 #[path = "settings_features.rs"]
@@ -933,6 +933,8 @@ impl SettingsView {
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_focused(window, cx);
+        // A theme previewed by the mouse under the pointer would stay on screen.
+        appearance::put_back_preview(cx);
         cx.emit(SettingsEvent::Close);
     }
 
@@ -961,6 +963,7 @@ impl SettingsView {
     pub(crate) fn open(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_focused(window, cx);
         self.clear_search(cx);
+        appearance::put_back_preview(cx);
         if self.section != section {
             self.confirm_clear = false;
             self.clear_agent_confirm_remove();

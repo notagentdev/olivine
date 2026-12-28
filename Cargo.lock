@@ -5698,7 +5698,9 @@ dependencies = [
 name = "olivin-ui"
 version = "0.1.0"
 dependencies = [
+ "async-channel 2.5.0",
  "gpui",
+ "notify",
  "olivin-core",
  "serde",
  "serde_json",

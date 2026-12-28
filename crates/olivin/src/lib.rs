@@ -61,9 +61,12 @@ pub mod root;
 pub mod search_panel;
 pub mod session;
 pub mod sidebar;
+pub(crate) mod snippets;
 pub mod switcher;
 pub mod tabs;
 pub mod tags;
+pub(crate) mod theme_files;
+pub(crate) mod theme_picker;
 mod title_bar;
 #[cfg(test)]
 mod title_bar_tests;

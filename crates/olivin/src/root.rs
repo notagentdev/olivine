@@ -201,6 +201,7 @@ impl Root {
         }
         let file = settings::path();
         cx.set_global(ThemeCatalog::load(&file.with_file_name("themes")));
+        olivin_ui::watch_theme_files(cx);
         let settings = settings::load_with_themes(&file, theme_catalog(cx));
         olivin_ui::set_theme_mode(settings.theme, cx);
         olivin_ui::set_accent(settings.accent, cx);
@@ -217,6 +218,8 @@ impl Root {
             workspace.update(cx, |workspace, cx| {
                 workspace.set_settings_file(file.clone(), cx);
                 workspace.set_agents_file(agents.clone(), cx);
+                // The snippets of the vault, next to the ones beside the settings file.
+                crate::snippets::remember_vault(cx, workspace.vault_root().to_path_buf());
             });
         }
         root.interface_font = settings::font_family(&settings.interface_font);

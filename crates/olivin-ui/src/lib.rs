@@ -2,6 +2,7 @@
 //! laid out by, and the bridge between gpui's pixel types and `olivin_core`'s
 //! plain math.
 
+pub mod css;
 mod file_icons;
 mod icons;
 mod scrollbar;
@@ -11,8 +12,9 @@ pub use file_icons::{FileIcon, FileIconColor, file_icon, file_icon_element};
 pub use icons::{Assets, IconName, icon, icon_button, tooltip};
 pub use scrollbar::{ScrollSource, scrollbar};
 pub use theme::{
-    Appearance, Hue, Theme, ThemeCatalog, ThemeMode, accent, contrast, init, set_accent, set_theme_mode,
-    system_appearance_changed, theme, theme_catalog, theme_mode,
+    Appearance, FolderWatch, Hue, MarkdownColours, OPTIONAL_ROLES, SyntaxColours, Theme, ThemeCatalog, ThemeFault,
+    ThemeMode, accent, contrast, init, reload_themes, set_accent, set_theme_mode, system_appearance_changed, theme,
+    theme_catalog, theme_mode, watch_folder, watch_theme_files,
 };
 
 use gpui::{Pixels, Point, point, px};

@@ -96,6 +96,7 @@ commands! {
     Tab9, "workspace:goto-tab-9", "Go to tab 9", Some("secondary-9");
     Quit, "app:quit", "Quit Olivine", Some("secondary-q");
     OpenPalette, "command-palette:open", "Command palette", Some("secondary-p");
+    ChangeTheme, "app:change-theme", "Change theme…", None;
     OpenSettings, "app:open-settings", "Open settings", Some("secondary-,");
     About, "app:about", "About Olivine", None;
     ToggleMentions, "editor:toggle-mentions", "Toggle linked mentions in the note", None;

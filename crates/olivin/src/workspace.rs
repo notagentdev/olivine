@@ -201,6 +201,7 @@ use crate::settings_view::{AgentsInitial, FieldId, Initial, Section, SettingsEve
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::switcher::{Switcher, SwitcherEvent};
 use crate::tags::{TagsEvent, TagsPanel};
+use crate::theme_picker::{self, ThemePicker, ThemePickerEvent};
 use crate::title_bar::{CAPTION_GAP, CAPTION_WIDTH, TitleBar};
 use crate::{CHROME_BUTTON_SIZE, chrome_icon_button};
 use file_view::FileView;
@@ -639,6 +640,7 @@ pub struct Workspace {
     /// The quick switcher, while it is on screen.
     switcher: Option<Entity<Switcher>>,
     palette: Option<Entity<Palette>>,
+    theme_picker: Option<Entity<ThemePicker>>,
     palette_recent: Vec<&'static str>,
     note_menu: Option<note_menu::NoteMenu>,
     /// The list of folders "Move file to…" offers, while it is on screen.
@@ -916,6 +918,7 @@ impl Workspace {
             startup_time: None,
             switcher: None,
             palette: None,
+            theme_picker: None,
             palette_recent: Vec::new(),
             note_menu: None,
             move_file: None,
@@ -2928,6 +2931,7 @@ impl Workspace {
             return self.dismiss_modal(window, cx);
         }
         self.palette = None;
+        self.put_theme_back(cx);
         let switcher = cx.new(Switcher::new);
         cx.subscribe_in(&switcher, window, |this, _, event: &SwitcherEvent, window, cx| {
             this.switcher_event(event, window, cx);
@@ -2954,7 +2958,11 @@ impl Workspace {
         let board_picker = self.board_picker.take();
         let git_dialog = self.git.dialog().is_some();
         self.close_git_dialog(window, cx);
+        // A theme under the mark of the picker was only shown: leaving it any
+        // way but enter puts back the one that was there.
+        let theme_previewed = self.put_theme_back(cx);
         if self.palette.take().is_none()
+            && !theme_previewed
             && dialog.is_none()
             && switcher.is_none()
             && layouts.is_none()
@@ -2972,6 +2980,16 @@ impl Workspace {
         }
         self.focus_active(window, cx);
         cx.notify();
+    }
+
+    /// Closes the theme picker, if it is open, and puts back the theme it was
+    /// only previewing. `true` when it was open.
+    fn put_theme_back(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(picker) = self.theme_picker.take() else {
+            return false;
+        };
+        olivin_ui::set_theme_mode(picker.read(cx).origin(), cx);
+        true
     }
 
     fn switcher_event(&mut self, event: &SwitcherEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -3003,11 +3021,55 @@ impl Workspace {
         }
     }
 
+    /// Opens the theme picker, or takes it off the screen when it is open.
+    fn toggle_theme_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.theme_picker.is_some() {
+            return self.dismiss_modal(window, cx);
+        }
+        self.switcher = None;
+        self.palette = None;
+        let picker = cx.new(|cx| ThemePicker::new(olivin_ui::theme_mode(cx), cx));
+        cx.subscribe_in(&picker, window, |this, _, event: &ThemePickerEvent, window, cx| {
+            this.theme_picker_event(event, window, cx);
+        })
+        .detach();
+        let handle = picker.focus_handle(cx);
+        self.theme_picker = Some(picker);
+        window.focus(&handle);
+        cx.notify();
+    }
+
+    /// Shows the theme under the mark, keeps it on enter, and leaves the
+    /// settings alone when there is no enter: a preview is a look, not a choice.
+    fn theme_picker_event(&mut self, event: &ThemePickerEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            ThemePickerEvent::Query(text) => {
+                if let Some(picker) = self.theme_picker.clone() {
+                    let rows = theme_picker::rows(text, cx);
+                    picker.update(cx, |picker, cx| picker.set_rows(rows, cx));
+                }
+            }
+            ThemePickerEvent::Preview(mode) => {
+                olivin_ui::set_theme_mode(mode.clone(), cx);
+                cx.notify();
+            }
+            // `dismiss_modal` puts the theme of the start back first, so the
+            // kept one is set after it.
+            ThemePickerEvent::Keep(mode) => {
+                self.dismiss_modal(window, cx);
+                olivin_ui::set_theme_mode(mode.clone(), cx);
+                self.save_settings(cx);
+            }
+            ThemePickerEvent::Dismiss => self.dismiss_modal(window, cx),
+        }
+    }
+
     fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette.is_some() {
             return self.dismiss_modal(window, cx);
         }
         self.switcher = None;
+        self.put_theme_back(cx);
         let palette = cx.new(Palette::new);
         cx.subscribe_in(&palette, window, |this, _, event: &PaletteEvent, window, cx| {
             this.palette_event(event, window, cx);
@@ -4400,6 +4462,7 @@ impl Workspace {
             .clone()
             .map(IntoElement::into_any_element)
             .or_else(|| self.palette.clone().map(IntoElement::into_any_element))
+            .or_else(|| self.theme_picker.clone().map(IntoElement::into_any_element))
             .or_else(|| self.layouts.picker.clone().map(IntoElement::into_any_element))
             .or_else(|| self.property_rename.dialog.clone().map(IntoElement::into_any_element))
             .or_else(|| self.tag_rename.dialog.clone().map(IntoElement::into_any_element))
@@ -4503,6 +4566,7 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &keys::OpenGraph, window, cx| this.open_graph(window, cx)))
         .on_action(cx.listener(|this, _: &keys::OpenQuickly, window, cx| this.toggle_switcher(window, cx)))
         .on_action(cx.listener(|this, _: &keys::OpenPalette, window, cx| this.toggle_palette(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::ChangeTheme, window, cx| this.toggle_theme_picker(window, cx)))
         .on_action(cx.listener(|this, _: &keys::DailyToday, window, cx| this.daily_today(window, cx)))
         .on_action(cx.listener(|this, _: &keys::DailyPrevious, window, cx| this.daily_step(false, window, cx)))
         .on_action(cx.listener(|this, _: &keys::DailyNext, window, cx| this.daily_step(true, window, cx)))
@@ -5082,6 +5146,10 @@ impl Workspace {
 
     pub(crate) fn palette_for_test(&self) -> Option<&Entity<Palette>> {
         self.palette.as_ref()
+    }
+
+    pub(crate) fn theme_picker_for_test(&self) -> Option<&Entity<ThemePicker>> {
+        self.theme_picker.as_ref()
     }
 
     /// The search panel, while it is on screen.

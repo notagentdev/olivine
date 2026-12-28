@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use gpui::{Global, Hsla, Rgba, rgb};
 use serde::Deserialize;
 
+use super::roles;
 use super::{Theme, ThemeMode};
 
 // Order of the choices in Settings.
@@ -38,10 +39,34 @@ static BUILTIN_THEMES: LazyLock<Vec<(&str, Theme)>> = LazyLock::new(|| {
         .collect()
 });
 
-/// The built-in themes and a snapshot of the custom themes loaded at startup.
-#[derive(Default)]
+/// A theme file that could not be read. Settings names it, so a broken file is
+/// not a silence, while the theme the app had keeps working.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThemeFault {
+    /// The file name, as Settings shows it.
+    pub file: String,
+    /// The line of the file, counted from 1.
+    pub line: usize,
+    /// What is wrong, in words.
+    pub fault: String,
+}
+
+impl std::fmt::Display for ThemeFault {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.line == 0 {
+            // Not a line of a file: a fault of the folder itself.
+            return write!(formatter, "{}: {}", self.file, self.fault);
+        }
+        write!(formatter, "{}:{}: {}", self.file, self.line, self.fault)
+    }
+}
+
+/// The built-in themes and the custom ones read from the `themes` folder.
+#[derive(Clone, Default)]
 pub struct ThemeCatalog {
+    folder: Option<PathBuf>,
     custom: BTreeMap<String, Theme>,
+    faults: Vec<ThemeFault>,
 }
 
 impl Global for ThemeCatalog {}
@@ -49,16 +74,29 @@ impl Global for ThemeCatalog {}
 impl ThemeCatalog {
     /// Reads the app's custom theme folder. An absent folder is normal.
     pub fn load(folder: &Path) -> Self {
-        let mut catalog = Self::default();
-        let entries = match fs::read_dir(folder) {
+        let mut catalog = Self { folder: Some(folder.to_path_buf()), ..Self::default() };
+        catalog.refresh();
+        catalog
+    }
+
+    /// Reads the folder again, as after a change of a file in it. A theme that
+    /// no longer parses keeps the colours it last had; the fault is kept for
+    /// Settings.
+    pub fn refresh(&mut self) {
+        self.faults.clear();
+        let Some(folder) = self.folder.clone() else { return };
+        let entries = match fs::read_dir(&folder) {
             Ok(entries) => entries,
             Err(error) => {
                 if error.kind() != ErrorKind::NotFound {
                     eprintln!("Themes in {}: {error}", folder.display());
                 }
-                return catalog;
+                // The folder is gone: so are the themes that came from it.
+                self.custom.clear();
+                return;
             }
         };
+        let mut read = BTreeMap::new();
         for entry in entries {
             let path = match entry {
                 Ok(entry) => entry.path(),
@@ -71,24 +109,57 @@ impl ThemeCatalog {
                 continue;
             }
             let Some(name) = path.file_stem().and_then(|name| name.to_str()) else {
-                eprintln!("Theme {}: the file name is not valid UTF-8", path.display());
+                self.faults.push(ThemeFault {
+                    file: path.display().to_string(),
+                    line: 1,
+                    fault: "the file name is not valid UTF-8".to_owned(),
+                });
                 continue;
             };
             if name == "system" {
-                eprintln!("Theme {}: the name 'system' is reserved", path.display());
+                self.faults.push(ThemeFault {
+                    file: file_name(&path),
+                    line: 1,
+                    fault: "the name 'system' is reserved".to_owned(),
+                });
                 continue;
             }
             if BUILTINS.iter().any(|&(builtin, _)| builtin == name) {
                 continue;
             }
-            match fs::read_to_string(&path).map_err(|error| error.to_string()).and_then(|json| parse(&json)) {
+            let theme = fs::read_to_string(&path)
+                .map_err(|error| ThemeFault { file: file_name(&path), line: 1, fault: error.to_string() })
+                .and_then(|json| parse(&json).map_err(|fault| ThemeFault { file: file_name(&path), ..fault }));
+            match theme {
                 Ok(theme) => {
-                    catalog.custom.insert(name.to_owned(), theme);
+                    read.insert(name.to_owned(), theme);
                 }
-                Err(error) => eprintln!("Theme {}: {error}", path.display()),
+                Err(fault) => {
+                    // Keep the last good colours of this file.
+                    if let Some(theme) = self.custom.get(name) {
+                        read.insert(name.to_owned(), theme.clone());
+                    }
+                    self.faults.push(fault);
+                }
             }
         }
-        catalog
+        self.custom = read;
+    }
+
+    /// The folder the custom themes come from, if the app set one.
+    pub fn folder(&self) -> Option<&Path> {
+        self.folder.as_deref()
+    }
+
+    /// The files that could not be read, in the order they were found.
+    pub fn faults(&self) -> &[ThemeFault] {
+        &self.faults
+    }
+
+    /// Keeps a fault that is not in a file, such as a theme that could not be
+    /// written, so Settings shows it beside the files it could not read.
+    pub fn note_fault(&mut self, file: String, fault: String) {
+        self.faults.push(ThemeFault { file, line: 0, fault });
     }
 
     /// Built-in names first, then custom file stems in alphabetical order.
@@ -119,6 +190,10 @@ impl ThemeCatalog {
     }
 }
 
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
+}
+
 #[derive(Deserialize)]
 struct ThemeFile {
     #[serde(rename = "name")]
@@ -136,24 +211,38 @@ struct Export {
     info_bg: String,
 }
 
-fn parse(json: &str) -> Result<Theme, String> {
-    let file: ThemeFile = serde_json::from_str(json).map_err(|error| error.to_string())?;
-    let resolve = |value| resolve(value, &file.vars);
-    let required = |value, role: &str| resolve(value)?.ok_or_else(|| format!("empty color for '{role}'"));
-    // Validate even roles we do not use. Some ignored text roles allow a default.
+/// The theme of a file. So much of it is wrong on its own that the error says
+/// where the file went wrong: Settings shows that line.
+fn parse(json: &str) -> Result<Theme, ThemeFault> {
+    let file: ThemeFile = serde_json::from_str(json).map_err(|error| ThemeFault {
+        file: String::new(),
+        line: error.line(),
+        fault: error.to_string(),
+    })?;
+    let fault =
+        |key: &str, message: String| ThemeFault { file: String::new(), line: line_of(json, key), fault: message };
+    let optional = |value: &str, key: &str| -> Result<Option<Hsla>, ThemeFault> {
+        resolve(value, &file.vars).map_err(|error| fault(key, error))
+    };
+    let required = |value: &str, key: &str| -> Result<Hsla, ThemeFault> {
+        optional(value, key)?.ok_or_else(|| fault(key, format!("empty color for '{key}'")))
+    };
+    // Validate even the roles we do not use. Some text roles allow a default.
     for (name, value) in &file.vars {
         required(value, name)?;
     }
-    for value in file.colors.values() {
-        resolve(value)?;
+    for (name, value) in &file.colors {
+        optional(value, name)?;
     }
     required(&file.export.card_bg, "export.cardBg")?;
     required(&file.export.info_bg, "export.infoBg")?;
     let page = required(&file.export.page_bg, "export.pageBg")?;
     let mut theme = if page.l > 0.5 { Theme::light() } else { Theme::dark() };
-    let role_value = |role: &str| file.colors.get(role).ok_or_else(|| format!("missing color role '{role}'"));
-    let color = |role| required(role_value(role)?, role);
-    let text = resolve(role_value("text")?)?.unwrap_or(theme.text);
+    let role_value = |role: &str| -> Result<&str, ThemeFault> {
+        file.colors.get(role).map(String::as_str).ok_or_else(|| fault("colors", format!("missing color role '{role}'")))
+    };
+    let text = optional(role_value("text")?, "text")?.unwrap_or(theme.text);
+    let color = |role: &str| -> Result<Hsla, ThemeFault> { Ok(optional(role_value(role)?, role)?.unwrap_or(text)) };
     let accent = color("accent")?;
     let surface_hover = blend(page, text, 0.09);
     theme.background = page;
@@ -183,7 +272,22 @@ fn parse(json: &str) -> Result<Theme, String> {
     theme.graph_edge = blend(page, text, 0.17);
     theme.canvas_dot = if page.l > 0.5 { blend(page, text, 0.28) } else { theme.border };
     theme.canvas_card_border = blend(page, text, 0.30);
-    Ok(theme)
+    // The roles the file sets win over the colours the theme derives; the ones
+    // it leaves out, or leaves empty, are derived as before.
+    for (name, value) in &file.colors {
+        let Some(role) = roles::find(name) else { continue };
+        if let Some(color) = optional(value, name)? {
+            role.set(&mut theme, color);
+        }
+    }
+    Ok(theme.derived())
+}
+
+/// The line of `key` in the file, counted from 1; the first line if it is not
+/// there at all.
+fn line_of(json: &str, key: &str) -> usize {
+    let needle = format!("\"{key}\"");
+    json.lines().position(|line| line.contains(&needle)).map_or(1, |line| line + 1)
 }
 
 fn resolve<'a>(mut value: &'a str, vars: &'a BTreeMap<String, String>) -> Result<Option<Hsla>, String> {
@@ -193,11 +297,18 @@ fn resolve<'a>(mut value: &'a str, vars: &'a BTreeMap<String, String>) -> Result
             return Ok(None);
         }
         if let Some(hex) = value.strip_prefix('#') {
-            if hex.len() == 6
+            let digits = hex.len();
+            if (digits == 6 || digits == 8)
                 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
                 && let Ok(value) = u32::from_str_radix(hex, 16)
             {
-                return Ok(Some(rgb(value).into()));
+                let mut color: Rgba = rgb(value >> if digits == 8 { 8 } else { 0 }).into();
+                if digits == 8 {
+                    // `#rrggbbaa`: a theme file writes the alpha of a colour it
+                    // must keep, such as the clear border of a code block.
+                    color.a = (value & 0xff) as f32 / 255.;
+                }
+                return Ok(Some(color.into()));
             }
             return Err(format!("invalid hex color '{value}'"));
         }

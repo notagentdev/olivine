@@ -12,7 +12,9 @@ workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 
 [dependencies]
+async-channel = "2"
 olivin-core.workspace = true
 gpui.workspace = true
+notify = "8"
 serde.workspace = true
 serde_json.workspace = true

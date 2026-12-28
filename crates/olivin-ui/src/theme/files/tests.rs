@@ -1,7 +1,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::*;
-use crate::Appearance;
+use crate::{Appearance, Hue, contrast};
 
 const NAMES: [&str; 12] = [
     "dark",
@@ -24,6 +24,17 @@ const CUSTOM: &str = r##"{
     "colors": { "text": "", "muted": "#999999", "dim": "#777777", "accent": "#8888FF",
         "error": "#D80000", "warning": "#FFD800", "success": "#00D800" },
     "export": { "pageBg": "page", "cardBg": "page", "infoBg": "page" }
+}"##;
+
+const ROLES: &str = r##"{
+    "name": "Roles",
+    "vars": {},
+    "colors": { "text": "", "muted": "#999999", "dim": "#777777", "accent": "#8888FF",
+        "error": "#D80000", "warning": "#FFD800", "success": "#00D800",
+        "mdHeading": "#112233", "mdLink": "", "mdListBullet": "#445566",
+        "syntaxKeyword": "#778899", "syntaxType": "#AABBCC",
+        "hueRed": "#010203", "canvas2": "#040506", "graphEdge": "#070809" },
+    "export": { "pageBg": "#18242C", "cardBg": "#18242C", "infoBg": "#18242C" }
 }"##;
 
 fn assert_blend(actual: Hsla, page: Hsla, over: Hsla, ratio: f32) {
@@ -106,8 +117,24 @@ fn theme_files_resolve_aliases_and_reject_bad_colors() {
         (r#""pageBg": "page""#, r#""pageBg": """#, "empty color for 'export.pageBg'"),
         (r#""pageBg": "page", "#, "", "missing field `pageBg`"),
     ] {
-        assert!(parse(&CUSTOM.replace(from, to)).expect_err("failed to parse").contains(error));
+        assert!(parse(&CUSTOM.replace(from, to)).expect_err("failed to parse").fault.contains(error));
     }
+}
+
+#[test]
+fn a_file_may_keep_the_alpha_of_a_colour() {
+    let json = ROLES.replace("\"mdHeading\": \"#112233\"", "\"mdHeading\": \"#11223380\"");
+    let theme = parse(&json).expect("a theme file with an eighth bit");
+    let heading = Rgba::from(theme.markdown.heading);
+    let channel = |value: f32| (value.clamp(0., 1.) * 255.).round() as u32;
+    let channels = [channel(heading.r), channel(heading.g), channel(heading.b), channel(heading.a)];
+    // The colour is kept, to the one step of eight bits the format has.
+    for (actual, expected) in channels.iter().zip([0x11, 0x22, 0x33, 0x80]) {
+        assert!(actual.abs_diff(expected) <= 1, "{channels:?} is not #11223380");
+    }
+    // The other roles, and the backgrounds, still take six digits.
+    assert_eq!(theme.markdown.list_bullet, rgb(0x445566).into());
+    assert_eq!(theme.background, rgb(0x18242C).into());
 }
 
 #[test]
@@ -137,4 +164,91 @@ fn a_custom_folder_only_adds_valid_new_theme_names() {
     assert_eq!(catalog.get("dark").expect("built-in dark").background, rgb(0x18181e).into());
     assert_eq!(catalog.get("mine").expect("custom theme").background, rgb(0x18242c).into());
     assert_eq!(catalog.mode("mine"), ThemeMode::Named("mine".into()));
+}
+
+#[test]
+fn the_markdown_and_code_roles_of_a_file_colour_the_note() {
+    let theme = parse(ROLES).expect("theme with roles");
+    assert_eq!(theme.markdown.heading, rgb(0x112233).into());
+    assert_eq!(theme.markdown.list_bullet, rgb(0x445566).into());
+    assert_eq!(theme.syntax.keyword, rgb(0x778899).into());
+    assert_eq!(theme.syntax.type_name, rgb(0xaabbcc).into());
+    // A role the file leaves empty is derived, and reads on the page.
+    assert_eq!(theme.markdown.link, theme.readable(theme.accent_text));
+    assert_eq!(theme.syntax.function, theme.readable(theme.hue(Hue::Yellow)));
+    // The optional roles, and the ones the file leaves out.
+    assert_eq!(theme.hue(Hue::Red), rgb(0x010203).into());
+    assert_eq!(theme.canvas_color(2), Some(rgb(0x040506).into()));
+    assert_eq!(theme.graph_edge, rgb(0x070809).into());
+    assert_eq!(theme.graph_node_tag, Theme::dark().graph_node_tag);
+    // A new accent keeps what the file chose, and follows for the rest.
+    let other = theme.with_accent(Hue::Blue);
+    assert_eq!(other.markdown.list_bullet, theme.markdown.list_bullet);
+    assert_eq!(other.syntax.keyword, theme.syntax.keyword);
+    assert_ne!(other.markdown.link, theme.markdown.link);
+    assert_ne!(other.markdown.quote_border, theme.markdown.quote_border);
+}
+
+#[test]
+fn derived_text_reads_on_the_page() {
+    for theme in [Theme::dark(), Theme::light(), parse(CUSTOM).expect("theme without roles")] {
+        let page = theme.background;
+        let markdown = [
+            ("mdHeading", theme.markdown.heading),
+            ("mdLink", theme.markdown.link),
+            ("mdLinkUrl", theme.markdown.link_url),
+            ("mdCode", theme.markdown.code),
+            ("mdCodeBlock", theme.markdown.code_block),
+            ("mdQuote", theme.markdown.quote),
+        ];
+        let syntax = [
+            ("syntaxComment", theme.syntax.comment),
+            ("syntaxKeyword", theme.syntax.keyword),
+            ("syntaxFunction", theme.syntax.function),
+            ("syntaxVariable", theme.syntax.variable),
+            ("syntaxString", theme.syntax.string),
+            ("syntaxNumber", theme.syntax.number),
+            ("syntaxType", theme.syntax.type_name),
+            ("syntaxOperator", theme.syntax.operator),
+            ("syntaxPunctuation", theme.syntax.punctuation),
+        ];
+        for (role, colour) in markdown.into_iter().chain(syntax) {
+            assert!(contrast(colour, page) >= 4.5, "{role} reads only {:.2}", contrast(colour, page));
+        }
+    }
+}
+
+#[test]
+fn a_broken_file_keeps_the_last_good_theme_and_says_where_it_broke() {
+    let folder = temporary_folder("faults");
+    fs::write(folder.join("mine.json"), CUSTOM).expect("temporary theme file");
+    let mut catalog = ThemeCatalog::load(&folder);
+    assert_eq!(catalog.get("mine").expect("custom theme").background, rgb(0x18242c).into());
+    assert!(catalog.faults().is_empty());
+    assert_eq!(catalog.folder(), Some(folder.as_path()));
+    fs::write(folder.join("mine.json"), CUSTOM.replace("\"#D80000\"", "\"#0x1100\"")).expect("broken file");
+    catalog.refresh();
+    assert_eq!(catalog.get("mine").expect("last good theme").background, rgb(0x18242c).into());
+    let fault = catalog.faults().first().expect("a fault");
+    assert_eq!(fault.file, "mine.json");
+    assert_eq!(fault.line, 5, "{fault}");
+    assert!(fault.fault.contains("invalid hex color"), "{fault}");
+    assert!(fault.to_string().starts_with("mine.json:5: "), "{fault}");
+    // A fixed file is read again, and its fault goes away.
+    fs::write(folder.join("mine.json"), CUSTOM.replace("#18242C", "#101820")).expect("fixed file");
+    catalog.refresh();
+    assert!(catalog.faults().is_empty());
+    assert_eq!(catalog.get("mine").expect("custom theme").background, rgb(0x101820).into());
+    // A file gone from the folder takes its theme with it.
+    fs::remove_file(folder.join("mine.json")).expect("remove the theme file");
+    catalog.refresh();
+    assert!(catalog.get("mine").is_none());
+    fs::remove_dir_all(&folder).expect("remove temporary themes");
+}
+
+fn temporary_folder(name: &str) -> std::path::PathBuf {
+    let age = SystemTime::now().duration_since(UNIX_EPOCH).expect("current time");
+    let folder = std::env::temp_dir().join(format!("olivin-themes-{name}-{}-{}", std::process::id(), age.as_nanos()));
+    fs::create_dir_all(&folder).expect("temporary theme folder");
+    folder
 }

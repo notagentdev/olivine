@@ -2,11 +2,14 @@
 
 use std::sync::LazyLock;
 
-use gpui::{App, Global, Hsla, WindowAppearance, rgb};
+use gpui::{App, Global, Hsla, Task, WindowAppearance, rgb};
 
 mod files;
+mod roles;
+mod watch;
 
-pub use files::ThemeCatalog;
+pub use files::{ThemeCatalog, ThemeFault};
+pub use roles::OPTIONAL_ROLES;
 
 /// Which of the two themes a window is drawn in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,6 +162,48 @@ pub struct Theme {
     pub canvas_colors: [Hsla; 6],
     /// The eight hues, in the order of [`Hue::ALL`].
     pub palette: [Hsla; 8],
+    /// Markdown in a note: the roles `md…` of a theme file.
+    pub markdown: MarkdownColours,
+    /// Code: the roles `syntax…` of a theme file.
+    pub syntax: SyntaxColours,
+    /// The Markdown roles the theme file set, so a new accent keeps them.
+    markdown_from_file: u16,
+    /// The code roles the theme file set, so a new accent keeps them.
+    syntax_from_file: u16,
+}
+
+/// The colours of Markdown, the roles `md…` of a theme file.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MarkdownColours {
+    pub heading: Hsla,
+    pub link: Hsla,
+    /// The address of a link, where it is shown.
+    pub link_url: Hsla,
+    /// Inline code.
+    pub code: Hsla,
+    /// The text of a code block that has no language.
+    pub code_block: Hsla,
+    pub code_block_border: Hsla,
+    pub quote: Hsla,
+    /// The bar beside a quote.
+    pub quote_border: Hsla,
+    /// A horizontal rule.
+    pub hr: Hsla,
+    pub list_bullet: Hsla,
+}
+
+/// The colours of code, the roles `syntax…` of a theme file.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SyntaxColours {
+    pub comment: Hsla,
+    pub keyword: Hsla,
+    pub function: Hsla,
+    pub variable: Hsla,
+    pub string: Hsla,
+    pub number: Hsla,
+    pub type_name: Hsla,
+    pub operator: Hsla,
+    pub punctuation: Hsla,
 }
 
 impl Global for Theme {}
@@ -217,7 +262,12 @@ impl Theme {
                 rgb(0xa882ff).into(),
                 rgb(0xfa99cd).into(),
             ],
+            markdown: MarkdownColours::default(),
+            syntax: SyntaxColours::default(),
+            markdown_from_file: 0,
+            syntax_from_file: 0,
         }
+        .derived()
     }
 
     pub fn light() -> Self {
@@ -273,7 +323,12 @@ impl Theme {
                 rgb(0x7852ee).into(),
                 rgb(0xd53984).into(),
             ],
+            markdown: MarkdownColours::default(),
+            syntax: SyntaxColours::default(),
+            markdown_from_file: 0,
+            syntax_from_file: 0,
         }
+        .derived()
     }
 
     pub fn for_appearance(appearance: Appearance) -> Self {
@@ -281,6 +336,51 @@ impl Theme {
             Appearance::Dark => Self::dark(),
             Appearance::Light => Self::light(),
         }
+    }
+
+    /// This theme with the Markdown and code colours derived from its other
+    /// fields, as the editor coloured them before theme files had a say: text
+    /// colours that do not read on the page are moved until they do.
+    pub(crate) fn derived(mut self) -> Self {
+        let readable = |color| self.readable(color);
+        let mut markdown = MarkdownColours {
+            heading: readable(self.text),
+            link: readable(self.accent_text),
+            link_url: readable(self.text_faint),
+            code: readable(self.text),
+            code_block: readable(self.text),
+            // A code block is drawn without a frame; a theme file adds one.
+            code_block_border: Hsla::transparent_black(),
+            quote: readable(self.text_muted),
+            quote_border: self.accent,
+            hr: self.border,
+            list_bullet: self.text_faint,
+        };
+        let mut syntax = SyntaxColours {
+            comment: readable(self.text_faint),
+            keyword: readable(self.hue(Hue::Pink)),
+            function: readable(self.hue(Hue::Yellow)),
+            variable: readable(self.hue(Hue::Cyan)),
+            string: readable(self.hue(Hue::Green)),
+            number: readable(self.hue(Hue::Purple)),
+            type_name: readable(self.hue(Hue::Red)),
+            operator: readable(self.text_muted),
+            punctuation: readable(self.text_muted),
+        };
+        // A role the theme file set keeps the colour of the file.
+        for (index, field) in roles::MARKDOWN.iter().enumerate() {
+            if roles::is_set(self.markdown_from_file, index) {
+                field.set(&mut markdown, field.get(&self.markdown));
+            }
+        }
+        for (index, field) in roles::SYNTAX.iter().enumerate() {
+            if roles::is_set(self.syntax_from_file, index) {
+                field.set(&mut syntax, field.get(&self.syntax));
+            }
+        }
+        self.markdown = markdown;
+        self.syntax = syntax;
+        self
     }
 
     /// Preset `1` to `6`, the colours of JSON Canvas; `None` outside that.
@@ -315,12 +415,23 @@ impl Theme {
         };
         // The hover moves away from the text on the accent.
         let accent_hover = Hsla { l: (accent.l + shift).clamp(0.0, 1.0), ..accent };
-        Theme { accent, on_accent, accent_hover, accent_text: self.readable(accent), ..self.clone() }
+        // The two Markdown colours that take from the accent follow it, unless
+        // the theme file chose them itself.
+        let from_file =
+            |role: &str| roles::markdown_index(role).is_some_and(|index| roles::is_set(self.markdown_from_file, index));
+        let mut theme = Theme { accent, on_accent, accent_hover, accent_text: self.readable(accent), ..self.clone() };
+        if !from_file("mdLink") {
+            theme.markdown.link = theme.readable(theme.accent_text);
+        }
+        if !from_file("mdQuoteBorder") {
+            theme.markdown.quote_border = accent;
+        }
+        theme
     }
 
     /// `accent` moved in steps of 0.02 towards the lightness of the text until it
     /// reads on the page, at most as far as the text itself.
-    fn readable(&self, accent: Hsla) -> Hsla {
+    pub(crate) fn readable(&self, accent: Hsla) -> Hsla {
         let delta = self.text.l - accent.l;
         let steps = (delta.abs() / 0.02).ceil();
         let mut accent_text = accent;
@@ -423,7 +534,112 @@ fn install(name: &str, cx: &mut App) {
         None => theme,
     };
     cx.set_global(theme);
+    // The watch belongs to the folder the catalog names. An app that sets its
+    // catalog after it made a window, or a test that replaces one, still gets
+    // the watch on the first theme it picks.
+    watch_theme_files(cx);
     cx.refresh_windows();
+}
+
+/// Keeps the watch on the folder of theme files alive for the life of the app.
+struct ThemeWatcher {
+    _watcher: notify::RecommendedWatcher,
+    _task: Task<()>,
+}
+
+impl Global for ThemeWatcher {}
+
+/// How long saves keep arriving as one reload.
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Re-reads the folder of theme files and draws the theme again in every
+/// window, so a theme file that was just saved shows at once.
+///
+/// A file that no longer parses keeps the theme it had; its fault waits in
+/// [`ThemeCatalog::faults`].
+pub fn reload_themes(cx: &mut App) {
+    if let Some(mut catalog) = cx.try_global::<ThemeCatalog>().cloned() {
+        if catalog.folder().is_some() {
+            catalog.refresh();
+            cx.set_global(catalog);
+        }
+    }
+    let mode = theme_mode(cx);
+    install(resolved(&mode, cx.window_appearance()), cx);
+}
+
+/// Follows the folder of theme files: a save reloads the themes.
+///
+/// Call once, after the catalog was given to [`App::set_global`]. Does nothing
+/// on the second call, and nothing at all when the catalog has no folder.
+pub fn watch_theme_files(cx: &mut App) {
+    if cx.has_global::<ThemeWatcher>() {
+        return;
+    }
+    let Some(folder) = theme_catalog(cx).folder().map(std::path::Path::to_path_buf) else {
+        return;
+    };
+    // A watch on a folder that is not there hears nothing. The folder of the
+    // app's themes may not exist yet; it is made now, so that the theme made
+    // later is a file in a folder already watched.
+    let _ = std::fs::create_dir_all(&folder);
+    let (sender, receiver) = async_channel::unbounded();
+    // The callback runs on the thread of the watch: hand the save over, nothing more.
+    let Some(watcher) = watch::watch(&folder, move || {
+        let _ = sender.send_blocking(());
+    }) else {
+        return;
+    };
+    let task = cx.spawn(async move |cx| {
+        while receiver.recv().await.is_ok() {
+            // An editor writes a file in more than one step: one reload per save.
+            cx.background_executor().timer(SETTLE).await;
+            while receiver.try_recv().is_ok() {}
+            // Fails only when the app is gone, and then the task goes with it.
+            if cx.update(reload_themes).is_err() {
+                return;
+            }
+        }
+    });
+    cx.set_global(ThemeWatcher { _watcher: watcher, _task: task });
+}
+
+/// Keeps a watch on a folder alive for as long as it is held.
+pub struct FolderWatch {
+    _watcher: notify::RecommendedWatcher,
+    _task: Task<()>,
+}
+
+/// Follows a folder: when a file in it is saved, `changed` runs on the app,
+/// once per save.
+///
+/// The folder is made when it is not there, so that a file written into it
+/// later is written into a folder that is already watched. `None` when the
+/// folder cannot be watched: the files still load, they just do not follow a
+/// save by themselves.
+pub fn watch_folder(
+    folder: &std::path::Path,
+    cx: &mut App,
+    changed: impl Fn(&mut App) + 'static,
+) -> Option<FolderWatch> {
+    let _ = std::fs::create_dir_all(folder);
+    let (sender, receiver) = async_channel::unbounded();
+    // The callback runs on the thread of the watch: hand the save over, nothing more.
+    let watcher = watch::watch(folder, move || {
+        let _ = sender.send_blocking(());
+    })?;
+    let task = cx.spawn(async move |cx| {
+        while receiver.recv().await.is_ok() {
+            // An editor writes a file in more than one step: one call per save.
+            cx.background_executor().timer(SETTLE).await;
+            while receiver.try_recv().is_ok() {}
+            // Fails only when the app is gone, and then the task goes with it.
+            if cx.update(&changed).is_err() {
+                return;
+            }
+        }
+    });
+    Some(FolderWatch { _watcher: watcher, _task: task })
 }
 
 /// The WCAG contrast ratio of two opaque colours, 1.0 to 21.0.
@@ -753,5 +969,131 @@ mod tests {
         // Green is the brightest channel, blue the dimmest.
         assert!(contrast(hex(0x00ff00), black) > contrast(hex(0xff0000), black));
         assert!(contrast(hex(0xff0000), black) > contrast(hex(0x0000ff), black));
+    }
+
+    const SAVED: &str = r##"{
+        "name": "saved",
+        "vars": {},
+        "colors": { "text": "TEXT", "muted": "#999999", "dim": "#777777", "accent": "#8888FF",
+            "error": "#D80000", "warning": "#FFD800", "success": "#00D800" },
+        "export": { "pageBg": "#101010", "cardBg": "#101010", "infoBg": "#101010" }
+    }"##;
+
+    fn saved_folder(name: &str) -> std::path::PathBuf {
+        let folder = std::env::temp_dir().join(format!("olivin-themes-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("failed to create the test folder");
+        folder
+    }
+
+    fn save_theme(folder: &std::path::Path, text: &str) {
+        let json = SAVED.replace("TEXT", text);
+        std::fs::write(folder.join("saved.json"), json).expect("failed to write the theme file");
+    }
+
+    #[gpui::test]
+    fn a_saved_theme_file_shows_at_once_and_a_broken_one_keeps_the_last_good(cx: &mut gpui::TestAppContext) {
+        let folder = saved_folder("reload");
+        save_theme(&folder, "#204060");
+        cx.update(|cx| {
+            init(cx);
+            cx.set_global(ThemeCatalog::load(&folder));
+            set_theme_mode(ThemeMode::Named("saved".into()), cx);
+        });
+        let saved = |cx: &mut gpui::TestAppContext| cx.read(|cx| (theme(cx).background, theme(cx).text));
+        let (page, text) = saved(cx);
+        assert_eq!(text, hex(0x204060), "the theme file coloured the text");
+        assert_eq!(page, hex(0x101010), "and the page");
+
+        // Saved again while the app runs: the new colour is there without a restart.
+        save_theme(&folder, "#408060");
+        cx.update(reload_themes);
+        assert_eq!(saved(cx).1, hex(0x408060));
+
+        // Broken: the last good theme stays, and the fault names the file and line.
+        save_theme(&folder, "#0x4080");
+        cx.update(reload_themes);
+        assert_eq!(saved(cx).1, hex(0x408060), "a broken file keeps the theme it had");
+        let faults = cx.read(|cx| theme_catalog(cx).faults().to_vec());
+        assert_eq!(faults.len(), 1, "{faults:?}");
+        assert_eq!(faults.first().map(|fault| fault.file.as_str()), Some("saved.json"));
+        assert_eq!(faults.first().map(|fault| fault.line), Some(4), "{faults:?}");
+        assert!(faults.first().is_some_and(|fault| fault.to_string().starts_with("saved.json:4: ")), "{faults:?}");
+
+        // Fixed: the theme follows again.
+        save_theme(&folder, "#6080A0");
+        cx.update(reload_themes);
+        assert_eq!(saved(cx).1, hex(0x6080A0));
+        assert!(cx.read(|cx| theme_catalog(cx).faults().is_empty()));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
+    fn a_folder_that_is_not_there_yet_is_made_and_watched(cx: &mut gpui::TestAppContext) {
+        // The app names its themes folder before the folder exists; no theme
+        // file has been made yet.
+        let folder = saved_folder("watched-later");
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!(!folder.exists());
+        cx.update(|cx| {
+            init(cx);
+            cx.set_global(ThemeCatalog::load(&folder));
+            set_theme_mode(ThemeMode::Named("saved".into()), cx);
+        });
+        // Picking the theme started the watch, and the watch made the folder it
+        // needs: a theme made later is not a theme made blind.
+        assert!(folder.is_dir(), "the themes folder is made before the watch starts");
+
+        // A file saved into it now shows, with no restart and no reload of ours.
+        // The catalog is what says whether the watch read the file: the mode is
+        // Dark by now, because naming a theme the folder did not have yet falls
+        // back to Dark.
+        save_theme(&folder, "#305070");
+        let mut text = None;
+        for _ in 0..100 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            cx.executor().advance_clock(std::time::Duration::from_millis(60));
+            cx.run_until_parked();
+            text = cx.read(|cx| theme_catalog(cx).get("saved").map(|theme| theme.text));
+            if text == Some(hex(0x305070)) {
+                break;
+            }
+        }
+        assert_eq!(text, Some(hex(0x305070)), "a theme file saved later is seen");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Without a theme file a note draws exactly the colours it drew before the
+    /// roles existed: the text, the readable accent, the muted text, the accent,
+    /// the border and the faint dot, and no frame around a code block.
+    #[test]
+    fn a_note_without_a_theme_file_keeps_the_colours_it_draws_with_today() {
+        for theme in [Theme::dark(), Theme::light()] {
+            let markdown = theme.markdown;
+            assert_eq!(markdown.heading, theme.text, "{theme:?}");
+            assert_eq!(markdown.code, theme.text, "{theme:?}");
+            assert_eq!(markdown.code_block, theme.text, "{theme:?}");
+            assert_eq!(markdown.link, theme.accent_text, "{theme:?}");
+            assert_eq!(markdown.quote, theme.text_muted, "{theme:?}");
+            assert_eq!(markdown.quote_border, theme.accent, "{theme:?}");
+            assert_eq!(markdown.hr, theme.border, "{theme:?}");
+            assert_eq!(markdown.list_bullet, theme.text_faint, "{theme:?}");
+            assert_eq!(markdown.code_block_border, Hsla::transparent_black(), "{theme:?}");
+            assert!(contrast(markdown.link_url, theme.background) >= 4.5, "{theme:?}");
+
+            // Code keeps the hues it always had; the two faint roles are lifted
+            // to read on the page.
+            let syntax = theme.syntax;
+            assert_eq!(syntax.comment, theme.readable(theme.text_faint), "{theme:?}");
+            let hue = |hue| theme.readable(theme.hue(hue));
+            assert_eq!(syntax.keyword, hue(Hue::Pink), "{theme:?}");
+            assert_eq!(syntax.function, hue(Hue::Yellow), "{theme:?}");
+            assert_eq!(syntax.variable, hue(Hue::Cyan), "{theme:?}");
+            assert_eq!(syntax.string, hue(Hue::Green), "{theme:?}");
+            assert_eq!(syntax.number, hue(Hue::Purple), "{theme:?}");
+            assert_eq!(syntax.type_name, hue(Hue::Red), "{theme:?}");
+            assert_eq!(syntax.operator, theme.readable(theme.text_muted), "{theme:?}");
+            assert_eq!(syntax.punctuation, theme.readable(theme.text_muted), "{theme:?}");
+        }
     }
 }

@@ -6,9 +6,9 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{App, Context, Global, WeakEntity};
+use gpui::{App, Context, Global, Hsla, Rgba, WeakEntity};
 use olivin_markdown::syntax::{Line, LineKind, Syntax};
-use olivin_ui::Hue;
+use olivin_ui::{SyntaxColours, theme};
 use syntect::easy::ScopeRangeIterator;
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 
@@ -19,9 +19,11 @@ use crate::inline::Tone;
 
 type Tones = Vec<(Range<usize>, Tone)>;
 
+/// What one span of a line is, kept so a theme change colours it again without
+/// the grammar.
 struct ColouredRow {
     range: Range<usize>,
-    tones: Tones,
+    kinds: Vec<(Range<usize>, Kind)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -40,18 +42,27 @@ enum Kind {
 }
 
 impl Kind {
-    fn tone(self) -> Tone {
-        match self {
-            Self::Comment => Tone::Faint,
-            Self::Function => Tone::Hue(Hue::Yellow),
-            Self::Keyword => Tone::Hue(Hue::Pink),
-            Self::String => Tone::Hue(Hue::Green),
-            Self::Number | Self::Constant => Tone::Hue(Hue::Purple),
-            Self::Type | Self::RustStorage => Tone::Hue(Hue::Red),
-            Self::Property => Tone::Hue(Hue::Cyan),
-            Self::Operator | Self::Punctuation => Tone::Muted,
-        }
+    /// The colour of this kind in the theme, as the run is drawn with.
+    fn tone(self, syntax: &SyntaxColours) -> Tone {
+        let colour = match self {
+            Self::Comment => syntax.comment,
+            Self::Function => syntax.function,
+            Self::Keyword => syntax.keyword,
+            Self::String => syntax.string,
+            Self::Number | Self::Constant => syntax.number,
+            Self::Type | Self::RustStorage => syntax.type_name,
+            Self::Property => syntax.variable,
+            Self::Operator => syntax.operator,
+            Self::Punctuation => syntax.punctuation,
+        };
+        Tone::Rgb(rgb_hex(colour))
     }
+}
+
+/// A colour as the `0xRRGGBB` number a [`Tone::Rgb`] carries. gpui packs an
+/// [`Rgba`] as `0xRRGGBBAA`, so the alpha byte is dropped.
+fn rgb_hex(colour: Hsla) -> u32 {
+    u32::from(Rgba::from(colour)) >> 8
 }
 
 struct Grammars {
@@ -111,7 +122,7 @@ impl Grammars {
         self.syntaxes.find_syntax_by_token(name).filter(|syntax| syntax.name != "Plain Text")
     }
 
-    fn tone(&self, stack: &ScopeStack, token: &str) -> Option<Tone> {
+    fn kind(&self, stack: &ScopeStack, token: &str) -> Option<Kind> {
         stack
             .scopes
             .iter()
@@ -122,7 +133,6 @@ impl Grammars {
                 _ => kind,
             })
             .max()
-            .map(Kind::tone)
     }
 
     fn block(&self, language: &str, text: &str, mut offset: usize, prefixes: &[usize]) -> Option<Vec<ColouredRow>> {
@@ -140,7 +150,7 @@ impl Grammars {
             input.push_str(content);
             input.push('\n');
             let ops = parser.parse_line(&input, &self.syntaxes).ok()?;
-            let mut tones: Tones = Vec::new();
+            let mut kinds: Vec<(Range<usize>, Kind)> = Vec::new();
             for (range, op) in ScopeRangeIterator::new(&ops, &input) {
                 stack.apply(op).ok()?;
                 let end = range.end.min(content.len());
@@ -148,20 +158,19 @@ impl Grammars {
                     continue;
                 }
                 let Some(token) = content.get(range.start..end) else { continue };
-                if let Some(tone) = self.tone(&stack, token) {
-                    let shifted = prefix + range.start..prefix + end;
-                    if let Some((last, previous)) = tones.last_mut()
-                        && *previous == tone
-                        && last.end == shifted.start
-                    {
-                        last.end = shifted.end;
-                    } else {
-                        tones.push((shifted, tone));
-                    }
+                let Some(kind) = self.kind(&stack, token) else { continue };
+                let shifted = prefix + range.start..prefix + end;
+                if let Some((last, previous)) = kinds.last_mut()
+                    && *previous == kind
+                    && last.end == shifted.start
+                {
+                    last.end = shifted.end;
+                } else {
+                    kinds.push((shifted, kind));
                 }
             }
-            if !tones.is_empty() {
-                coloured.push(ColouredRow { range: offset..offset + raw.len(), tones });
+            if !kinds.is_empty() {
+                coloured.push(ColouredRow { range: offset..offset + raw.len(), kinds });
             }
             offset += line.len() + 1;
         }
@@ -192,6 +201,13 @@ pub(crate) fn attach(cx: &mut Context<Editor>) {
         })
         .detach();
     }
+    // A theme change asks for the same blocks again, so they are drawn in the
+    // colours of the new theme without reading the grammar.
+    cx.observe_global::<olivin_ui::Theme>(|editor, cx| {
+        editor.state.borrow_mut().code.syntax = theme(cx).syntax;
+        cx.notify();
+    })
+    .detach();
 }
 
 pub(crate) fn sync(editor: &Editor, cx: &Context<Editor>) {
@@ -312,8 +328,10 @@ struct Snapshot {
 }
 
 pub(crate) fn launch(editor: &Editor, view: WeakEntity<Editor>, cx: &App) {
+    let syntax = theme(cx).syntax;
     let mut state = editor.state.borrow_mut();
     let cache = &mut state.code;
+    cache.syntax = syntax;
     for key in std::mem::take(&mut cache.queued) {
         if let Some((grammars, snapshot)) = cache.snapshot(&key, editor.text()) {
             run(view.clone(), key, grammars, snapshot, cx);
@@ -347,6 +365,9 @@ fn run(view: WeakEntity<Editor>, key: Rc<Cell<usize>>, grammars: Arc<Grammars>, 
 #[derive(Default)]
 pub struct Cache {
     grammars: Option<Arc<Grammars>>,
+    /// The code colours the rows are drawn in: a theme change recolours them
+    /// without asking the grammar again.
+    syntax: SyntaxColours,
     blocks: BTreeMap<usize, Block>,
     queued: Vec<Rc<Cell<usize>>>,
     version: u64,
@@ -465,11 +486,11 @@ impl Cache {
         });
     }
 
-    pub(crate) fn tones(&self, line: &Line) -> &[(Range<usize>, Tone)] {
+    pub(crate) fn tones(&self, line: &Line) -> Tones {
         let offset = line.range.start;
-        let Some((&start, block)) = self.blocks.range(..offset).next_back() else { return &[] };
+        let Some((&start, block)) = self.blocks.range(..offset).next_back() else { return Vec::new() };
         if block.seen != self.generation || offset < start + block.body.start || offset > start + block.body.end {
-            return &[];
+            return Vec::new();
         }
         block
             .rows
@@ -477,7 +498,8 @@ impl Cache {
             .ok()
             .and_then(|index| block.rows.get(index))
             .filter(|row| row.range.end == line.range.end - start)
-            .map_or(&[], |row| row.tones.as_slice())
+            .map(|row| row.kinds.iter().map(|(range, kind)| (range.clone(), kind.tone(&self.syntax))).collect())
+            .unwrap_or_default()
     }
 
     fn block(&mut self, key: &Rc<Cell<usize>>) -> Option<&mut Block> {

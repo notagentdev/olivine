@@ -2,8 +2,8 @@
 
 use std::time::Instant;
 
-use gpui::{AnyView, Entity, Hsla, Keystroke, TestAppContext, VisualTestContext, point, px, size};
-use olivin_ui::{Hue, ThemeMode, set_theme_mode, theme};
+use gpui::{AnyView, Entity, Hsla, Keystroke, Rgba, TestAppContext, VisualTestContext, point, px, size};
+use olivin_ui::{ThemeMode, set_theme_mode, theme};
 
 use crate::{Editor, Mode, init, inline};
 
@@ -59,6 +59,11 @@ fn plain(view: &Entity<Editor>, cx: &mut VisualTestContext, index: usize) {
     });
 }
 
+/// A theme colour as the drawn run carries it: the 8 bits a channel keeps.
+fn drawn(colour: Hsla) -> Hsla {
+    gpui::rgb(u32::from(Rgba::from(colour)) >> 8).into()
+}
+
 /// The run containing a token, not just some run on the same line.
 fn colour(view: &Entity<Editor>, cx: &mut VisualTestContext, index: usize, token: &str) -> Hsla {
     view.read_with(cx, |editor, _| {
@@ -84,32 +89,34 @@ fn rust_runs_use_each_theme_in_all_modes(cx: &mut TestAppContext) {
         for mode in [Mode::LivePreview, Mode::Source, Mode::Reading] {
             view.update(cx, |editor, cx| editor.set_mode(mode, cx));
             paint(&view, cx);
-            let (pink, yellow, green, purple, red, faint, muted, body) = view.read_with(cx, |_, cx| {
+            let colours = view.read_with(cx, |_, cx| {
                 let theme = theme(cx);
-                (
-                    theme.hue(Hue::Pink),
-                    theme.hue(Hue::Yellow),
-                    theme.hue(Hue::Green),
-                    theme.hue(Hue::Purple),
-                    theme.hue(Hue::Red),
-                    theme.text_faint,
-                    theme.text_muted,
+                [
+                    theme.syntax.keyword,
+                    theme.syntax.function,
+                    theme.syntax.string,
+                    theme.syntax.number,
+                    theme.syntax.type_name,
+                    theme.syntax.comment,
+                    theme.syntax.operator,
+                    theme.syntax.punctuation,
                     theme.text,
-                )
+                ]
             });
+            let [keyword, function, text, number, type_name, comment, operator, punctuation, body] = colours;
             for (row, token, want) in [
-                (1, "fn", pink),
-                (1, "main", yellow),
-                (2, "let", pink),
-                (2, "\"a\"", green),
-                (2, "// c", faint),
+                (1, "fn", keyword),
+                (1, "main", function),
+                (2, "let", keyword),
+                (2, "\"a\"", text),
+                (2, "// c", comment),
                 (3, "number", body),
-                (3, "u32", red),
-                (3, "42", purple),
-                (3, "=", muted),
-                (3, ";", muted),
+                (3, "u32", type_name),
+                (3, "42", number),
+                (3, "=", operator),
+                (3, ";", punctuation),
             ] {
-                assert_eq!(colour(&view, cx, row, token), want, "{token}");
+                assert_eq!(colour(&view, cx, row, token), drawn(want), "{token}");
             }
         }
     }
@@ -127,8 +134,8 @@ fn named_fences_and_aliases_only(cx: &mut TestAppContext) {
         if name.is_empty() {
             plain(&view, cx, 1);
         } else {
-            let pink = view.read_with(cx, |_, cx| theme(cx).hue(Hue::Pink));
-            assert_eq!(colour(&view, cx, 1, "fn"), pink, "{name}");
+            let keyword = view.read_with(cx, |_, cx| theme(cx).syntax.keyword);
+            assert_eq!(colour(&view, cx, 1, "fn"), drawn(keyword), "{name}");
         }
     }
     view.update(cx, |editor, cx| editor.set_text("```nonsense\nfn main() {}\n```\n\n    fn main() {}".into(), cx));
@@ -143,12 +150,12 @@ fn json_python_and_shell_are_coloured(cx: &mut TestAppContext) {
     let (view, cx) =
         open("```json\n{\"key\": \"value\"}\n```\n\n~~~Python\nprint('hello')\n~~~\n\n```shell\n# a comment\n```", cx);
     ready(&view, cx);
-    let (green, cyan, faint) =
-        view.read_with(cx, |_, cx| (theme(cx).hue(Hue::Green), theme(cx).hue(Hue::Cyan), theme(cx).text_faint));
-    assert_eq!(colour(&view, cx, 1, "key"), cyan);
-    assert_eq!(colour(&view, cx, 1, "\"value\""), green);
-    assert_eq!(colour(&view, cx, 5, "'hello'"), green);
-    assert_eq!(colour(&view, cx, 9, "# a comment"), faint);
+    let (text, property, comment) =
+        view.read_with(cx, |_, cx| (theme(cx).syntax.string, theme(cx).syntax.variable, theme(cx).syntax.comment));
+    assert_eq!(colour(&view, cx, 1, "key"), drawn(property));
+    assert_eq!(colour(&view, cx, 1, "\"value\""), drawn(text));
+    assert_eq!(colour(&view, cx, 5, "'hello'"), drawn(text));
+    assert_eq!(colour(&view, cx, 9, "# a comment"), drawn(comment));
 }
 
 #[gpui::test]
@@ -156,8 +163,10 @@ fn typing_recolours_only_the_edited_block(cx: &mut TestAppContext) {
     let text = "Before\n\n```rs\nlet value = rest;\n```\n\n```rs\nfn untouched() {}\n```\n\nAfter";
     let (view, cx) = open(text, cx);
     ready(&view, cx);
-    let (body, green, yellow) =
-        view.read_with(cx, |_, cx| (theme(cx).text, theme(cx).hue(Hue::Green), theme(cx).hue(Hue::Yellow)));
+    let (body, string, function) = view.read_with(cx, |_, cx| {
+        let theme = theme(cx);
+        (theme.text, theme.syntax.string, theme.syntax.function)
+    });
     assert_eq!(colour(&view, cx, 3, "rest"), body);
     assert_eq!(count(&view, cx), 2);
     for _ in 0..20 {
@@ -171,10 +180,10 @@ fn typing_recolours_only_the_edited_block(cx: &mut TestAppContext) {
     go(&view, cx, text.find("rest").unwrap() + 'é'.len_utf8());
     input(&view, cx, "\"");
     assert_eq!(count(&view, cx), 3);
-    assert_eq!(colour(&view, cx, 7, "untouched"), yellow);
+    assert_eq!(colour(&view, cx, 7, "untouched"), drawn(function));
     settle(&view, cx);
     assert_eq!(count(&view, cx), 3);
-    assert_eq!(colour(&view, cx, 3, "\"rest;"), green);
+    assert_eq!(colour(&view, cx, 3, "\"rest;"), drawn(string));
 }
 
 #[gpui::test]
@@ -182,20 +191,20 @@ fn rapid_edits_keep_other_rows_and_only_apply_the_last_snapshot(cx: &mut TestApp
     let source = "Before\n\n```rs\nfn main() {}\nlet value = rest;\n// tail\n```";
     let (view, cx) = open(source, cx);
     ready(&view, cx);
-    let (yellow, faint) = view.read_with(cx, |_, cx| (theme(cx).hue(Hue::Yellow), theme(cx).text_faint));
+    let (function, comment) = view.read_with(cx, |_, cx| (theme(cx).syntax.function, theme(cx).syntax.comment));
     go(&view, cx, source.find("rest").unwrap());
     input(&view, cx, "\"");
     assert_eq!(count(&view, cx), 2);
-    assert_eq!(colour(&view, cx, 3, "main"), yellow);
+    assert_eq!(colour(&view, cx, 3, "main"), drawn(function));
     input(&view, cx, "backspace");
     input(&view, cx, "/");
     input(&view, cx, "/");
     go(&view, cx, 1);
     input(&view, cx, "é");
     assert_eq!(count(&view, cx), 2, "only one job per block can run at a time");
-    assert_eq!(colour(&view, cx, 3, "main"), yellow);
+    assert_eq!(colour(&view, cx, 3, "main"), drawn(function));
     plain(&view, cx, 4);
-    assert_eq!(colour(&view, cx, 5, "// tail"), faint);
+    assert_eq!(colour(&view, cx, 5, "// tail"), drawn(comment));
 
     let notices = std::rc::Rc::new(std::cell::Cell::new(0));
     let seen = notices.clone();
@@ -203,7 +212,7 @@ fn rapid_edits_keep_other_rows_and_only_apply_the_last_snapshot(cx: &mut TestApp
     settle(&view, cx);
     assert_eq!(count(&view, cx), 3, "the latest edited snapshot starts one follow-up job");
     assert_eq!(notices.get(), 1, "the stale snapshot does not request a repaint");
-    assert_eq!(colour(&view, cx, 4, "//rest;"), faint);
+    assert_eq!(colour(&view, cx, 4, "//rest;"), drawn(comment));
 }
 
 #[gpui::test]
@@ -249,8 +258,8 @@ fn background_load_notifies_and_preserves_caret_selection_and_copy(cx: &mut Test
     ready(&view, cx);
     assert_eq!(notices.get(), 2, "the loader and first colours each request one repaint without input");
     assert_eq!(view.read_with(cx, |editor, _| (editor.cursor(), editor.selection())), (before.1, before.2.clone()));
-    let green = view.read_with(cx, |_, cx| theme(cx).hue(Hue::Green));
-    assert_eq!(colour(&view, cx, 1, "\"é\""), green);
+    let string = view.read_with(cx, |_, cx| theme(cx).syntax.string);
+    assert_eq!(colour(&view, cx, 1, "\"é\""), drawn(string));
     go(&view, cx, at);
     assert_eq!(selection_and_copy(cx), before);
 }
@@ -294,4 +303,39 @@ fn colours_in_a_thousand_line_rust_block(cx: &mut TestAppContext) {
         inside[2], outside[2], recolour[2],
     );
     assert_eq!(count(&view, cx), 6);
+}
+
+#[gpui::test]
+fn a_theme_file_colours_the_code_and_a_change_costs_no_grammar(cx: &mut TestAppContext) {
+    let (view, cx) = open("```rust\nlet x = \"a\";\n```", cx);
+    ready(&view, cx);
+    let folder = std::env::temp_dir().join(format!(
+        "olivin-code-{}",
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_nanos())
+    ));
+    std::fs::create_dir_all(&folder).expect("temporary folder");
+    std::fs::write(
+        folder.join("mine.json"),
+        r##"{
+            "name": "Mine",
+            "vars": {},
+            "colors": { "text": "", "muted": "#999999", "dim": "#777777", "accent": "#8888FF",
+                "error": "#D80000", "warning": "#FFD800", "success": "#00D800",
+                "syntaxString": "#123456" },
+            "export": { "pageBg": "#18242C", "cardBg": "#18242C", "infoBg": "#18242C" }
+        }"##,
+    )
+    .expect("theme file");
+    let catalog = olivin_ui::ThemeCatalog::load(&folder);
+    std::fs::remove_dir_all(&folder).expect("remove temporary themes");
+    cx.update(|_, cx| cx.set_global(catalog));
+    cx.update(|_, cx| set_theme_mode(ThemeMode::Named("mine".into()), cx));
+    paint(&view, cx);
+    assert_eq!(colour(&view, cx, 1, "\"a\""), drawn(gpui::rgb(0x123456).into()));
+    let reads = count(&view, cx);
+    cx.update(|_, cx| set_theme_mode(ThemeMode::Dark, cx));
+    paint(&view, cx);
+    let string = view.read_with(cx, |_, cx| theme(cx).syntax.string);
+    assert_eq!(colour(&view, cx, 1, "\"a\""), drawn(string));
+    assert_eq!(count(&view, cx), reads, "a new theme colours the rows it has");
 }

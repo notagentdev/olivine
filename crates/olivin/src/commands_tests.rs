@@ -186,6 +186,7 @@ fn known_command_ids_and_default_keys_are_unique() {
         "workspace:goto-tab-8",
         "workspace:goto-tab-9",
         "app:toggle-theme",
+        "app:change-theme",
         "app:font-size-increase",
         "app:font-size-decrease",
         "app:font-size-reset",
