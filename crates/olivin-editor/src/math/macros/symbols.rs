@@ -1,4 +1,8 @@
 //! Additional symbol names with glyphs in the bundled STIX Two Math font.
+//!
+//! The text companion characters are the characters their names describe, written as the
+//! typesetter can read them. A name whose character the font has no glyph for stays as it is,
+//! because an empty box would say less than the name.
 
 /// TeX keeps upright Greek separate from ordinary math letters.
 pub(super) fn replacement(name: &str) -> Option<&'static str> {
@@ -31,17 +35,22 @@ pub(super) fn replacement(name: &str) -> Option<&'static str> {
         "textasciiacute" => "´",
         "textasciibreve" => "˘",
         "textasciicaron" => "ˇ",
+        "textasciicircum" => r"\text{\textasciicircum}",
         "textasciidieresis" => "¨",
         "textasciimacron" => "¯",
+        "textasciitilde" => r"\text{\textasciitilde}",
         "textasteriskcentered" | "textborn" => "∗",
+        "textbackslash" => r"\text{\textbackslash}",
         "textbar" => "|",
         "textbardbl" => "‖",
         "textbigcircle" => "◯",
         "textblank" => "␢",
+        "textbraceleft" => r"\text{\{}",
+        "textbraceright" => r"\text{\}}",
         "textbrokenbar" => "¦",
         "textbullet" => "•",
         "textcelsius" => "℃",
-        "textcent" => "¢",
+        "textcent" | "textcentoldstyle" => "¢",
         "textcircledP" => "℗",
         "textcopyright" => "©",
         "textcurrency" => "¤",
@@ -50,6 +59,8 @@ pub(super) fn replacement(name: &str) -> Option<&'static str> {
         "textdegree" => "°",
         "textdiscount" => "⁒",
         "textdiv" => "÷",
+        "textdivorced" => "⚮",
+        "textdollar" | "textdollaroldstyle" => r"\text{\$}",
         "textdong" => "₫",
         "textdownarrow" => "↓",
         "textellipsis" => "…",
@@ -106,9 +117,21 @@ pub(super) fn replacement(name: &str) -> Option<&'static str> {
         "texttimes" => "×",
         "texttrademark" => "™",
         "texttwosuperior" => "²",
+        "textunderscore" => r"\text{\_}",
         "textuparrow" => "↑",
         "textvisiblespace" => "␣",
         "textyen" | "yen" => "¥",
+        // An old-style figure is the digit itself; its shape belongs to the font.
+        "textzerooldstyle" => "0",
+        "textoneoldstyle" => "1",
+        "texttwooldstyle" => "2",
+        "textthreeoldstyle" => "3",
+        "textfouroldstyle" => "4",
+        "textfiveoldstyle" => "5",
+        "textsixoldstyle" => "6",
+        "textsevenoldstyle" => "7",
+        "texteightoldstyle" => "8",
+        "textnineoldstyle" => "9",
         "ulcorner" => "⌜",
         "upalpha" => r"\mathrm{α}",
         "upbeta" => r"\mathrm{β}",
@@ -204,5 +227,42 @@ mod tests {
         assert_eq!(macros.expand(r"\\upalpha").unwrap(), r"\\upalpha");
         assert_eq!(macros.expand(r"\renewcommand{\upalpha}{Q}\upalpha").unwrap(), "Q");
         assert_eq!(macros.expand(r"\upalpha").unwrap(), "Q");
+    }
+
+    #[test]
+    fn text_companion_punctuation_and_figures_render_in_math_and_text() {
+        let mut errors = Vec::new();
+        for name in [
+            "textasciicircum",
+            "textasciitilde",
+            "textbackslash",
+            "textbraceleft",
+            "textbraceright",
+            "textunderscore",
+            "textdivorced",
+            "textcentoldstyle",
+            "textdollar",
+            "textdollaroldstyle",
+            "textzerooldstyle",
+            "textoneoldstyle",
+            "texttwooldstyle",
+            "textthreeoldstyle",
+            "textfouroldstyle",
+            "textfiveoldstyle",
+            "textsixoldstyle",
+            "textsevenoldstyle",
+            "texteightoldstyle",
+            "textnineoldstyle",
+        ] {
+            for source in [format!(r"\{name}"), format!(r"\text{{\{name}}}")] {
+                let expanded = Macros::default().expand(&source).unwrap();
+                match typeset(&Recipe { source: expanded.into(), display: true }) {
+                    Ok(formula) if formula.width > 0. && formula.svg.contains("path") => {}
+                    Ok(_) => errors.push(format!("{source} has no visible glyph")),
+                    Err(error) => errors.push(format!("{source} failed with {error}")),
+                }
+            }
+        }
+        assert!(errors.is_empty(), "{}", errors.join("\n"));
     }
 }
