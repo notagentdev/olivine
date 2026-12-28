@@ -196,6 +196,9 @@ impl Macros {
             || out.contains(r"\x")
             || out.contains(r"\lparen")
             || out.contains(r"\rparen")
+            || out.contains(r"\splitfrac")
+            || out.contains(r"\splitdfrac")
+            || out.contains(r"\prescript")
         {
             mathtools::expand(&out)?
         } else {

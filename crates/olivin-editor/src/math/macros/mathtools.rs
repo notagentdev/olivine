@@ -1,9 +1,21 @@
 //! The `mathtools` commands this crate can draw as plain TeX: the arrows of the `\x…` family with a
-//! label above them (and one below), `\lparen`/`\rparen`, and pairs declared with
-//! `\DeclarePairedDelimiter` or `\DeclarePairedDelimiterX`.
+//! label above them (and one below), `\lparen`/`\rparen`, pairs declared with
+//! `\DeclarePairedDelimiter` or `\DeclarePairedDelimiterX`, the stack of `\splitfrac` and
+//! `\splitdfrac`, and the scripts `\prescript` writes on the left of its base.
 //!
 //! Every other `mathtools` command is left exactly as it stands. A pair is declared for the whole
 //! formula it is written in, before or after its use, and not beyond that formula.
+//!
+//! `\splitfrac` and `\splitdfrac` stack their two parts on top of each other without the line of a
+//! fraction. The typesetter draws no fraction without a rule, so each one becomes the two centered
+//! rows of a one-column matrix, which is the same stack written in plain TeX. The typesetter sets
+//! the rows of a matrix in text size and `\splitdfrac` asks for display size, so the two commands
+//! draw the same; the space between their two rows is TeX's between the lines of a matrix.
+//!
+//! `\prescript{sup}{sub}{base}` writes its two scripts on the left of its base, which plain TeX has no
+//! command for: an empty group carries the scripts, the base follows it, and the whole of it is one
+//! group, so a script or a mark written after the prescript belongs to all of it. A script that is left
+//! empty is left out, so it draws nothing.
 //!
 //! Names and meanings follow the MathJax `mathtools` extension. The output is ordinary TeX and is
 //! scanned once more, so an argument may hold another command; the work is bounded by the same
@@ -36,6 +48,14 @@ const ARROWS: &[(&str, &str)] = &[
 
 /// The sizes `\abs[\Big]{x}` may ask for; each one also has the `\Bigl` and `\Bigr` forms.
 const SIZES: &[&str] = &["big", "Big", "bigg", "Bigg"];
+
+/// The commands that stack their two arguments without a line between them. `\splitdfrac` asks for
+/// the largest size and `\splitfrac` for the size around it; the typesetter draws both rows at text
+/// size, so the two are the same here.
+const STACKS: &[&str] = &["splitdfrac", "splitfrac"];
+
+/// The command that writes scripts on the left of its base.
+const PRESCRIPT: &str = "prescript";
 
 /// Our own guard: a formula that declares more pairs than this is a mistake, not a formula.
 const MAX_PAIRS: usize = 64;
@@ -145,6 +165,12 @@ fn convert(name: &str, after: &str, pairs: &Pairs, limit: usize) -> Result<Optio
     if let Some(paren) = paren(name) {
         return Ok(Some(Done { tex: paren.to_owned(), used: 0, rescan: false }));
     }
+    if STACKS.contains(&name) {
+        return stack(name, after, limit).map(Some);
+    }
+    if name == PRESCRIPT {
+        return prescript(name, after, limit).map(Some);
+    }
     if let Some((_, pair)) = pairs.iter().find(|(declared, _)| declared.as_str() == name) {
         return delimiter(name, pair, after, limit).map(Some);
     }
@@ -187,6 +213,51 @@ fn labelled(name: &str, arrow: &str, after: &str, limit: usize) -> Result<Done, 
         push(&mut tex, "}}", limit)?;
     }
     Ok(Done { tex, used: at, rescan: true })
+}
+
+/// `\splitfrac{above}{below}` and `\splitdfrac{above}{below}`: two centered rows of a one-column
+/// matrix, which carries no rule and keeps TeX's line spacing between them.
+fn stack(name: &str, after: &str, limit: usize) -> Result<Done, String> {
+    let (above, used) = super::argument(after).ok_or_else(|| missing(name))?;
+    let (below, rest) = super::argument(after.get(used..).unwrap_or_default()).ok_or_else(|| missing(name))?;
+    let mut tex = String::new();
+    push(&mut tex, "\\begin{matrix}", limit)?;
+    push(&mut tex, above.trim(), limit)?;
+    push(&mut tex, "\\\\", limit)?;
+    push(&mut tex, below.trim(), limit)?;
+    push(&mut tex, "\\end{matrix}", limit)?;
+    Ok(Done { tex, used: used + rest, rescan: true })
+}
+
+/// `\prescript{sup}{sub}{base}`: the scripts on a group that holds nothing, then the base, all in one
+/// group. `^{}` and `_{}` are the scripts of that empty group, which the typesetter draws to the left of
+/// the base because it is nothing wide.
+fn prescript(name: &str, after: &str, limit: usize) -> Result<Done, String> {
+    if after.trim_start().starts_with('*') {
+        return Err(format!("\\{name} takes no star"));
+    }
+    let (sup, used) = super::argument(after).ok_or_else(|| missing(name))?;
+    let (sub, rest) = super::argument(after.get(used..).unwrap_or_default()).ok_or_else(|| missing(name))?;
+    let (base, tail) = super::argument(after.get(used + rest..).unwrap_or_default()).ok_or_else(|| missing(name))?;
+    let (sup, sub) = (sup.trim(), sub.trim());
+    let mut tex = String::new();
+    push(&mut tex, "{", limit)?;
+    if !sup.is_empty() || !sub.is_empty() {
+        push(&mut tex, "{}", limit)?;
+        if !sup.is_empty() {
+            push(&mut tex, "^{", limit)?;
+            push(&mut tex, sup, limit)?;
+            push(&mut tex, "}", limit)?;
+        }
+        if !sub.is_empty() {
+            push(&mut tex, "_{", limit)?;
+            push(&mut tex, sub, limit)?;
+            push(&mut tex, "}", limit)?;
+        }
+    }
+    push(&mut tex, &base, limit)?;
+    push(&mut tex, "}", limit)?;
+    Ok(Done { tex, used: used + rest + tail, rescan: true })
 }
 
 /// `\abs{x}`, `\abs*{x}` and `\abs[\Big]{x}` for a pair the formula declared.
@@ -452,11 +523,75 @@ mod tests {
     }
 
     #[test]
+    fn a_split_fraction_is_two_rows_of_a_matrix() {
+        assert_eq!(done(r"\splitfrac{a+b}{c+d}"), r"\begin{matrix}a+b\\c+d\end{matrix}");
+        assert_eq!(done(r"\splitdfrac{ x }{ y }"), r"\begin{matrix}x\\y\end{matrix}");
+        assert_eq!(done(r"a\splitfrac{b}{c}d"), r"a\begin{matrix}b\\c\end{matrix}d");
+    }
+
+    #[test]
+    fn what_a_split_fraction_stacks_is_expanded_too() {
+        assert_eq!(
+            done(r"\splitfrac{\xrightarrow{x}}{y}"),
+            r"\begin{matrix}\overset{x}{\longrightarrow}\\y\end{matrix}"
+        );
+        assert_eq!(
+            done(r"\splitfrac{\frac{a}{b}}{\splitfrac{c}{d}}"),
+            r"\begin{matrix}\frac{a}{b}\\\begin{matrix}c\\d\end{matrix}\end{matrix}"
+        );
+    }
+
+    #[test]
+    fn a_split_fraction_takes_both_of_its_arguments_or_gives_an_error() {
+        assert_eq!(done(r"\splitfracs{a}{b}"), r"\splitfracs{a}{b}");
+        assert_eq!(done(r"\splitdfracs{a}{b}"), r"\splitdfracs{a}{b}");
+        assert!(error(r"\splitfrac").contains("Missing argument"));
+        assert!(error(r"\splitfrac{a}").contains("Missing argument"));
+        assert!(error(r"\splitdfrac{a}").contains("Missing argument"));
+    }
+
+    #[test]
+    fn a_prescript_writes_its_scripts_before_its_base() {
+        assert_eq!(done(r"\prescript{a}{b}{c}"), r"{{}^{a}_{b}c}");
+        assert_eq!(done(r"\prescript{14}{6}{\mathrm{C}}"), r"{{}^{14}_{6}\mathrm{C}}");
+        assert_eq!(done(r"x\prescript{a}{b}{c}y"), r"x{{}^{a}_{b}c}y");
+        // The whole prescript is one group, so what follows it belongs to all of it.
+        assert_eq!(done(r"\prescript{a}{b}{c}^2"), r"{{}^{a}_{b}c}^2");
+        assert_eq!(done(r"\prescript{a}{b}{c}_{d}"), r"{{}^{a}_{b}c}_{d}");
+    }
+
+    #[test]
+    fn a_script_a_prescript_leaves_empty_draws_nothing() {
+        assert_eq!(done(r"\prescript{a}{}{c}"), r"{{}^{a}c}");
+        assert_eq!(done(r"\prescript{}{b}{c}"), r"{{}_{b}c}");
+        assert_eq!(done(r"\prescript{ }{ }{c}"), r"{c}");
+        assert_eq!(done(r"\prescript{}{}{c}"), r"{c}");
+    }
+
+    #[test]
+    fn what_a_prescript_writes_is_expanded_too() {
+        assert_eq!(
+            done(r"\prescript{\xrightarrow{x}}{}{\frac{a}{b}}"),
+            r"{{}^{\overset{x}{\longrightarrow}}\frac{a}{b}}"
+        );
+        assert_eq!(done(r"\prescript{a}{b}{\prescript{c}{d}{x}}"), r"{{}^{a}_{b}{{}^{c}_{d}x}}");
+        assert_eq!(done(r"\prescript{\splitfrac{a}{b}}{c}{d}"), r"{{}^{\begin{matrix}a\\b\end{matrix}}_{c}d}");
+    }
+
+    #[test]
+    fn a_prescript_takes_three_arguments_or_gives_an_error() {
+        assert_eq!(done(r"\prescripts{a}{b}{c}"), r"\prescripts{a}{b}{c}");
+        assert!(error(r"\prescript").contains("Missing argument"));
+        assert!(error(r"\prescript{a}").contains("Missing argument"));
+        assert!(error(r"\prescript{a}{b}").contains("Missing argument"));
+        assert!(error(r"\prescript*{a}{b}{c}").contains("takes no star"));
+    }
+
+    #[test]
     fn what_is_not_known_is_left_as_it_stands() {
         // A pair that is not declared here is handled by the following physics pass.
         assert_eq!(done(r"a\coloneqq b"), r"a\coloneqq b");
         assert_eq!(done(r"\mathclap{x}"), r"\mathclap{x}");
-        assert_eq!(done(r"\prescript{a}{b}{c}"), r"\prescript{a}{b}{c}");
         assert_eq!(done(r"\abs{x}\norm{y}"), r"\abs{x}\norm{y}");
     }
 
@@ -488,5 +623,59 @@ mod tests {
         }
         assert!(error(&declarations).contains("at most 64"));
         assert!(error(&r"\lparen".repeat(super::super::MAX_MACROS + 1)).contains("MathJax"));
+    }
+}
+
+#[cfg(test)]
+mod rendering {
+    use crate::math::{Recipe, macros::Macros, pass, typeset};
+
+    #[test]
+    fn split_fractions_are_stacked_in_a_note() {
+        for command in [r"\splitfrac{a+b}{c+d}", r"\splitdfrac{1}{2}", r"x\splitfrac{a}{b}y"] {
+            let note = format!("$$\n{command}\n$$");
+            let formulas = pass::run(&olivin_markdown::syntax(&note), &note);
+            let Some(formula) = formulas.first() else { panic!("{command} was not read as a formula") };
+            assert!(formula.source.contains(r"\begin{matrix}"), "{command} gave {:?}", formula.source);
+            let drawn = typeset(&Recipe { source: formula.source.clone(), display: true })
+                .unwrap_or_else(|error| panic!("{command} failed: {error}"));
+            assert!(drawn.width > 0. && drawn.svg.contains("path"), "{command}");
+            // Two rows of text: taller than one line, and still what TeX gives a matrix.
+            let height = drawn.above + drawn.below;
+            let plain = typeset(&Recipe { source: "a+b".into(), display: true }).unwrap();
+            assert!(height > plain.above + plain.below, "{command} is {height} tall");
+        }
+    }
+
+    #[test]
+    fn a_definition_of_splitfrac_that_the_note_makes_wins() {
+        let mut macros = Macros::default();
+        assert_eq!(macros.expand(r"\renewcommand{\splitfrac}[2]{#1/#2}\splitfrac{a}{b}").unwrap(), "a/b");
+    }
+
+    #[test]
+    fn a_prescript_is_drawn_before_its_base_in_a_note() {
+        for (command, scripts) in [
+            (r"\prescript{14}{6}{\mathrm{C}}", r"{{}^{14}_{6}"),
+            (r"\prescript{a}{}{x}", r"{{}^{a}x}"),
+            (r"\prescript{}{b}{x}", r"{{}_{b}x}"),
+        ] {
+            let note = format!("$$\n{command}\n$$");
+            let formulas = pass::run(&olivin_markdown::syntax(&note), &note);
+            let Some(formula) = formulas.first() else { panic!("{command} was not read as a formula") };
+            assert!(formula.source.contains(scripts), "{command} gave {:?}", formula.source);
+            let drawn = typeset(&Recipe { source: formula.source.clone(), display: true })
+                .unwrap_or_else(|error| panic!("{command} failed: {error}"));
+            assert!(drawn.width > 0. && drawn.svg.contains("path"), "{command}");
+            // A base with scripts on its left: taller than the base alone, and no more than two lines.
+            let height = drawn.above + drawn.below;
+            assert!((0.3..2.5).contains(&height), "{command} is {height} tall");
+        }
+    }
+
+    #[test]
+    fn a_definition_of_prescript_that_the_note_makes_wins() {
+        let mut macros = Macros::default();
+        assert_eq!(macros.expand(r"\renewcommand{\prescript}[3]{{#2}{#3}}\prescript{a}{b}{c}").unwrap(), "{b}{c}");
     }
 }
