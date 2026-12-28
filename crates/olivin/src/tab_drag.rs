@@ -4,8 +4,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Bounds, Context, Div, Entity, IntoElement, KeyDownEvent, Pixels, Point, Stateful, Window, div, point,
-    prelude::*, px, size,
+    AnyElement, Bounds, Context, Div, Entity, IntoElement, KeyDownEvent, Pixels, Point, Window, div, point, prelude::*,
+    px, size,
 };
 use olivin_ui::{RADIUS_S, icon, theme};
 
@@ -181,7 +181,7 @@ impl TabDrag {
     }
 
     /// The area a group fills, for a whole group dragged beside another one.
-    pub(super) fn pane_bounds(&self, group: GroupId, pane: Stateful<Div>) -> Stateful<Div> {
+    pub(super) fn pane_bounds(&self, group: GroupId, pane: Div) -> Div {
         let panes = self.panes.clone();
         pane.on_children_prepainted(move |bounds, _, _| {
             let mut all = bounds.iter();
@@ -390,7 +390,7 @@ impl Workspace {
             Source::Tab(index) if self.tabs.get(index).is_some_and(|tab| matches!(tab.target, Target::Panel(_))) => {
                 self.tab_drag.dock_aim(pointer)
             }
-            Source::Tab(_) => None,
+            Source::Tab(_) | Source::Group(_) => None,
         };
         if !matches!(source, Source::Ribbon(_)) {
             for (group, bar, bounds) in self.tab_drag.strips.borrow().iter() {

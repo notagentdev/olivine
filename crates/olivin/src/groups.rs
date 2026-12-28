@@ -1337,10 +1337,9 @@ impl Workspace {
                 // While a tab is dragged the document answers no pointer: no preview, no hover.
                 body.child(named(div().absolute().size_full().occlude(), "tab-drag-cover"))
             });
-        let pane = div()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
+        let pane = self
+            .tab_drag
+            .pane_bounds(group.id, div().flex().flex_col().overflow_hidden())
             .id(("group", group.id.0))
             .debug_selector(move || format!("group-{index}-pane"))
             .when(lower, |pane| {
@@ -1371,7 +1370,7 @@ impl Workspace {
                 _ => None,
             }))
             .child(body);
-        self.tab_drag.pane_bounds(group.id, self.group_focus_listener(pane, group.id, cx))
+        self.group_focus_listener(pane, group.id, cx)
     }
 
     /// The header of a group's document, with the grip that moves the whole group in front of it.
@@ -1528,10 +1527,10 @@ impl Workspace {
                                 .size(px(18.))
                                 .rounded(RADIUS_S)
                                 .cursor_pointer()
-                                .hover(move |style| style.bg(surface_hover))
-                                .on_click(cx.listener(move |this, _, window, cx| this.close_tab(index, window, cx))),
+                                .hover(move |style| style.bg(surface_hover)),
                             format!("group-{position}-stack-close-{local}"),
                         )
+                        .on_click(cx.listener(move |this, _, window, cx| this.close_tab(index, window, cx)))
                         .child(olivin_ui::icon(IconName::Close).size(px(12.)).text_color(faint)),
                     ),
                 format!("group-{position}-stack-strip-{local}"),
