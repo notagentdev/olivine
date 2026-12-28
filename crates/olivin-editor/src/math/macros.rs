@@ -6,6 +6,7 @@ mod ams_operators;
 mod colon_relations;
 mod mathtools;
 mod physics;
+mod spacing;
 mod symbols;
 
 use std::collections::HashMap;
@@ -180,6 +181,7 @@ impl Macros {
                     match symbols::replacement(name)
                         .or_else(|| colon_relations::replacement(name))
                         .or_else(|| ams_operators::replacement(name))
+                        .or_else(|| spacing::replacement(name))
                     {
                         Some(symbol) => out.push_str(symbol),
                         None => out.push_str(rest.get(..len).unwrap_or_default()),
