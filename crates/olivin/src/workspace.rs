@@ -103,6 +103,8 @@ pub(crate) mod preview;
 pub(crate) mod property_kind;
 #[path = "property_rename.rs"]
 mod property_rename;
+#[path = "recorder.rs"]
+pub(crate) mod recorder;
 #[path = "same_note.rs"]
 mod same_note;
 #[path = "slides.rs"]
@@ -691,6 +693,7 @@ pub struct Workspace {
     settings_view: Option<Entity<SettingsView>>,
     toolbar: toolbar::State,
     git: git::State,
+    recorder: recorder::Recorder,
     recovery: recovery::Recovery,
     /// The clashes between a note and its file that the user has not settled yet.
     conflict: conflict::Conflict,
@@ -973,6 +976,7 @@ impl Workspace {
             settings_view: None,
             toolbar: Default::default(),
             git: git::State::new(cx),
+            recorder: recorder::Recorder::default(),
             search: None,
             dock_note: None,
             dock_note_empty: None,
@@ -2928,7 +2932,8 @@ impl Workspace {
             .status_vim_mode(cx)
             .map(|label| named(div(), "status-vim-mode").flex_none().text_color(theme.text_muted).child(label));
         let git = self.git_status_button(cx);
-        if footer && entries.is_empty() && mode.is_none() && vim.is_none() && git.is_none() {
+        let recorder = self.recorder_status(cx);
+        if footer && entries.is_empty() && mode.is_none() && vim.is_none() && git.is_none() && recorder.is_none() {
             return None;
         }
         Some(
@@ -2954,6 +2959,7 @@ impl Workspace {
             .children(mode)
             .children(vim)
             .children(git)
+            .children(recorder)
             .into_any_element(),
         )
     }
@@ -4583,7 +4589,13 @@ impl Workspace {
                         Self::base_actions(
                             Self::widget_actions(
                                 Self::web_actions(
-                                    Self::time_lapse_actions(Self::drawn_actions(Self::git_actions(div(), cx), cx), cx),
+                                    Self::recorder_actions(
+                                        Self::time_lapse_actions(
+                                            Self::drawn_actions(Self::git_actions(div(), cx), cx),
+                                            cx,
+                                        ),
+                                        cx,
+                                    ),
                                     cx,
                                 ),
                                 cx,

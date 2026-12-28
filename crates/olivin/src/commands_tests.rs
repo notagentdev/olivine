@@ -306,6 +306,7 @@ fn known_command_ids_and_default_keys_are_unique() {
         "web-viewer:save-selection",
         "web-viewer:history",
         "terminal:open",
+        "audio:record",
         "bases:create",
         "bases:insert",
         "bases:add-view",
