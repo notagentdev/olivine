@@ -418,6 +418,11 @@ impl Editor {
         self.install_folds(active, false, cx);
     }
 
+    /// The lines that can fold, for the Vim keys: the start of each and the range a fold of it hides, in order.
+    pub(crate) fn foldable(&self) -> Vec<(usize, Range<usize>)> {
+        self.fold_candidates().into_iter().map(|fold| (fold.start, fold.hidden)).collect()
+    }
+
     fn fold_candidates(&self) -> Vec<Fold> {
         let text = self.text();
         let mut layout = self.layout.borrow_mut();

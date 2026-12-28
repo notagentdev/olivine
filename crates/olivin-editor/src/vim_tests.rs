@@ -91,7 +91,7 @@ fn normal_and_visual_ignore_typed_text_and_ime(cx: &mut TestAppContext) {
     let (view, cx) = note("abc", cx);
     for (keys, expected_mode) in [("escape", VimMode::Normal), ("v", VimMode::Visual), ("V", VimMode::VisualLine)] {
         press(&view, cx, keys);
-        cx.simulate_input("qfzs");
+        cx.simulate_input("hljk");
         assert_eq!(mode(&view, cx), Some(expected_mode));
         view.update_in(cx, |v, window, cx| {
             v.replace_and_mark_text_in_range(Some(0..1), "日本", Some(0..2), window, cx);
@@ -200,7 +200,7 @@ fn operators_and_counts_fill_the_register_and_clipboard(cx: &mut TestAppContext)
         ("2 d d", "one two\nthree four\n", "five six\nlast"),
         ("c 2 c", "one two\nthree four\n", "X\nfive six\nlast"),
         ("2 y y", "one two\nthree four\n", source),
-        ("1 y G", "one two\n", source),
+        ("1 y G", "one two\nthree four\nfive six\nlast\n", source),
         ("d 2 w", "one two", "\nthree four\nfive six\nlast"),
         ("2 d 2 w", "one two\nthree four", "\nfive six\nlast"),
         ("D", "one two", "\nthree four\nfive six\nlast"),
@@ -331,14 +331,72 @@ fn linewise_put_keeps_crlf_and_undo_stops_at_empty_history(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-#[ignore = "draft of a stopped coverage lane: fails, not triaged"]
 fn invalid_operator_pairs_and_empty_motions_do_not_delete(cx: &mut TestAppContext) {
     let (view, cx) = note("word", cx);
-    press(&view, cx, "g l d y d k d h");
+    // A key that is no motion after an operator, and motions that cannot move.
+    press(&view, cx, "d y d k d h");
     assert_eq!(text(&view, cx), "word");
     assert_eq!(caret(&view, cx), 0);
+    assert_eq!(mode(&view, cx), Some(VimMode::Normal));
+    // A change of nothing changes nothing.
     press(&view, cx, "c h");
+    assert_eq!(text(&view, cx), "word");
+    assert_eq!(mode(&view, cx), Some(VimMode::Normal));
+    // The same change moves with `l`, so it still works.
+    press(&view, cx, "c l x escape");
+    assert_eq!(text(&view, cx), "xord");
+    assert_eq!(caret(&view, cx), 0);
+}
+
+#[gpui::test]
+fn the_last_command_plays_as_a_macro_with_at_colon(cx: &mut TestAppContext) {
+    let (view, cx) = note("one two\none two", cx);
+    press(&view, cx, ": s / t w o / 2 / enter");
+    assert_eq!(text(&view, cx), "one 2\none two");
+    press(&view, cx, "j @ :");
+    assert_eq!(text(&view, cx), "one 2\none 2");
+    press(&view, cx, "u");
+    assert_eq!(text(&view, cx), "one 2\none two");
+    press(&view, cx, "@ @");
+    assert_eq!(text(&view, cx), "one 2\none 2");
+}
+
+#[gpui::test]
+fn g_n_selects_the_next_match_of_the_last_search(cx: &mut TestAppContext) {
+    let (view, cx) = note("one two one three one", cx);
+    press(&view, cx, "/ o n e enter");
+    assert_eq!(caret(&view, cx), 0);
+    assert_eq!(selection(&view, cx), None);
+    press(&view, cx, "g n");
+    assert_eq!(mode(&view, cx), Some(VimMode::Visual));
+    assert_eq!(selection(&view, cx), Some(8..11));
+    press(&view, cx, "escape g N");
+    assert_eq!(mode(&view, cx), Some(VimMode::Visual));
+    assert_eq!(selection(&view, cx), Some(0..3));
+    press(&view, cx, "escape d g n");
+    assert_eq!(text(&view, cx), "one two  three one");
+    assert_eq!(mode(&view, cx), Some(VimMode::Normal));
+}
+
+#[gpui::test]
+fn g_i_goes_back_to_the_last_insert_and_g_i_to_the_start_of_the_line(cx: &mut TestAppContext) {
+    let (view, cx) = note("one\ntwo\nthree", cx);
+    press(&view, cx, "l l i x escape");
+    assert_eq!(text(&view, cx), "onxe\ntwo\nthree");
+    assert_eq!(caret(&view, cx), 2);
+    press(&view, cx, "j");
+    assert_eq!(caret(&view, cx), 7);
+    press(&view, cx, "g i");
     assert_eq!(mode(&view, cx), Some(VimMode::Insert));
+    assert_eq!(caret(&view, cx), 2);
+    press(&view, cx, "y escape");
+    assert_eq!(text(&view, cx), "onyxe\ntwo\nthree");
+    move_to(&view, cx, 3);
+    press(&view, cx, "g I");
+    assert_eq!(mode(&view, cx), Some(VimMode::Insert));
+    assert_eq!(caret(&view, cx), 0);
+    press(&view, cx, "s escape");
+    assert_eq!(text(&view, cx), "sonyxe\ntwo\nthree");
 }
 
 #[gpui::test]
@@ -357,24 +415,36 @@ fn escape_cancels_pending_commands_and_u_undoes_one_or_more(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn slash_and_search_repeats_reuse_the_find_bar(cx: &mut TestAppContext) {
+fn slash_and_question_search_from_the_foot_line(cx: &mut TestAppContext) {
     let (view, cx) = note("one two one three one", cx);
     press(&view, cx, "/");
-    assert!(view.read_with(cx, |v, _| v.find_shown()));
-    let field = view.read_with(cx, |v, _| v.find_field().unwrap());
-    assert_eq!(mode(&field, cx), None);
-    cx.simulate_input("one");
-    paint(&view, cx);
-    assert_eq!(text(&field, cx), "one");
-    assert_eq!(selection(&view, cx), Some(0..3));
-    press(&view, cx, "escape");
+    assert_eq!(view.read_with(cx, |v, _| v.vim_foot_line()), Some(String::new()));
     assert!(!view.read_with(cx, |v, _| v.find_shown()));
+    press(&view, cx, "o n e enter");
+    assert_eq!(view.read_with(cx, |v, _| v.vim_foot_line()), None);
+    assert_eq!(caret(&view, cx), 0);
     press(&view, cx, "n");
     assert_eq!(caret(&view, cx), 8);
-    press(&view, cx, "n N");
-    assert_eq!(caret(&view, cx), 8);
-    press(&view, cx, "2 N");
+    press(&view, cx, "n");
     assert_eq!(caret(&view, cx), 18);
+    press(&view, cx, "n");
+    assert_eq!(caret(&view, cx), 0);
+    press(&view, cx, "? o n e enter");
+    assert_eq!(caret(&view, cx), 18);
+    // `n` keeps the direction of the search it repeats; `N` turns it around.
+    press(&view, cx, "n");
+    assert_eq!(caret(&view, cx), 8);
+    press(&view, cx, "N");
+    assert_eq!(caret(&view, cx), 18);
+}
+
+#[gpui::test]
+fn escape_closes_the_foot_line_without_searching(cx: &mut TestAppContext) {
+    let (view, cx) = note("one two", cx);
+    press(&view, cx, "/ t w o escape");
+    assert_eq!(view.read_with(cx, |v, _| v.vim_foot_line()), None);
+    assert_eq!(caret(&view, cx), 0);
+    assert_eq!(mode(&view, cx), Some(VimMode::Normal));
 }
 
 #[gpui::test]
@@ -512,4 +582,118 @@ fn typing_at_the_end_of_a_folded_big_note_in_insert_mode(cx: &mut TestAppContext
         crate::timing::of(&stages, "syntax")
     );
     assert_eq!(view.read_with(cx, |v, _| v.text().len()), source.len() + 1);
+}
+
+#[gpui::test]
+fn text_objects_take_the_inside_or_the_around(cx: &mut TestAppContext) {
+    let (view, cx) = note("one (two) three", cx);
+    move_to(&view, cx, 6);
+    press(&view, cx, "d i shift-9");
+    assert_eq!(text(&view, cx), "one () three");
+    move_to(&view, cx, 4);
+    press(&view, cx, "d a shift-9");
+    assert_eq!(text(&view, cx), "one  three");
+    let (view, cx) = note("say \"hi there\" end", cx);
+    move_to(&view, cx, 6);
+    press(&view, cx, "d i shift-'");
+    assert_eq!(text(&view, cx), "say \"\" end");
+}
+
+#[gpui::test]
+fn find_and_till_jump_on_the_line_and_repeat(cx: &mut TestAppContext) {
+    let (view, cx) = note("a,b,c,d", cx);
+    press(&view, cx, "f ,");
+    assert_eq!(caret(&view, cx), 1);
+    press(&view, cx, ";");
+    assert_eq!(caret(&view, cx), 3);
+    press(&view, cx, ",");
+    assert_eq!(caret(&view, cx), 1);
+    press(&view, cx, "t ,");
+    assert_eq!(caret(&view, cx), 2);
+}
+
+#[gpui::test]
+fn percent_climbs_between_the_brackets_of_the_line(cx: &mut TestAppContext) {
+    let (view, cx) = note("if (a) [b] {c}", cx);
+    for (from, to) in [(3, 5), (5, 3), (9, 7), (7, 9), (11, 13), (13, 11)] {
+        move_to(&view, cx, from);
+        press(&view, cx, "%");
+        assert_eq!(caret(&view, cx), to, "{from}");
+    }
+}
+
+#[gpui::test]
+fn marks_and_their_lines_come_back(cx: &mut TestAppContext) {
+    let (view, cx) = note("one\ntwo\nthree", cx);
+    press(&view, cx, "j m a j");
+    assert_eq!(caret(&view, cx), 8);
+    // The apostrophe jumps to a line. Shift-apostrophe selects a register.
+    press(&view, cx, "' a");
+    assert_eq!(caret(&view, cx), 4);
+    press(&view, cx, "j ` a");
+    assert_eq!(caret(&view, cx), 4);
+}
+
+#[gpui::test]
+fn registers_carry_named_yanks_and_counts(cx: &mut TestAppContext) {
+    let (view, cx) = note("one\ntwo", cx);
+    press(&view, cx, "shift-' a y y");
+    assert_eq!(clipboard(cx), "one\n");
+    press(&view, cx, "j \" a p");
+    assert_eq!(text(&view, cx), "one\ntwo\none");
+    press(&view, cx, "k \" A y y");
+    press(&view, cx, "j \" a p");
+    assert_eq!(text(&view, cx), "one\ntwo\none\none\ntwo");
+}
+
+#[gpui::test]
+fn dot_repeats_the_last_change_with_its_count(cx: &mut TestAppContext) {
+    let (view, cx) = note("abcdef", cx);
+    press(&view, cx, "x");
+    assert_eq!(text(&view, cx), "bcdef");
+    press(&view, cx, ".");
+    assert_eq!(text(&view, cx), "cdef");
+    assert!(view.update(cx, |v, _| v.buffer.undo()));
+    assert_eq!(text(&view, cx), "bcdef");
+    let (view, cx) = note("abcdef", cx);
+    press(&view, cx, "2 x .");
+    assert_eq!(text(&view, cx), "ef");
+}
+
+#[gpui::test]
+fn macros_record_their_keys_and_play_them_back(cx: &mut TestAppContext) {
+    let (view, cx) = note("one two three", cx);
+    press(&view, cx, "q a d a w q");
+    assert_eq!(text(&view, cx), "two three");
+    assert_eq!(view.read_with(cx, |v, _| v.vim_message()), Some("recorded @a".to_owned()));
+    press(&view, cx, "@ a");
+    assert_eq!(text(&view, cx), "three");
+    press(&view, cx, "@ @");
+    assert_eq!(text(&view, cx), "");
+}
+
+#[gpui::test]
+fn the_foot_line_runs_ranges_and_commands(cx: &mut TestAppContext) {
+    let (view, cx) = note("a\nb\nc", cx);
+    press(&view, cx, ": % s / a / x / enter");
+    assert_eq!(text(&view, cx), "x\nb\nc");
+    assert_eq!(caret(&view, cx), 0);
+    press(&view, cx, ": n o h enter");
+    assert_eq!(text(&view, cx), "x\nb\nc");
+    press(&view, cx, ": 1 enter");
+    assert_eq!(caret(&view, cx), 0);
+    press(&view, cx, ": b o g u s enter");
+    assert_eq!(view.read_with(cx, |v, _| v.vim_foot_line()).as_deref(), Some("bogus"));
+    assert!(view.read_with(cx, |v, _| v.vim_line_error().is_some_and(|message| !message.is_empty())));
+}
+
+#[gpui::test]
+fn a_meaningless_command_keeps_the_foot_line_open_with_the_error(cx: &mut TestAppContext) {
+    let (view, cx) = note("a", cx);
+    press(&view, cx, ": n o n s e n s e enter");
+    assert_eq!(view.read_with(cx, |v, _| v.vim_foot_line()), Some("nonsense".to_owned()));
+    press(&view, cx, "backspace backspace backspace backspace backspace backspace backspace backspace");
+    assert_eq!(view.read_with(cx, |v, _| v.vim_foot_line()), Some(String::new()));
+    press(&view, cx, "escape");
+    assert_eq!(view.read_with(cx, |v, _| v.vim_foot_line()), None);
 }

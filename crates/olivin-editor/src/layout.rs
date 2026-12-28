@@ -132,6 +132,8 @@ pub struct Style {
     pub snippets: snippet::Look,
     /// A one-line input field: no wrapping, no Markdown.
     pub single_line: bool,
+    /// `:set nowrap`: the lines keep their length and run past the edge.
+    pub nowrap: bool,
 }
 
 impl Style {
@@ -304,6 +306,7 @@ struct Pass<'a> {
     font_size: Pixels,
     line_height: Pixels,
     single_line: bool,
+    nowrap: bool,
     heading_input: bool,
     mode: Mode,
 }
@@ -481,6 +484,7 @@ impl Layout {
             font_size: self.font_size,
             line_height: self.line_height,
             single_line: self.single_line,
+            nowrap: style.nowrap,
             heading_input: self.heading_input,
             mode: self.mode,
         };
@@ -1875,6 +1879,11 @@ impl Layout {
         self.single_line
     }
 
+    /// Whether the lines are drawn unwrapped, from `:set nowrap`.
+    pub fn nowrap(&self) -> bool {
+        self.style.as_ref().is_some_and(|style| style.nowrap)
+    }
+
     /// The colour body text is drawn with.
     #[cfg(test)]
     pub fn text_colour(&self) -> Option<Hsla> {
@@ -2324,7 +2333,7 @@ fn shape(
 
 /// The width a paragraph wraps at, `None` when it is drawn unwrapped.
 fn wrap_width(pass: &Pass<'_>, width: Pixels, unwrapped: bool) -> Option<Pixels> {
-    (!pass.single_line && !unwrapped && width > px(0.)).then_some(width)
+    (!pass.single_line && !pass.nowrap && !unwrapped && width > px(0.)).then_some(width)
 }
 
 /// Where the wrapped lines of `line` start in the `len` bytes drawn for it: the

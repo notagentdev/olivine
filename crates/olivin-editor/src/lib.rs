@@ -94,9 +94,9 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollWheelEvent,
-    SharedString, UTF16Selection, Window, actions, canvas, div, fill, point, px, size,
+    AnyElement, App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, EventEmitter,
+    FocusHandle, Focusable, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    ScrollWheelEvent, SharedString, UTF16Selection, Window, actions, canvas, div, fill, point, px, size,
 };
 use olivin_core::Link;
 use olivin_ui::{FONT_TEXT, theme};
@@ -372,6 +372,8 @@ pub struct Editor {
     scale: f32,
     code_font: Option<SharedString>,
     tab_width: u8,
+    /// `:set nowrap`: the lines run past the edge instead of wrapping.
+    nowrap: bool,
     /// The reader of the HTML on the system clipboard, when Paste converts it.
     html_paste: Option<HtmlSource>,
     strict_line_breaks: bool,
@@ -437,6 +439,7 @@ impl Editor {
             scale: 1.,
             code_font: None,
             tab_width: 4,
+            nowrap: false,
             html_paste: None,
             strict_line_breaks: false,
             center_vertically: false,
@@ -556,6 +559,25 @@ impl Editor {
 
     pub fn tab_width(&self) -> u8 {
         self.tab_width
+    }
+
+    /// `:set nowrap`: draws the lines unwrapped.
+    pub fn nowrap(&self) -> bool {
+        self.nowrap
+    }
+
+    pub fn set_nowrap(&mut self, wrap: bool, cx: &mut Context<Self>) {
+        let nowrap = !wrap;
+        if self.nowrap != nowrap {
+            self.nowrap = nowrap;
+            cx.notify();
+        }
+    }
+
+    /// The name the Vim keys know the note by, for the `%` register.
+    pub fn set_vim_name(&mut self, name: Option<String>, cx: &mut Context<Self>) {
+        self.vim.name = name;
+        let _ = cx;
     }
 
     /// Draws CommonMark soft breaks as spaces in the Reading view only.
@@ -1545,6 +1567,12 @@ impl EntityInputHandler for Editor {
             return;
         }
         if range_utf16.is_none() && self.marked.is_none() {
+            // R: the characters under the caret are overwritten.
+            if let Some(range) = self.vim_type(new_text, cx) {
+                let changed = self.buffer.replace_range(range, new_text);
+                self.after_edit(changed, cx);
+                return;
+            }
             // Text typed at the caret: the block of the line may claim it.
             let changed = self.insert_typed(new_text, self.pair_options());
             self.after_edit(changed, cx);
@@ -1670,9 +1698,12 @@ impl Render for Editor {
 
         let host_views = self.host_view_layer(cx);
         let has_host_views = host_views.is_some();
-        let bar = self
+        let mut bar: Vec<AnyElement> = self
             .find_bar(window, cx)
-            .map(|bar| if has_host_views { gpui::deferred(bar).into_any_element() } else { bar.into_any_element() });
+            .map(|bar| if has_host_views { gpui::deferred(bar).into_any_element() } else { bar.into_any_element() })
+            .into_iter()
+            .collect();
+        bar.extend(self.vim_line(cx).map(IntoElement::into_any_element));
         let editor = Self::format_actions(Self::find_actions(Self::fold_actions(div(), cx), cx), cx)
             .id(("editor", cx.entity_id()))
             .relative()
@@ -1803,6 +1834,7 @@ impl Render for Editor {
                             markdown: colors.markdown,
                             snippets: crate::snippet::look(cx),
                             single_line,
+                            nowrap: editor.nowrap && !single_line,
                         };
                         let (mut viewport, scroll) =
                             editor.passage_viewport(bounds, width, prepaint_scroll.get(), window);

@@ -836,6 +836,7 @@ mod tests {
             },
             snippets: crate::snippet::Look::default(),
             single_line: false,
+            nowrap: false,
         };
         let run = text_run(&style, 3, Face::mono(Tone::Muted));
         assert_eq!(run.len, 3);
