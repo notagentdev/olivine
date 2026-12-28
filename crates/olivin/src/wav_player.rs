@@ -10,6 +10,14 @@
 //! the callback, which allocates and waits for nothing. Dropping the player
 //! stops the stream.
 //!
+//! Nothing is asked of the output device until someone plays: opening a file,
+//! seeking in it, pausing it and closing it make no stream, so a note touches
+//! the hardware only when it is heard. The stream is made by the first play,
+//! used again for every pause and resume, and made again after a failure or a
+//! stop, so a device that was not there the first time can still be found. The
+//! samples are decoded once, as 16 bit, and turned into the device's own
+//! samples inside the callback, so the note is held only once.
+//!
 //! These are the limits, and none of them is silent: a file outside them is
 //! refused with a sentence that says why.
 //!
@@ -25,11 +33,13 @@
 //! - Size: 64 MiB of samples, about six minutes of stereo at 44.1 kHz, because
 //!   the samples are held decoded in memory while the note plays.
 //! - Hardware: a device whose default sample format is not `f32`, `i16`,
-//!   `u16` or `i32` is refused, and so is a machine with no output device.
+//!   `u16` or `i32` is refused, and so is a machine with no output device;
+//!   both are asked for again by the next play.
 //! - Seeking is to a whole frame, and a note that has played to its end stays
 //!   finished until it is played again or seeks back.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -240,10 +250,12 @@ fn parse(bytes: &[u8]) -> Result<Wave, PlayerError> {
 /// What the stream callback reads: the note, where it is, and whether it plays.
 struct Shared {
     wave: Wave,
-    /// The device's channel count, one or more.
-    channels: usize,
-    /// How far the note moves per device frame, in fixed point.
-    step: u64,
+    /// The channel count of the stream that plays the note, one or more. The
+    /// note's own count until a stream is made.
+    channels: AtomicU16,
+    /// How far the note moves per stream frame, in fixed point. One frame per
+    /// frame until a stream is made.
+    step: AtomicU64,
     playing: AtomicBool,
     finished: AtomicBool,
     /// Where the note is, in fixed point frames.
@@ -253,12 +265,12 @@ struct Shared {
 }
 
 impl Shared {
-    fn new(wave: Wave, rate: u32, channels: u16) -> Shared {
-        let step = (u64::from(wave.rate) << 16) / u64::from(rate.max(1));
+    fn new(wave: Wave) -> Shared {
+        let channels = wave.channels.max(1);
         Shared {
             wave,
-            channels: usize::from(channels.max(1)),
-            step: step.max(1),
+            channels: AtomicU16::new(channels),
+            step: AtomicU64::new(STEP),
             playing: AtomicBool::new(false),
             finished: AtomicBool::new(false),
             position: AtomicU64::new(0),
@@ -266,14 +278,35 @@ impl Shared {
         }
     }
 
+    /// Take the rate and the channel count of the stream that is about to play
+    /// the note, so the callback resamples and mixes to them. The place in the
+    /// note is kept.
+    fn attach(&self, rate: u32, channels: u16) {
+        let step = (u64::from(self.wave.rate) << 16) / u64::from(rate.max(1));
+        self.step.store(step.max(1), Ordering::Relaxed);
+        self.channels.store(channels.max(1), Ordering::Relaxed);
+    }
+
+    /// How many channels the stream that plays the note has.
+    fn output_channels(&self) -> usize {
+        usize::from(self.channels.load(Ordering::Relaxed).max(1))
+    }
+
+    /// How far the note moves per stream frame, in fixed point.
+    fn step(&self) -> u64 {
+        self.step.load(Ordering::Relaxed).max(1)
+    }
+
     /// Fill `out` with the next frames: the note while it plays, silence
     /// otherwise, and the end is noticed in the buffer where it happens.
     fn fill(&self, out: &mut [f32]) {
         let playing = self.playing.load(Ordering::Relaxed);
+        let channels = self.output_channels();
+        let step = self.step();
         let frames = self.wave.frames();
         let mut at = self.position.load(Ordering::Relaxed);
         let mut starved = false;
-        for slot in out.chunks_mut(self.channels) {
+        for slot in out.chunks_mut(channels) {
             let frame = frame_at(at);
             if !playing || frame >= frames {
                 slot.fill(0.0);
@@ -281,7 +314,7 @@ impl Shared {
                 continue;
             }
             self.mix(at, frame, slot);
-            at = at.saturating_add(self.step);
+            at = at.saturating_add(step);
         }
         self.position.store(at, Ordering::Relaxed);
         if playing && (starved || frame_at(at) >= frames) {
@@ -293,7 +326,7 @@ impl Shared {
     /// Write one device frame: every channel of it, mixed from the note.
     fn mix(&self, position: u64, frame: usize, out: &mut [f32]) {
         let sources = usize::from(self.wave.channels.max(1));
-        let devices = self.channels;
+        let devices = self.output_channels();
         let fraction = (position & (STEP - 1)) as f32 / STEP as f32;
         let next = frame.saturating_add(1).min(self.wave.frames().saturating_sub(1));
         for (channel, slot) in out.iter_mut().enumerate() {
@@ -313,6 +346,14 @@ impl Shared {
 
     fn position(&self) -> Duration {
         millis(frame_at(self.position.load(Ordering::Relaxed)), self.wave.rate)
+    }
+
+    fn is_playing(&self) -> bool {
+        self.playing.load(Ordering::Relaxed)
+    }
+
+    fn has_finished(&self) -> bool {
+        self.finished.load(Ordering::Relaxed)
     }
 
     /// Move to `to`, inside the note however far it asks to go.
@@ -338,6 +379,13 @@ impl Shared {
     fn failure(&self) -> Option<String> {
         self.failure.lock().ok().and_then(|failure| failure.clone())
     }
+
+    /// Forget what the device said, because a stream was made after all.
+    fn clear_failure(&self) {
+        if let Ok(mut failure) = self.failure.lock() {
+            *failure = None;
+        }
+    }
 }
 
 /// The frame that a fixed point position is in.
@@ -351,35 +399,63 @@ fn millis(frames: usize, rate: u32) -> Duration {
     Duration::from_millis(frames.saturating_mul(1000) / u64::from(rate.max(1)))
 }
 
-/// A note that one output stream plays.
+/// In the tests, the machine's output device: it counts every ask and refuses
+/// every one, so a test can see whether a stream was asked for at all without
+/// touching hardware.
+#[cfg(test)]
+#[derive(Default)]
+struct Probe {
+    asked: std::rc::Rc<std::cell::Cell<usize>>,
+    refusal: std::rc::Rc<RefCell<Option<String>>>,
+}
+
+#[cfg(test)]
+impl Probe {
+    /// The asks so far, shared, so a test can read them after the player is gone.
+    fn watch(&self) -> std::rc::Rc<std::cell::Cell<usize>> {
+        std::rc::Rc::clone(&self.asked)
+    }
+
+    fn count(&self) -> usize {
+        self.asked.get()
+    }
+
+    /// What this device says instead of making a stream.
+    fn refuse(&self, reason: &str) {
+        *self.refusal.borrow_mut() = Some(reason.to_owned());
+    }
+
+    /// Count one ask and refuse it: no test makes a stream.
+    fn ask(&self) -> Result<(), PlayerError> {
+        self.asked.set(self.asked.get() + 1);
+        let reason = self.refusal.borrow().clone().unwrap_or_else(|| "there is no output device".to_owned());
+        Err(PlayerError::Device(reason))
+    }
+}
+
+/// A note that one output stream plays, made when someone first asks for sound.
 pub(crate) struct Player {
     shared: Arc<Shared>,
-    stream: Option<Stream>,
+    /// The stream, made by the first `play` and used by the ones after it;
+    /// empty until then, and again after a stop or a device failure.
+    stream: RefCell<Option<Stream>>,
+    /// In the tests, the stand-in for the hardware.
+    #[cfg(test)]
+    probe: Probe,
 }
 
 impl Player {
-    /// Open the bytes of a PCM WAV file on the default output device. This
-    /// asks the device for its format but plays nothing until `play`.
+    /// Open the bytes of a PCM WAV file. No device is asked for here, and none
+    /// is asked for by reading or seeking: the stream is made the first time
+    /// someone plays.
     pub(crate) fn open(bytes: &[u8]) -> Result<Player, PlayerError> {
         let wave = parse(bytes)?;
-        let device = cpal::default_host()
-            .default_output_device()
-            .ok_or_else(|| PlayerError::Device("there is no output device".to_owned()))?;
-        let supported = device.default_output_config().map_err(|error| PlayerError::Device(error.to_string()))?;
-        let config = supported.config();
-        let shared = Arc::new(Shared::new(wave, supported.sample_rate().0, supported.channels()));
-        let stream = match supported.sample_format() {
-            SampleFormat::F32 => build::<f32>(&device, &config, &shared)?,
-            SampleFormat::I16 => build::<i16>(&device, &config, &shared)?,
-            SampleFormat::U16 => build::<u16>(&device, &config, &shared)?,
-            SampleFormat::I32 => build::<i32>(&device, &config, &shared)?,
-            other => {
-                return Err(PlayerError::Unsupported(format!(
-                    "the output device plays {other:?} samples, and only f32, i16, u16 and i32 are converted"
-                )));
-            }
-        };
-        Ok(Player { shared, stream: Some(stream) })
+        Ok(Player {
+            shared: Arc::new(Shared::new(wave)),
+            stream: RefCell::new(None),
+            #[cfg(test)]
+            probe: Probe::default(),
+        })
     }
 
     pub(crate) fn duration(&self) -> Duration {
@@ -391,11 +467,11 @@ impl Player {
     }
 
     pub(crate) fn is_playing(&self) -> bool {
-        self.shared.playing.load(Ordering::Relaxed)
+        self.shared.is_playing()
     }
 
     pub(crate) fn has_finished(&self) -> bool {
-        self.shared.finished.load(Ordering::Relaxed)
+        self.shared.has_finished()
     }
 
     /// What the device said when it failed, if it did.
@@ -403,24 +479,86 @@ impl Player {
         self.shared.failure()
     }
 
-    /// Start playing, from the beginning when the end was reached.
+    /// Start playing, from the beginning when the end was reached. The first
+    /// play makes the stream, and so does the first one after a failure or a
+    /// stop: a device that was not there is asked for again.
     pub(crate) fn play(&self) -> Result<(), PlayerError> {
-        if self.has_finished() {
+        if self.shared.is_playing() {
+            return Ok(());
+        }
+        if self.shared.has_finished() {
             self.shared.seek(Duration::ZERO);
         }
-        let Some(stream) = self.stream.as_ref() else {
-            return Err(PlayerError::Device("the player was stopped".to_owned()));
-        };
-        stream.play().map_err(|error| PlayerError::Device(error.to_string()))?;
+        // A stream that failed is not used again, so a device that came back is
+        // found instead of a broken stream being prodded.
+        let broken = self.shared.failure().is_some();
+        if broken {
+            self.shared.clear_failure();
+            self.stream.borrow_mut().take();
+        }
+        if self.stream.borrow().is_none() {
+            self.start()?;
+        } else {
+            let started = self.stream.borrow().as_ref().map(|stream| stream.play());
+            if let Some(Err(error)) = started {
+                // The stream is not used again: the next play makes a new one.
+                let error = PlayerError::Device(error.to_string());
+                self.stream.borrow_mut().take();
+                self.shared.failed(error.to_string());
+                return Err(error);
+            }
+        }
         self.shared.playing.store(true, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// Make the stream this note plays through, and start it. A device that is
+    /// not there is kept as a failure, and its sentence is shown until a stream
+    /// is made after all.
+    fn start(&self) -> Result<(), PlayerError> {
+        match self.make() {
+            Ok(stream) => {
+                self.stream.replace(Some(stream));
+                self.shared.clear_failure();
+                Ok(())
+            }
+            Err(error) => {
+                self.shared.failed(error.to_string());
+                Err(error)
+            }
+        }
+    }
+
+    /// Ask the default output device for the stream that plays the note.
+    fn make(&self) -> Result<Stream, PlayerError> {
+        #[cfg(test)]
+        self.probe.ask()?;
+        let device = cpal::default_host()
+            .default_output_device()
+            .ok_or_else(|| PlayerError::Device("there is no output device".to_owned()))?;
+        let supported = device.default_output_config().map_err(|error| PlayerError::Device(error.to_string()))?;
+        self.shared.attach(supported.sample_rate().0, supported.channels());
+        let config = supported.config();
+        let stream = match supported.sample_format() {
+            SampleFormat::F32 => build::<f32>(&device, &config, &self.shared)?,
+            SampleFormat::I16 => build::<i16>(&device, &config, &self.shared)?,
+            SampleFormat::U16 => build::<u16>(&device, &config, &self.shared)?,
+            SampleFormat::I32 => build::<i32>(&device, &config, &self.shared)?,
+            other => {
+                return Err(PlayerError::Unsupported(format!(
+                    "the output device plays {other:?} samples, and only f32, i16, u16 and i32 are converted"
+                )));
+            }
+        };
+        stream.play().map_err(|error| PlayerError::Device(error.to_string()))?;
+        Ok(stream)
     }
 
     /// Stop playing and keep the place. The callback silences itself first,
     /// because not every device can pause its stream.
     pub(crate) fn pause(&self) {
         self.shared.playing.store(false, Ordering::Relaxed);
-        if let Some(stream) = self.stream.as_ref() {
+        if let Some(stream) = self.stream.borrow().as_ref() {
             let _ = stream.pause();
         }
     }
@@ -430,12 +568,12 @@ impl Player {
         self.shared.seek(to);
     }
 
-    /// Stop the stream and forget where the note was.
+    /// Stop the stream, forget where the note was, and let the device go.
     pub(crate) fn stop(&mut self) {
         self.shared.playing.store(false, Ordering::Relaxed);
         self.shared.position.store(0, Ordering::Relaxed);
         self.shared.finished.store(false, Ordering::Relaxed);
-        self.stream = None;
+        self.stream.get_mut().take();
     }
 }
 
@@ -518,9 +656,17 @@ mod tests {
         Wave { rate, channels, samples: samples.to_vec() }
     }
 
+    /// The note, played by a stream of `rate` and `channels`, such as the one
+    /// the device would have made.
+    fn shared_at(wave: Wave, rate: u32, channels: u16) -> Shared {
+        let shared = Shared::new(wave);
+        shared.attach(rate, channels);
+        shared
+    }
+
     /// Fill `frames` device frames, the way the callback does.
     fn fill(shared: &Shared, frames: usize) -> Vec<f32> {
-        let mut out = vec![0.0f32; frames * shared.channels];
+        let mut out = vec![0.0f32; frames * shared.output_channels()];
         shared.fill(&mut out);
         out
     }
@@ -596,14 +742,14 @@ mod tests {
 
     #[test]
     fn one_channel_of_a_note_reaches_every_channel_of_the_device() {
-        let shared = Shared::new(sample_wave(48_000, 1, &[16384, -16384]), 48_000, 2);
+        let shared = shared_at(sample_wave(48_000, 1, &[16384, -16384]), 48_000, 2);
         shared.playing.store(true, Ordering::Relaxed);
         assert_eq!(fill(&shared, 2), vec![0.5, 0.5, -0.5, -0.5]);
     }
 
     #[test]
     fn a_stereo_note_mixed_down_to_one_channel_is_the_average_of_the_two() {
-        let shared = Shared::new(sample_wave(48_000, 2, &[16384, 0, 16384, 0]), 48_000, 1);
+        let shared = shared_at(sample_wave(48_000, 2, &[16384, 0, 16384, 0]), 48_000, 1);
         shared.playing.store(true, Ordering::Relaxed);
         assert_eq!(fill(&shared, 2), vec![0.25, 0.25]);
     }
@@ -611,7 +757,7 @@ mod tests {
     #[test]
     fn a_note_plays_at_the_rate_of_the_device() {
         // 8 kHz frames on a 16 kHz device: each device frame is half a note frame.
-        let shared = Shared::new(sample_wave(8_000, 1, &[0, 16384]), 16_000, 1);
+        let shared = shared_at(sample_wave(8_000, 1, &[0, 16384]), 16_000, 1);
         shared.playing.store(true, Ordering::Relaxed);
         assert_eq!(fill(&shared, 4), vec![0.0, 0.25, 0.5, 0.5]);
         assert!(!playing(&shared), "the note is over");
@@ -620,7 +766,7 @@ mod tests {
 
     #[test]
     fn a_note_that_has_played_to_its_end_stays_finished() {
-        let shared = Shared::new(sample_wave(8_000, 1, &[16384]), 8_000, 1);
+        let shared = shared_at(sample_wave(8_000, 1, &[16384]), 8_000, 1);
         shared.playing.store(true, Ordering::Relaxed);
         assert_eq!(fill(&shared, 1), vec![0.5]);
         assert!(finished(&shared));
@@ -632,7 +778,7 @@ mod tests {
 
     #[test]
     fn a_paused_note_is_silent_and_keeps_its_place() {
-        let shared = Shared::new(sample_wave(8_000, 1, &[16384, 16384, 16384, 16384]), 8_000, 1);
+        let shared = shared_at(sample_wave(8_000, 1, &[16384, 16384, 16384, 16384]), 8_000, 1);
         shared.playing.store(true, Ordering::Relaxed);
         assert_eq!(fill(&shared, 2), vec![0.5, 0.5]);
         shared.playing.store(false, Ordering::Relaxed);
@@ -647,7 +793,7 @@ mod tests {
     #[test]
     fn a_seek_stays_inside_the_note() {
         let silence = [0i16; 1000];
-        let shared = Shared::new(sample_wave(1_000, 1, &silence), 1_000, 1);
+        let shared = shared_at(sample_wave(1_000, 1, &silence), 1_000, 1);
         shared.seek(Duration::from_millis(500));
         assert_eq!(shared.position(), Duration::from_millis(500));
         assert!(!finished(&shared));
@@ -661,7 +807,7 @@ mod tests {
 
     #[test]
     fn a_device_that_fails_tells_what_it_said() {
-        let shared = Shared::new(sample_wave(8_000, 1, &[0, 0]), 8_000, 1);
+        let shared = shared_at(sample_wave(8_000, 1, &[0, 0]), 8_000, 1);
         shared.playing.store(true, Ordering::Relaxed);
         shared.failed("the device went away".to_owned());
         assert_eq!(shared.failure().as_deref(), Some("the device went away"));
@@ -672,10 +818,63 @@ mod tests {
 
     #[test]
     fn a_note_without_samples_finishes_at_once() {
-        let shared = Shared::new(sample_wave(8_000, 1, &[]), 8_000, 1);
+        let shared = shared_at(sample_wave(8_000, 1, &[]), 8_000, 1);
         shared.playing.store(true, Ordering::Relaxed);
         assert_eq!(fill(&shared, 4), vec![0.0, 0.0, 0.0, 0.0]);
         assert!(finished(&shared));
         assert_eq!(shared.position(), Duration::ZERO);
+    }
+
+    #[test]
+    fn opening_seeking_and_closing_a_note_ask_for_no_device() {
+        let bytes = wav(8_000, 1, 16, 1, &[0i16; 8_000]);
+        let mut player = Player::open(&bytes).expect("the file is read");
+        let asks = player.probe.watch();
+        assert_eq!(player.duration(), Duration::from_millis(1_000));
+        assert_eq!(asks.get(), 0, "opening a note asks for no device");
+        player.seek(Duration::from_millis(500));
+        assert_eq!(player.position(), Duration::from_millis(500));
+        player.pause();
+        assert!(!player.is_playing());
+        assert_eq!(asks.get(), 0, "a seek and a pause ask for no device");
+        player.stop();
+        assert_eq!(player.position(), Duration::ZERO, "a stop forgets the place");
+        drop(player);
+        assert_eq!(asks.get(), 0, "closing a note asks for no device");
+    }
+
+    #[test]
+    fn stopping_a_note_that_never_played_asks_for_no_device() {
+        let bytes = wav(8_000, 1, 16, 1, &[0i16; 8_000]);
+        let mut player = Player::open(&bytes).expect("the file is read");
+        player.seek(Duration::from_millis(600));
+        player.stop();
+        assert!(!player.is_playing());
+        assert!(!player.has_finished());
+        assert!(player.failure().is_none());
+        assert_eq!(player.probe.count(), 0, "a stop makes no device");
+        player.probe.refuse("there is no output device");
+        assert!(player.play().is_err(), "a stopped note asks for a device to play again");
+        assert_eq!(player.probe.count(), 1);
+    }
+
+    #[test]
+    fn a_device_that_is_not_there_is_asked_for_again_on_the_next_play() {
+        let bytes = wav(8_000, 1, 16, 1, &[0i16; 8_000]);
+        let player = Player::open(&bytes).expect("the file is read");
+        player.seek(Duration::from_millis(250));
+        player.probe.refuse("there is no output device");
+        let first = player.play().expect_err("there is no device to play on");
+        assert!(first.to_string().contains("no output device"), "{first}");
+        assert_eq!(player.probe.count(), 1);
+        assert!(!player.is_playing());
+        assert_eq!(player.position(), Duration::from_millis(250), "a refused device keeps the place");
+        let second = player.play().expect_err("the device is still not there");
+        assert_eq!(second.to_string(), first.to_string());
+        assert_eq!(player.probe.count(), 2, "a failure is not kept: the next play asks again");
+        player.seek(Duration::from_millis(750));
+        assert_eq!(player.probe.count(), 2, "a seek asks for no device");
+        assert_eq!(player.position(), Duration::from_millis(750));
+        assert_eq!(player.failure().as_deref(), Some("the audio device failed: there is no output device"));
     }
 }
