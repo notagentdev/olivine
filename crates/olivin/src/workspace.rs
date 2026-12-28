@@ -4717,6 +4717,9 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &keys::AiAssistant, window, cx| this.assistant_open("custom", window, cx)))
         .on_action(cx.listener(|this, _: &keys::AiBoardCard, window, cx| this.assistant_board(false, window, cx)))
         .on_action(cx.listener(|this, _: &keys::AiBoardWhole, window, cx| this.assistant_board(true, window, cx)))
+        .on_action(
+            cx.listener(|this, _: &keys::AssistantProperties, window, cx| this.assistant_properties_open(window, cx)),
+        )
         .on_action(cx.listener(|this, _: &keys::InlineCompletion, _, cx| this.inline_now(cx)))
         .on_action(cx.listener(|this, _: &keys::AiImprove, window, cx| this.assistant_open("improve", window, cx)))
         .on_action(cx.listener(|this, _: &keys::AiTest, _, cx| this.assistant_test(cx)))

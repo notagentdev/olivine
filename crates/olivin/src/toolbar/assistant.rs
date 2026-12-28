@@ -17,6 +17,8 @@ pub(crate) mod board;
 mod board_tests;
 pub(crate) mod canvas;
 pub(crate) mod context;
+mod properties;
+mod property_dialog;
 
 /// Where the answer comes from: a real service, or a fake one in tests.
 #[derive(Clone, Default)]
@@ -38,6 +40,7 @@ pub(crate) struct Assistant {
     pub dialog: Option<Dialog>,
     /// The dialog of the assistant on a whiteboard, when it is open.
     board: Option<board::Dialog>,
+    properties: Option<property_dialog::PropertyDialog>,
     pub transport: Transport,
     busy: bool,
     generation: u64,
@@ -72,7 +75,7 @@ pub(crate) struct Dialog {
 
 impl Assistant {
     pub(in crate::workspace) fn is_open(&self) -> bool {
-        self.dialog.is_some() || self.board.is_some()
+        self.dialog.is_some() || self.board.is_some() || self.properties.is_some()
     }
 
     pub(in crate::workspace) fn close(&mut self) -> Option<()> {
@@ -81,6 +84,7 @@ impl Assistant {
         }
         self.dialog = None;
         self.board = None;
+        self.properties = None;
         self.generation = self.generation.wrapping_add(1);
         self.busy = false;
         Some(())
@@ -467,6 +471,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.toolbar.assistant.properties.is_some() {
+            return self.assistant_properties_key(event, window, cx);
+        }
         if self.toolbar.assistant.board.is_some() {
             return self.assistant_board_key(event, window, cx);
         }
@@ -501,6 +508,9 @@ impl Workspace {
     }
     /// The dialog of the assistant, drawn over the document.
     pub(in crate::workspace) fn assistant_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some(panel) = self.assistant_properties_panel(cx) {
+            return Some(panel);
+        }
         if let Some(panel) = self.assistant_board_panel(cx) {
             return Some(panel);
         }

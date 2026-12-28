@@ -53,6 +53,7 @@ commands! {
     AiAssistant, "ai:assistant", "AI writing assistant…", None;
     AiBoardCard, "ai:board-card", "Ask AI about this card", None;
     AiBoardWhole, "ai:board-whole", "Ask AI about this board", None;
+    AssistantProperties, "assistant:properties", "Fill in the properties of the note", None;
     InlineCompletion, "workspace:inline-completion", "Ask for the words after the caret", Some("secondary-j");
     AiImprove, "ai:improve", "AI: Improve the selection", Some("secondary-shift-space");
     AiTest, "ai:test", "AI: Test the connection", None;
