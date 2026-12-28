@@ -511,8 +511,26 @@ impl Workspace {
         let secondary = key.modifiers.secondary();
         let shift = key.modifiers.shift;
         let ready = self.toolbar.assistant.dialog.as_ref().is_some_and(|dialog| dialog.result.is_some());
+        let focused = self
+            .toolbar
+            .assistant
+            .dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.prompt.focus_handle(cx).is_focused(window));
+        let result_action = ready
+            && focused
+            && key.modifiers.alt
+            && !key.modifiers.control
+            && !shift
+            && !key.modifiers.platform
+            && !key.modifiers.function;
         match key.key.as_str() {
             "escape" => self.assistant_dismiss(window, cx),
+            "d" if result_action => self.assistant_dismiss(window, cx),
+            "r" if result_action => self.assistant_apply(Apply::Replace, window, cx),
+            "i" if result_action => self.assistant_apply(Apply::Below, window, cx),
+            "c" if result_action => self.assistant_copy(cx),
+            "t" if result_action => self.assistant_retry(window, cx),
             "enter" if secondary && shift => self.assistant_apply(Apply::Below, window, cx),
             "enter" if secondary && ready => self.assistant_apply(Apply::Replace, window, cx),
             "enter" if !shift => self.assistant_send(window, cx),

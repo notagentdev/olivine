@@ -246,6 +246,46 @@ fn the_answer_can_be_copied_and_asked_again(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn alt_keys_run_ready_result_actions_without_catching_unrelated_keys(cx: &mut TestAppContext) {
+    let (setup, offline, cx) = open(
+        cx,
+        "one",
+        configured(true, true),
+        vec![Ok("first".to_owned()), Ok("second".to_owned()), Ok("third".to_owned()), Ok("fourth".to_owned())],
+    );
+    press(cx, "secondary-a");
+    press(cx, "secondary-shift-space");
+    press(cx, "enter");
+    assert!(ready(&setup, cx));
+
+    press(cx, "alt-x");
+    assert!(ready(&setup, cx), "an unrelated Alt key leaves the answer alone");
+
+    press(cx, "alt-c");
+    let copied = cx.update(|_, app| app.read_from_clipboard().and_then(|item| item.text())).unwrap_or_default();
+    assert_eq!(copied, "first");
+
+    press(cx, "alt-t");
+    assert_eq!(asked(&offline).len(), 2, "Alt+T asks the same question again");
+    assert!(ready(&setup, cx));
+
+    press(cx, "alt-i");
+    assert_eq!(text(cx, &setup.workspace).as_deref(), Some("one\n\nsecond"));
+
+    press(cx, "secondary-a");
+    press(cx, "secondary-shift-space");
+    press(cx, "enter");
+    press(cx, "alt-r");
+    assert_eq!(text(cx, &setup.workspace).as_deref(), Some("third"));
+
+    press(cx, "secondary-a");
+    press(cx, "secondary-shift-space");
+    press(cx, "enter");
+    press(cx, "alt-d");
+    assert!(setup.workspace.read_with(cx, |workspace, _| workspace.assistant_state_for_test()).is_none());
+}
+
+#[gpui::test]
 fn a_service_that_fails_says_why_and_changes_nothing(cx: &mut TestAppContext) {
     let (setup, offline, cx) = open(cx, "one", configured(true, true), vec![Err("The service is down".to_owned())]);
     press(cx, "secondary-a");

@@ -148,3 +148,7 @@ mod tests {
         assert_eq!(names.first().map(String::as_str), Some("model-0"));
     }
 }
+
+#[cfg(test)]
+#[path = "model_list_tests.rs"]
+mod model_list_tests;
