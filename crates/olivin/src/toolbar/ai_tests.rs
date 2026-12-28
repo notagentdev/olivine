@@ -334,7 +334,18 @@ fn the_assistant_starts_off_and_the_default_configuration_is_valid() {
     keys.sort_unstable();
     assert_eq!(
         keys,
-        ["consent", "enabled", "endpoint", "format", "model", "recent", "selection_menu", "temperature", "templates"],
+        [
+            "consent",
+            "enabled",
+            "endpoint",
+            "format",
+            "inline_after_pause",
+            "model",
+            "recent",
+            "selection_menu",
+            "temperature",
+            "templates"
+        ],
         "no field of the settings may hold the key of the service"
     );
 }

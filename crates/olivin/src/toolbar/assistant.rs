@@ -442,13 +442,6 @@ impl Workspace {
         dialog.status = "The answer is on the clipboard".to_owned();
         cx.notify();
     }
-    /// Fill the prompt with the text of a template or of a kept prompt.
-    fn assistant_fill(&mut self, template: &str, cx: &mut Context<Self>) {
-        if let Some(dialog) = self.toolbar.assistant.dialog.as_mut() {
-            let text = ai::fill(template, &dialog.snapshot.selected, &dialog.note);
-            dialog.prompt.update(cx, |editor, cx| editor.set_text(text, cx));
-        }
-    }
     /// Find out whether the configured service answers at all.
     pub(crate) fn assistant_test(&mut self, cx: &mut Context<Self>) {
         let config = self.toolbar.config.ai.clone();
@@ -557,7 +550,10 @@ impl Workspace {
             let prompt = template.prompt.clone();
             templates.push(
                 row(format!("assistant-template-{index}"), template.name.clone(), false, cx, move |this, _, cx| {
-                    this.assistant_fill(&prompt, cx)
+                    if let Some(dialog) = &this.toolbar.assistant.dialog {
+                        let text = ai::fill(&prompt, &dialog.snapshot.selected, &dialog.note);
+                        dialog.prompt.update(cx, |editor, cx| editor.set_text(text, cx));
+                    }
                 })
                 .into_any_element(),
             );
@@ -567,7 +563,10 @@ impl Workspace {
             let prompt = kept.clone();
             recent.push(
                 row(format!("assistant-recent-{index}"), kept.clone(), false, cx, move |this, _, cx| {
-                    this.assistant_fill(&prompt, cx)
+                    // History stores the instruction as sent. Literal placeholders in it are user text.
+                    if let Some(dialog) = &this.toolbar.assistant.dialog {
+                        dialog.prompt.update(cx, |editor, cx| editor.set_text(prompt.clone(), cx));
+                    }
                 })
                 .into_any_element(),
             );

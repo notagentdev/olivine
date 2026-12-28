@@ -235,6 +235,7 @@ fn the_answer_can_be_copied_and_asked_again(cx: &mut TestAppContext) {
     click_on(cx, "assistant-copy");
     let copied = cx.update(|_, app| app.read_from_clipboard().and_then(|item| item.text())).unwrap_or_default();
     assert_eq!(copied, "first");
+    assert_eq!(notice_of(&setup, cx), "The answer is on the clipboard");
 
     click_on(cx, "assistant-retry");
     assert_eq!(asked(&offline).len(), 2, "retrying asks the same question again");
@@ -306,6 +307,74 @@ fn a_template_and_a_kept_prompt_fill_the_prompt(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn revisiting_an_instruction_preserves_literal_placeholders(cx: &mut TestAppContext) {
+    let literal = "Explain {{selection}} in {{note}} on {{date}}.";
+    let mut config = configured(true, true);
+    config.ai.recent.push(literal.to_owned());
+    let (setup, offline, cx) = open(cx, "different text", config, vec![]);
+    press(cx, "secondary-a");
+    press(cx, "secondary-shift-space");
+    scroll_settings(cx, "assistant-history", -500.);
+    click_on(cx, "assistant-recent-0");
+    assert_eq!(prompt_of(&setup, cx), literal);
+    assert!(asked(&offline).is_empty());
+}
+
+#[gpui::test]
+fn shift_enter_continues_the_prompt_until_submit(cx: &mut TestAppContext) {
+    let (setup, offline, cx) = open(cx, "one", configured(true, true), vec![Ok("answer".into())]);
+    press(cx, "secondary-a");
+    press(cx, "secondary-shift-space");
+    click_on(cx, "assistant-prompt");
+    press(cx, "secondary-a");
+    cx.simulate_input("First");
+    press(cx, "shift-enter");
+    cx.simulate_input("Second");
+    repaint(cx);
+    assert!(asked(&offline).is_empty());
+    assert_eq!(prompt_of(&setup, cx), "First\nSecond");
+    press(cx, "secondary-enter");
+    let requests = asked(&offline);
+    assert_eq!(requests.len(), 1);
+    assert!(requests.first().is_some_and(|s| s.starts_with("Instruction: First\nSecond\n\n")));
+}
+
+#[gpui::test]
+fn editing_a_template_preserves_its_position_and_cancel_discards_changes(cx: &mut TestAppContext) {
+    let (setup, cx) = setup_from(cx, &[], &[], Some(json!({"editing_toolbar": Config::default()})));
+    open_settings(cx, &setup);
+    section(cx, "editing-toolbar");
+    toolbar_click(cx, "AI");
+    let original = saved(&setup)["editing_toolbar"]["ai"]["templates"].clone();
+    toolbar_click(cx, "ai-template-edit-1");
+    assert!(
+        cx.debug_bounds("settings-toolbar-ai-template-cancel").is_some(),
+        "Edit should open the form. Button {:?}, panel {:?}",
+        bounds(cx, "settings-toolbar-ai-template-edit-1"),
+        bounds(cx, "settings-body")
+    );
+    toolbar_input(cx, "Template name", "Discard this");
+    toolbar_click(cx, "ai-template-cancel");
+    assert_eq!(saved(&setup)["editing_toolbar"]["ai"]["templates"], original);
+    toolbar_click(cx, "ai-template-edit-1");
+    toolbar_input(cx, "Template name", "New title");
+    toolbar_click(cx, "ai-template-save");
+    let mut expected = original;
+    expected[1]["name"] = json!("New title");
+    assert_eq!(saved(&setup)["editing_toolbar"]["ai"]["templates"], expected);
+    toolbar_click(cx, "ai-template-edit-1");
+    toolbar_input(cx, "Template prompt", "Rephrase {{selection}}");
+    toolbar_click(cx, "ai-template-remove-0");
+    toolbar_click(cx, "ai-template-save");
+    assert_eq!(
+        saved(&setup)["editing_toolbar"]["ai"]["templates"][0],
+        json!({
+            "name": "New title", "prompt": "Rephrase {{selection}}"
+        })
+    );
+}
+
+#[gpui::test]
 fn the_settings_page_keeps_the_service_and_no_key(cx: &mut TestAppContext) {
     let (setup, cx) = setup(cx, &[], &[]);
     open_settings(cx, &setup);
@@ -340,7 +409,7 @@ fn the_settings_page_keeps_the_service_and_no_key(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_template_can_be_added_from_the_settings_page(cx: &mut TestAppContext) {
-    let (setup, cx) = setup(cx, &[], &[]);
+    let (setup, cx) = setup_from(cx, &[], &[], Some(json!({"editing_toolbar": Config::default()})));
     open_settings(cx, &setup);
     section(cx, "editing-toolbar");
     toolbar_click(cx, "AI");

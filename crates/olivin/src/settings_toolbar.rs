@@ -46,6 +46,7 @@ pub(super) struct Page {
     parent: Option<usize>,
     draft: Recipe,
     editing: Option<String>,
+    editing_template: Option<(usize, toolbar::Template)>,
     message: String,
     confirm: Option<String>,
     commands_scroll: gpui::ScrollHandle,
@@ -93,6 +94,7 @@ impl Page {
             parent: None,
             draft: Recipe::default(),
             editing: None,
+            editing_template: None,
             message: String::new(),
             confirm: None,
             commands_scroll: gpui::ScrollHandle::new(),
@@ -172,6 +174,35 @@ impl Page {
             list.push(item);
             self.message = "Added command".into();
         }
+    }
+    fn edit_template(&mut self, index: Option<usize>, cx: &mut Context<SettingsView>) {
+        self.editing_template = index.and_then(|i| self.config.ai.templates.get(i).cloned().map(|t| (i, t)));
+        let template = self.editing_template.as_ref().map(|(_, t)| t);
+        self.set("Template name", template.map_or("", |t| t.name.as_str()), cx);
+        self.set("Template prompt", template.map_or("", |t| t.prompt.as_str()), cx);
+    }
+    fn save_template(&mut self, cx: &mut Context<SettingsView>) {
+        let name = self.value("Template name", cx);
+        let prompt = self.value("Template prompt", cx);
+        let (name, prompt) = (name.trim(), prompt.trim());
+        if name.is_empty() || prompt.is_empty() {
+            self.message = "Name the template and write its prompt".into();
+            return;
+        }
+        let template = toolbar::Template::new(name, prompt);
+        if let Some((index, original)) = &self.editing_template {
+            // An import or removal may have changed the list while the form was open.
+            let Some(current) = self.config.ai.templates.get_mut(*index).filter(|t| *t == original) else {
+                self.message = "The template changed. Cancel and select it again.".into();
+                return;
+            };
+            *current = template;
+            self.message = "Template updated".into();
+        } else {
+            self.config.ai.templates.push(template);
+            self.message = "Template added".into();
+        }
+        self.edit_template(None, cx);
     }
     fn edit_recipe(&mut self, recipe: Option<Recipe>, cx: &mut Context<SettingsView>) {
         self.editing = recipe.as_ref().map(|r| r.button.id.clone());
@@ -749,41 +780,60 @@ impl SettingsView {
             body = body.child(
                 div()
                     .flex()
+                    .w_full()
+                    .min_w_0()
+                    .flex_shrink_0()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().child(format!("{}: {}", template.name, template.prompt)))
+                    .child(div().flex_1().min_w_0().truncate().child(format!("{}: {}", template.name, template.prompt)))
+                    .child(self.toolbar_button(
+                        &format!("ai-template-edit-{index}"),
+                        "Edit",
+                        self.toolbar.editing_template.as_ref().is_some_and(|(i, _)| *i == index),
+                        move |p, cx| p.edit_template(Some(index), cx),
+                        cx,
+                    ))
                     .child(self.toolbar_button(
                         &format!("ai-template-remove-{index}"),
                         "Remove",
                         false,
-                        move |p, _| {
+                        move |p, cx| {
                             if index < p.config.ai.templates.len() {
                                 p.config.ai.templates.remove(index);
+                                if let Some((i, _)) = &mut p.editing_template {
+                                    if index < *i {
+                                        *i -= 1;
+                                    } else if index == *i {
+                                        p.edit_template(None, cx);
+                                    }
+                                }
                             }
                         },
                         cx,
                     )),
             );
         }
+        let editing = self.toolbar.editing_template.is_some();
+        let mut actions = vec![self.toolbar_button(
+            if editing { "ai-template-save" } else { "ai-template-add" },
+            if editing { "Save changes" } else { "Add template" },
+            false,
+            Page::save_template,
+            cx,
+        )];
+        if editing {
+            actions.push(self.toolbar_button(
+                "ai-template-cancel",
+                "Cancel",
+                false,
+                |p, cx| p.edit_template(None, cx),
+                cx,
+            ));
+        }
         body = body
             .child(self.toolbar_field("Template name", "Name", cx))
             .child(self.toolbar_field("Template prompt", "Prompt", cx))
-            .child(button_group(vec![self.toolbar_button(
-                "ai-template-add",
-                "Add template",
-                false,
-                |p, cx| {
-                    let name = p.value("Template name", cx).trim().to_owned();
-                    let prompt = p.value("Template prompt", cx).trim().to_owned();
-                    if name.is_empty() || prompt.is_empty() {
-                        p.message = "Name the template and write its prompt".into();
-                        return;
-                    }
-                    p.config.ai.templates.push(toolbar::Template::new(&name, &prompt));
-                    p.message = "The template is added".into();
-                },
-                cx,
-            )]));
+            .child(button_group(actions));
         if !ai.recent.is_empty() {
             body = body.child("Recent prompts");
             for (index, prompt) in ai.recent.iter().enumerate() {
