@@ -38,7 +38,7 @@ pub(super) enum ImportEvent {
 impl EventEmitter<ImportEvent> for ImportDialog {}
 
 /// The files an import would write, the ones it skips, and the text of one of them.
-pub(super) struct ImportDialog {
+pub(in crate::workspace) struct ImportDialog {
     imports: Vec<Imported>,
     skipped: Vec<(PathBuf, Skip)>,
     pub(super) focus: FocusHandle,
@@ -221,18 +221,10 @@ impl Render for ImportDialog {
             )
             .children(skipped)
             .child(
-                named(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_h(px(0.))
-                        .px(px(4.))
-                        .overflow_y_scroll()
-                        .track_scroll(&self.scroll),
-                    "import-rows",
-                )
-                .children(rows),
+                named(div().flex().flex_col().flex_1().min_h(px(0.)).px(px(4.)), "import-rows")
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .children(rows),
             )
             .child(
                 div()

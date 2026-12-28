@@ -31,12 +31,13 @@ mod dialog_tests;
 #[path = "import_notes_tests.rs"]
 mod tests;
 
-pub(super) use dialog::{ImportDialog, ImportEvent};
+pub(super) use dialog::ImportDialog;
+use dialog::ImportEvent;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use gpui::{Context, PathPromptOptions, Window};
+use gpui::{AppContext, Context, PathPromptOptions, Window};
 use htmd::HtmlToMarkdown;
 use htmd::options::{BulletListMarker, Options};
 use olivin_core::VaultPath;
