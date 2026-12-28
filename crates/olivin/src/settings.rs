@@ -301,6 +301,12 @@ pub(crate) struct Settings {
     pub text_font: String,
     pub monospace_font: String,
     pub terminal_shell: String,
+    /// Whether terminal tabs and their output come back after a restart.
+    pub terminal_restore: bool,
+    /// Lines of output to restore; `None` is all the scrollback holds.
+    pub terminal_restore_lines: Option<usize>,
+    /// The program that keeps sessions running: a name of `olivin_terminal::SessionProgram`.
+    pub terminal_sessions: String,
     pub terminal_font_size: u8,
     pub all_file_types: bool,
     pub font_size: u32,
@@ -450,6 +456,9 @@ impl Default for Settings {
             text_font: String::new(),
             monospace_font: String::new(),
             terminal_shell: String::new(),
+            terminal_restore: true,
+            terminal_restore_lines: None,
+            terminal_sessions: "off".into(),
             terminal_font_size: DEFAULT_TERMINAL_FONT_SIZE,
             all_file_types: true,
             font_size: DEFAULT_FONT_SIZE,
@@ -660,6 +669,12 @@ pub(crate) fn from_json(json: &serde_json::Value, themes: &ThemeCatalog) -> Sett
         text_font: json.get("text_font").and_then(serde_json::Value::as_str).unwrap_or_default().into(),
         monospace_font: json.get("monospace_font").and_then(serde_json::Value::as_str).unwrap_or_default().into(),
         terminal_shell: json.get("terminal_shell").and_then(serde_json::Value::as_str).unwrap_or_default().into(),
+        terminal_restore: flag("terminal_restore", true),
+        terminal_restore_lines: json
+            .get("terminal_restore_lines")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|lines| usize::try_from(lines).ok()),
+        terminal_sessions: json.get("terminal_sessions").and_then(serde_json::Value::as_str).unwrap_or("off").into(),
         terminal_font_size: json
             .get("terminal_font_size")
             .and_then(serde_json::Value::as_u64)
@@ -805,6 +820,12 @@ pub(crate) fn to_json(settings: &Settings) -> serde_json::Value {
         fields.insert("convert_pasted_html".into(), settings.convert_pasted_html.into());
         fields.insert("vim_keys".into(), settings.vim_keys.into());
         fields.insert("terminal_shell".into(), settings.terminal_shell.clone().into());
+        fields.insert("terminal_restore".into(), settings.terminal_restore.into());
+        match settings.terminal_restore_lines {
+            Some(lines) => fields.insert("terminal_restore_lines".into(), lines.into()),
+            None => fields.remove("terminal_restore_lines"),
+        };
+        fields.insert("terminal_sessions".into(), settings.terminal_sessions.clone().into());
         fields.insert("terminal_font_size".into(), settings.terminal_font_size.into());
         if !settings.ribbon_order.is_empty() {
             fields.insert("ribbon_order".into(), serde_json::json!(settings.ribbon_order));

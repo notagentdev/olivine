@@ -13,9 +13,10 @@ impl Session {
     fn new() -> Self {
         let (input, writes) = async_channel::unbounded();
         let state = Arc::new(Mutex::new(PtyState { master: None, child: None }));
-        let backend = LocalBackend { state, input };
+        let backend = LocalBackend { state, input, client_only: false };
         let (sender, events) = async_channel::unbounded();
-        let listener = ZedEventListener { events: sender, title: Arc::default(), replies: Arc::default() };
+        let listener =
+            ZedEventListener { events: sender, title: Arc::default(), replies: Arc::default(), muted: Arc::default() };
         let size = TerminalSize::default();
         let shared = Arc::new(Shared {
             grid: Mutex::new(GridState {
@@ -32,8 +33,21 @@ impl Session {
             exit: Mutex::default(),
             dirty: AtomicBool::default(),
             generation: AtomicU64::default(),
+            recorder: None,
         });
-        Self { terminal: Terminal { shared, backend }, parser: OutputParser::default(), writes, events }
+        Self {
+            terminal: Terminal {
+                shared,
+                backend,
+                session: None,
+                child: None,
+                default_max_lines: 10_000,
+                _writer: None,
+            },
+            parser: OutputParser::default(),
+            writes,
+            events,
+        }
     }
 
     fn output(&mut self, data: &[u8]) {

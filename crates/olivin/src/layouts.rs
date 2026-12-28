@@ -62,6 +62,10 @@ impl GroupLayout {
             .map(|tab| match tab.as_str() {
                 Some("graph") => Some(Target::Graph),
                 Some(file) => VaultPath::new(file).map(Target::File),
+                None if tab.get("terminal").is_some() => {
+                    let id = index(tab.get("terminal")?).and_then(|id| u32::try_from(id).ok());
+                    Some(id.map_or(Target::Empty, Target::Terminal))
+                }
                 None if tab.get("agent").is_some() => {
                     let id = tab.get("agent")?.as_str().filter(|id| !id.is_empty());
                     Some(id.map_or(Target::Empty, |id| Target::Agent(id.to_owned())))
@@ -156,7 +160,8 @@ impl Layout {
                     Target::Graph => Some(json!("graph")),
                     Target::Web(address) => Some(json!({ "web": address })),
                     Target::Panel(panel) => Some(json!({ "panel": panel.name() })),
-                    Target::Empty | Target::Terminal(_) | Target::Tasks(_) => None,
+                    Target::Terminal(id) => terminal_restore::encode_tab(*id),
+                    Target::Empty | Target::Tasks(_) => None,
                     Target::Agent(id) => Some(json!({ "agent": id })),
                     Target::Git(target) => Some(json!({ "git": target })),
                 })

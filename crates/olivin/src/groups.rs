@@ -533,11 +533,11 @@ impl Workspace {
             self.forget_passage_tab(index);
         }
         for tab in &self.tabs {
-            tab.stop_terminal(cx);
-            if let TabKind::Agent(view) = &tab.kind
-                && position(&tabs, &tab.target).is_none()
-            {
-                view.update(cx, |view, cx| view.set_tab(false, cx));
+            if position(&tabs, &tab.target).is_none() {
+                self.discard_terminal(tab, cx);
+                if let TabKind::Agent(view) = &tab.kind {
+                    view.update(cx, |view, cx| view.set_tab(false, cx));
+                }
             }
         }
         self.tabs = tabs;

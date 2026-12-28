@@ -7,9 +7,9 @@ use gpui::{
 use olivin_terminal::alacritty_terminal::index::Side;
 use olivin_terminal::alacritty_terminal::term::cell::Flags;
 use olivin_terminal::alacritty_terminal::term::color::Colors;
-use olivin_terminal::alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
+use olivin_terminal::alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
 use olivin_terminal::osc_colors::{OscPalette, xterm_palette_color};
-use olivin_terminal::{Terminal, TerminalSize};
+use olivin_terminal::{RESTORED_MARK, SearchMatch, Terminal, TerminalSize};
 use olivin_ui::{Hue, Theme};
 
 use crate::box_drawing::{is_box_char, paint_box_char};
@@ -89,6 +89,9 @@ pub(crate) struct Palette {
     pub(crate) osc: OscPalette,
     selection: Hsla,
     on_cursor: Hsla,
+    highlight: Hsla,
+    current: Hsla,
+    faint: Hsla,
 }
 
 impl Palette {
@@ -118,6 +121,9 @@ impl Palette {
             },
             selection: theme.selection,
             on_cursor: theme.on_accent,
+            highlight: theme.highlight,
+            current: theme.accent.opacity(0.6),
+            faint: theme.text_faint,
         }
     }
 
@@ -201,7 +207,14 @@ struct Frame {
 }
 
 impl Frame {
-    fn read(grid: Grid, terminal: &Terminal, palette: &Palette, focused: bool, scale: f32) -> Self {
+    fn read(
+        grid: Grid,
+        terminal: &Terminal,
+        palette: &Palette,
+        focused: bool,
+        (matches, current): (&[SearchMatch], usize),
+        scale: f32,
+    ) -> Self {
         terminal.with_content(|term| {
             let content = term.renderable_content();
             let color = |c| palette.resolve(content.colors, c);
@@ -221,6 +234,18 @@ impl Frame {
                 }
                 if flags.contains(Flags::DIM) {
                     fg = bg.blend(fg.opacity(0.5));
+                }
+                // Matches do not overlap and are in order: the first that ends here or later is the one.
+                let at = matches.partition_point(|found| found.end < indexed.point);
+                if matches.get(at).is_some_and(|found| found.start <= indexed.point) {
+                    bg = bg.blend(palette.highlight);
+                    if at == current {
+                        bg = bg.blend(palette.current);
+                    }
+                }
+                let (r, g, b) = RESTORED_MARK;
+                if cell.underline_color() == Some(Color::Spec(Rgb { r, g, b })) {
+                    fg = palette.faint;
                 }
                 if content.selection.is_some_and(|s| s.contains(indexed.point)) {
                     bg = bg.blend(palette.selection);
@@ -300,10 +325,11 @@ impl Grid {
         palette: &Palette,
         font: &Font,
         focused: bool,
+        marks: (&[SearchMatch], usize),
         window: &mut Window,
         cx: &mut App,
     ) {
-        let frame = Frame::read(self, terminal, palette, focused, window.scale_factor());
+        let frame = Frame::read(self, terminal, palette, focused, marks, window.scale_factor());
         window.paint_quad(fill(self.bounds, frame.background));
         for (bounds, color) in frame.fills.into_iter().chain(frame.cursor) {
             window.paint_quad(fill(bounds, color));
@@ -322,7 +348,6 @@ impl Grid {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use olivin_terminal::alacritty_terminal::vte::ansi::Rgb;
 
     #[test]
     fn dim_colors_follow_ansi_overrides_but_not_truecolor() {

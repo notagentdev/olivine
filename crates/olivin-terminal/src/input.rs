@@ -216,6 +216,8 @@ pub struct KittyKeyboard {
     /// Flag 2: repeats and releases are reported too (`:2` / `:3` after the
     /// modifiers). Programs such as herdr track held keys by their releases.
     pub report_event_types: bool,
+    /// Flag 4: a key sent as `CSI u` also names its shifted key and the key of the base layout.
+    pub report_alternate_keys: bool,
     /// Flag 8: every key is sent as an escape code, text keys and unmodified
     /// Enter, Tab and Backspace included (no text is sent on its own).
     pub report_all_keys: bool,
@@ -260,14 +262,18 @@ pub fn key_action_to_bytes_kitty(
     if !(kitty.disambiguate || kitty.report_event_types || kitty.report_all_keys) || mods.platform {
         return if release { None } else { key_to_bytes(event, app_cursor_mode) };
     }
-    let modifier = 1 + u8::from(mods.shift) + 2 * u8::from(mods.alt) + 4 * u8::from(mods.control);
+    // gpui reports no Shift for a key without an upper case: it gives the character Shift makes
+    // instead (`!` for Shift+1, on the US layout). Such a symbol goes back onto its key.
+    let shift_base = single_char(event.key.as_str()).filter(|_| !mods.shift).and_then(us_base);
+    let implied_shift = shift_base.is_some();
+    let modifier = 1 + u8::from(mods.shift || implied_shift) + 2 * u8::from(mods.alt) + 4 * u8::from(mods.control);
     // Second field: the modifiers, plus `:2`/`:3` for repeats and releases.
     let field = match action {
         KeyAction::Repeat if kitty.report_event_types => Some(format!("{modifier}:2")),
         KeyAction::Release => Some(format!("{modifier}:3")),
         _ => (modifier > 1).then(|| modifier.to_string()),
     };
-    let csi = |number: u32, end: char| match &field {
+    let csi = |number: &dyn std::fmt::Display, end: char| match &field {
         Some(field) => format!("\x1b[{number};{field}{end}").into_bytes(),
         None => format!("\x1b[{number}{end}").into_bytes(),
     };
@@ -284,12 +290,12 @@ pub fn key_action_to_bytes_kitty(
     };
     if let Some(code) = legacy_unless_modified {
         if modifier > 1 || kitty.report_all_keys {
-            return Some(csi(code, 'u'));
+            return Some(csi(&code, 'u'));
         }
         return legacy();
     }
     if key == "escape" {
-        return Some(csi(27, 'u'));
+        return Some(csi(&27, 'u'));
     }
 
     let tilde = match key {
@@ -310,7 +316,7 @@ pub fn key_action_to_bytes_kitty(
         _ => None,
     };
     if let Some(number) = tilde {
-        return Some(csi(number, '~'));
+        return Some(csi(&number, '~'));
     }
     let lettered = match key {
         "up" => Some('A'),
@@ -335,12 +341,22 @@ pub fn key_action_to_bytes_kitty(
     // key's release: the unshifted key's code point.
     let base = if key == "space" { " " } else { key };
     let mut chars = base.chars();
-    if let (Some(ch), None) = (chars.next(), chars.next()) {
+    if let (Some(key_ch), None) = (chars.next(), chars.next()) {
+        let ch = shift_base.unwrap_or(key_ch);
         // An Option combination that composes a character (å) types it, as
         // without the protocol.
         let alt_composes = mods.alt && event.key_char.as_deref().is_some_and(|text| text != base);
         if release || kitty.report_all_keys || mods.control || (mods.alt && !alt_composes) {
-            let code = ch.to_lowercase().next().unwrap_or(ch) as u32;
+            let typed = event.key_char.as_deref().filter(|_| !mods.alt).and_then(single_char);
+            // The key is the symbol Shift makes: the symbol is the shifted key, and there is no text otherwise.
+            let typed = typed.or_else(|| implied_shift.then_some(key_ch));
+            // A layout without ASCII letters: gpui names the key after the ASCII layout under it (`key`) and
+            // gives the letter of the layout as the typed text. That letter is the key, `key` the base layout's.
+            let (code, base_layout) = match typed.map(lower) {
+                Some(letter) if !letter.is_ascii() && ch.is_ascii() => (letter, Some(ch)),
+                _ => (lower(ch), None),
+            };
+            let code = alternates(code, base_layout, typed, mods.shift || implied_shift, kitty.report_alternate_keys);
             // Flag 16: the typed text as code points, `;`-separated from
             // the modifiers (kitty's serialize()). Releases type nothing.
             let text = event
@@ -352,11 +368,50 @@ pub fn key_action_to_bytes_kitty(
             return Some(match (text, &field) {
                 (Some(text), Some(field)) => format!("\x1b[{code};{field};{text}u").into_bytes(),
                 (Some(text), None) => format!("\x1b[{code};;{text}u").into_bytes(),
-                (None, _) => csi(code, 'u'),
+                (None, _) => csi(&code, 'u'),
             });
         }
     }
     legacy()
+}
+
+fn single_char(text: &str) -> Option<char> {
+    let mut chars = text.chars();
+    chars.next().filter(|_| chars.next().is_none())
+}
+
+fn lower(ch: char) -> char {
+    ch.to_lowercase().next().unwrap_or(ch)
+}
+
+/// The key a US layout needs Shift for to type `ch`: `'1'` for `'!'`, `'`'` for `'~'`.
+fn us_base(ch: char) -> Option<char> {
+    if ch == '~' {
+        return Some('`');
+    }
+    const ROWS: [(&str, &str); 2] = [("1234567890", "!@#$%^&*()"), ("-=[]\\;',./", "_+{}|:\"<>?")];
+    ROWS.iter().find_map(|(keys, shifted)| {
+        let index = shifted.chars().position(|symbol| symbol == ch)?;
+        keys.chars().nth(index)
+    })
+}
+
+/// The key field of `CSI u`: `code`, and with flag 4 `code:shifted:base`, `code:shifted` or `code::base`.
+fn alternates(code: char, base_layout: Option<char>, typed: Option<char>, shift: bool, report: bool) -> String {
+    let code_number = u32::from(code);
+    if !report {
+        return code_number.to_string();
+    }
+    // gpui keeps shift only for keys with an upper case; for others it gives the shifted character as the key.
+    let shifted = typed
+        .filter(|typed| shift && *typed != code)
+        .or_else(|| code.to_uppercase().next().filter(|upper| shift && *upper != code));
+    match (shifted, base_layout) {
+        (Some(shifted), Some(base)) => format!("{code_number}:{}:{}", u32::from(shifted), u32::from(base)),
+        (Some(shifted), None) => format!("{code_number}:{}", u32::from(shifted)),
+        (None, Some(base)) => format!("{code_number}::{}", u32::from(base)),
+        (None, None) => code_number.to_string(),
+    }
 }
 
 fn option_meta_bytes(event: &KeyEvent) -> Option<Vec<u8>> {
@@ -508,13 +563,15 @@ mod tests {
     const DISAMBIGUATE: KittyKeyboard = KittyKeyboard {
         disambiguate: true,
         report_event_types: false,
+        report_alternate_keys: false,
         report_all_keys: false,
         report_associated_text: false,
     };
-    /// herdr's flags: 1 + 2 + 4 (alternate keys are not implemented).
+    /// herdr's flags without 4: 1 + 2.
     const EVENT_TYPES: KittyKeyboard = KittyKeyboard {
         disambiguate: true,
         report_event_types: true,
+        report_alternate_keys: false,
         report_all_keys: false,
         report_associated_text: false,
     };
@@ -522,6 +579,7 @@ mod tests {
     const ALL_KEYS_WITH_TEXT: KittyKeyboard = KittyKeyboard {
         disambiguate: true,
         report_event_types: true,
+        report_alternate_keys: false,
         report_all_keys: true,
         report_associated_text: true,
     };
@@ -647,5 +705,53 @@ mod tests {
         assert_eq!(kitty(&with_mods("a", Some("A"), true, false, false), DISAMBIGUATE), None);
         assert_eq!(kitty(&with_mods("a", Some("å"), false, true, false), DISAMBIGUATE), None);
         assert_eq!(kitty(&with_mods("a", Some("a"), false, true, false), DISAMBIGUATE).as_deref(), Some("\x1b[97;3u"));
+    }
+
+    #[test]
+    fn alternate_keys_name_the_shifted_key_and_the_base_layout_key() {
+        let flags = KittyKeyboard { report_alternate_keys: true, ..ALL_KEYS_WITH_TEXT };
+        let press = |event| kitty_action(&event, flags, KeyAction::Press);
+        let shift_a = with_mods("a", Some("A"), true, false, false);
+        assert_eq!(press(shift_a).as_deref(), Some("\x1b[97:65;2;65u"));
+        let ctrl_shift = with_mods("a", None, true, false, true);
+        assert_eq!(press(ctrl_shift).as_deref(), Some("\x1b[97:65;6u"));
+        // A Russian layout: the key types ы where the ASCII layout has s.
+        let cyrillic = with_mods("s", Some("ы"), false, false, false);
+        assert_eq!(press(cyrillic).as_deref(), Some("\x1b[1099::115;;1099u"));
+        let shifted = with_mods("s", Some("Ы"), true, false, false);
+        assert_eq!(press(shifted).as_deref(), Some("\x1b[1099:1067:115;2;1067u"));
+        let plain = with_mods("n", Some("n"), false, false, false);
+        assert_eq!(press(plain).as_deref(), Some("\x1b[110;;110u"));
+        // Without flag 4 no alternates.
+        let shift_a = with_mods("a", Some("A"), true, false, false);
+        assert_eq!(kitty_action(&shift_a, ALL_KEYS_WITH_TEXT, KeyAction::Press).as_deref(), Some("\x1b[97;2;65u"));
+    }
+
+    #[test]
+    fn a_shifted_symbol_goes_back_on_its_key() {
+        // gpui gives `!` as the key of Shift+1 and drops the Shift with it.
+        let flags = KittyKeyboard {
+            disambiguate: true,
+            report_event_types: false,
+            report_alternate_keys: true,
+            report_all_keys: true,
+            report_associated_text: false,
+        };
+        let press = |event| kitty_action(&event, flags, KeyAction::Press);
+        assert_eq!(press(with_mods("!", Some("!"), false, false, false)).as_deref(), Some("\x1b[49:33;2u"));
+        assert_eq!(press(with_mods("@", Some("@"), false, false, false)).as_deref(), Some("\x1b[50:64;2u"));
+        assert_eq!(press(with_mods("?", Some("?"), false, false, false)).as_deref(), Some("\x1b[47:63;2u"));
+        assert_eq!(press(with_mods("~", Some("~"), false, false, false)).as_deref(), Some("\x1b[96:126;2u"));
+        // A key that needs no Shift keeps its own code.
+        assert_eq!(press(with_mods("1", Some("1"), false, false, false)).as_deref(), Some("\x1b[49u"));
+        // Ctrl+Shift+1 has no text on macOS, only the shifted key.
+        assert_eq!(press(with_mods("!", None, false, false, true)).as_deref(), Some("\x1b[49:33;6u"));
+        // The Shift is in the modifiers even without flag 4.
+        assert_eq!(kitty(&with_mods("!", None, false, false, true), DISAMBIGUATE).as_deref(), Some("\x1b[49;6u"));
+        // A printable key goes through text input exactly once. A platform that
+        // supplies no text takes the key-string fallback instead.
+        let legacy = KittyKeyboard::default();
+        assert_eq!(kitty(&with_mods("!", Some("!"), false, false, false), legacy), None);
+        assert_eq!(kitty(&with_mods("!", None, false, false, false), legacy).as_deref(), Some("!"));
     }
 }

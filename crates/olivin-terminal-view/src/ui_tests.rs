@@ -505,3 +505,110 @@ fn kitty_key_press_repeat_and_release_reach_the_program(cx: &mut TestAppContext)
     session.cx.simulate_event(KeyUpEvent { keystroke });
     session.row(&bytes);
 }
+
+fn find_keys() -> &'static str {
+    if cfg!(target_os = "macos") { "secondary-f" } else { "secondary-shift-f" }
+}
+
+impl Session<'_> {
+    /// Forty numbered lines, so that the first ones are scrollback.
+    fn numbered(&mut self) {
+        self.command("i=0; while [ $i -lt 40 ]; do echo line-$i; i=$((i+1)); done; echo Needle; echo needle");
+        self.row("needle");
+        self.cx.simulate_resize(size(px(600.), px(200.)));
+        self.redraw();
+    }
+
+    fn click(&mut self, selector: &'static str) {
+        let bounds = self.cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is not drawn"));
+        self.cx.simulate_click(bounds.center(), Modifiers::none());
+        self.redraw();
+    }
+
+    fn typed(&mut self, keys: &str) {
+        self.cx.simulate_keystrokes(keys);
+        self.redraw();
+    }
+
+    fn input(&mut self, text: &str) {
+        self.cx.simulate_input(text);
+        self.redraw();
+    }
+
+    fn shown(&mut self, selector: &'static str) -> bool {
+        self.cx.debug_bounds(selector).is_some()
+    }
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn search_bar_counts_steps_scrolls_and_keeps_its_keys_from_the_shell(cx: &mut TestAppContext) {
+    let Some(mut session) = Session::new(cx) else { return };
+    session.numbered();
+    session.typed(find_keys());
+    assert!(session.shown("terminal-find") && session.shown("terminal-find-count 0 of 0"));
+
+    // One match, in the scrollback: it is scrolled to and marked.
+    session.input("line-3");
+    let found = session.view.read_with(session.cx, |view, _| view.marks().0.len());
+    assert_eq!(found, 11, "line-3 and line-30 to line-39");
+    session.typed("backspace backspace backspace backspace backspace backspace");
+    session.input("line-7");
+    assert!(session.shown("terminal-find-count 1 of 1"));
+    assert!(session.terminal.display_offset() > 0);
+    let (matches, current) = session.view.read_with(session.cx, |view, _| view.marks());
+    assert_eq!((matches.len(), current), (1, 0));
+    assert!(matches[0].start.line.0 < 0);
+
+    // Two matches: case, next, previous.
+    session.typed("escape");
+    assert!(!session.shown("terminal-find"));
+    session.terminal.scroll_to_bottom();
+    session.typed(find_keys());
+    session.input("needle");
+    // The typed command line holds both words too, above the screen or on it.
+    let all = session.view.read_with(session.cx, |view, _| view.marks().0.len());
+    assert!(all >= 2);
+    let current = |session: &Session<'_>| session.view.read_with(session.cx, |view, _| view.marks().1);
+    let first = current(&session);
+    session.typed("enter");
+    assert_eq!(current(&session), (first + 1) % all);
+    session.typed("shift-enter");
+    assert_eq!(current(&session), first);
+    session.click("terminal-find-next");
+    assert_eq!(current(&session), (first + 1) % all);
+    session.click("terminal-find-previous");
+    assert_eq!(current(&session), first);
+    session.click("terminal-find-case");
+    assert!(session.view.read_with(session.cx, |view, _| view.marks().0.len()) < all);
+
+    // A regular expression, and a broken one.
+    session.click("terminal-find-regex");
+    session.typed("backspace backspace backspace backspace backspace backspace");
+    session.input("(");
+    assert!(session.shown("terminal-find-count Invalid expression"));
+    session.input("a|b)");
+    assert!(!session.shown("terminal-find-count Invalid expression"));
+
+    session.click("terminal-find-close");
+    assert!(!session.shown("terminal-find"));
+    // Nothing typed into the bar reached the shell: the next command runs as typed.
+    session.command("echo after-search");
+    session.row("after-search");
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn search_bar_stays_open_while_the_grid_takes_the_keys(cx: &mut TestAppContext) {
+    let Some(mut session) = Session::new(cx) else { return };
+    session.typed(find_keys());
+    session.input("after");
+    let row = session.cell(1., 5);
+    session.cx.simulate_click(row, Modifiers::none());
+    session.redraw();
+    session.command("echo after-click");
+    session.row("after-click");
+    assert!(session.shown("terminal-find"));
+    // New output is searched as it arrives.
+    assert!(session.view.read_with(session.cx, |view, _| !view.marks().0.is_empty()));
+}

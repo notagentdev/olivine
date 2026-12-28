@@ -12,14 +12,20 @@ use olivin_terminal::input::{KeyAction, KeyEvent, KeyModifiers, KittyKeyboard, k
 use crate::TerminalView;
 
 impl TerminalView {
-    pub(crate) fn intercept_key(&mut self, event: &KeystrokeEvent, window: &Window, cx: &mut Context<Self>) {
+    pub(crate) fn intercept_key(&mut self, event: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find_key(event, window, cx) {
+            return;
+        }
+        let finding = self.find_focus.is_focused(window);
         let key = &event.keystroke;
         let mods = key.modifiers;
         let app_key = if cfg!(target_os = "macos") { mods.platform } else { mods.control && mods.shift };
         let clipboard = mods.secondary()
             && !mods.alt
             && if cfg!(target_os = "macos") { !mods.control && !mods.shift } else { !mods.platform && mods.shift };
-        if clipboard && key.key.eq_ignore_ascii_case("v") {
+        if finding && !app_key {
+            self.press(event, window, cx);
+        } else if clipboard && key.key.eq_ignore_ascii_case("v") {
             if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                 self.terminal.clear_selection();
                 self.terminal.send_paste(&text);
@@ -54,6 +60,7 @@ impl TerminalView {
         // GPUI interceptors run before the app keymap but do not expose `is_held`.
         let action = if self.pressed_keys.contains(&key.key) { KeyAction::Repeat } else { KeyAction::Press };
         if self.marked_text.is_empty()
+            && !self.find_focus.is_focused(window)
             && let Some(bytes) = self.encode(key, action)
         {
             self.pressed_keys.insert(key.key.clone());
@@ -76,13 +83,17 @@ impl TerminalView {
         if let Some(text) =
             key.key_char.as_deref().or_else(|| (key.key == "space" && self.marked_text.is_empty()).then_some(" "))
         {
-            self.commit_text(text, cx);
+            self.commit_text(text, window, cx);
         }
         cx.stop_propagation();
     }
 
-    fn commit_text(&mut self, text: &str, cx: &mut Context<Self>) {
+    fn commit_text(&mut self, text: &str, window: &Window, cx: &mut Context<Self>) {
         self.marked_text.clear();
+        if self.find_focus.is_focused(window) {
+            self.type_query(text, cx);
+            return;
+        }
         let text: String = text
             .chars()
             .filter(|&ch| !cfg!(target_os = "macos") || !('\u{f700}'..='\u{f8ff}').contains(&ch))
@@ -104,6 +115,7 @@ impl TerminalView {
         let kitty = KittyKeyboard {
             disambiguate: mode.contains(TermMode::DISAMBIGUATE_ESC_CODES),
             report_event_types: mode.contains(TermMode::REPORT_EVENT_TYPES),
+            report_alternate_keys: mode.contains(TermMode::REPORT_ALTERNATE_KEYS),
             report_all_keys: mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC),
             report_associated_text: mode.contains(TermMode::REPORT_ASSOCIATED_TEXT),
         };
@@ -151,10 +163,10 @@ impl EntityInputHandler for TerminalView {
         &mut self,
         _range: Option<Range<usize>>,
         text: &str,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.commit_text(text, cx);
+        self.commit_text(text, window, cx);
     }
 
     fn replace_and_mark_text_in_range(

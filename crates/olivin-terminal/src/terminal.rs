@@ -10,6 +10,7 @@ use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{ClipboardType, Config, Term, TermMode, color};
 use alacritty_terminal::vte::ansi::{ClearMode, Handler, Processor, Rgb};
 use async_channel::{Receiver, Sender};
@@ -20,9 +21,16 @@ use portable_pty::PtySize;
 #[path = "protocol_tests.rs"]
 mod protocol_tests;
 
+use crate::agent::{Agent, Screen};
 use crate::backend::LocalBackend;
 use crate::osc_colors::OscPalette;
-use crate::{DetectedLink, links, pty_manager, shell_config};
+use crate::recorder::{self, Now, Recorder};
+use crate::search::{self, SearchMatch, SearchOptions};
+use crate::session::Session;
+use crate::{DetectedLink, links, processes, pty_manager, shell_config, snapshot};
+
+/// The lines of history a grid holds unless more are to be restored.
+const SCROLLBACK: usize = 10_000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TerminalSize {
@@ -87,6 +95,17 @@ pub struct SpawnOptions {
     pub size: TerminalSize,
 }
 
+/// What of a terminal outlives the app.
+#[derive(Clone, Debug, Default)]
+pub struct Keep {
+    /// The snapshot of the output: read before the shell starts, written while it runs.
+    pub file: Option<PathBuf>,
+    /// Lines to restore; `None` is all the scrollback holds.
+    pub lines: Option<usize>,
+    /// The session that holds the shell.
+    pub session: Option<Session>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TerminalEvent {
     Wakeup,
@@ -123,10 +142,15 @@ pub struct ZedEventListener {
     events: Sender<TerminalEvent>,
     title: Arc<Mutex<Option<String>>>,
     replies: Arc<Mutex<Vec<Reply>>>,
+    /// Set while old output is drawn again: it asks for nothing and tells nothing.
+    muted: Arc<AtomicBool>,
 }
 
 impl EventListener for ZedEventListener {
     fn send_event(&self, event: Event) {
+        if self.muted.load(Relaxed) {
+            return;
+        }
         let event = match event {
             Event::Title(title) => {
                 *self.title.lock() = Some(title.clone());
@@ -187,6 +211,7 @@ struct Shared {
     exit: Mutex<Option<Option<i32>>>,
     dirty: AtomicBool,
     generation: AtomicU64,
+    recorder: Option<Arc<Recorder>>,
 }
 
 impl Shared {
@@ -200,12 +225,21 @@ impl Shared {
         let mut output = Vec::new();
         parser.advance(&mut state, self, bytes, &mut output);
         self.drain_replies(&state, &mut output);
+        if let Some(recorder) = &self.recorder {
+            recorder.record(bytes);
+        }
         if !output.is_empty() {
             let _ = input.try_send(output);
         }
         self.changed();
         drop(state);
         let _ = self.listener.events.try_send(TerminalEvent::Wakeup);
+    }
+
+    fn now(&self, child: Option<u32>, session: Option<&Session>) -> Now {
+        let cwd = processes::cwd(child, session);
+        let state = self.grid.lock();
+        Now { cols: state.size.cols, rows: state.size.rows, mode: *state.term.mode(), cwd }
     }
 
     fn drain_replies(&self, state: &GridState, output: &mut Vec<u8>) {
@@ -298,22 +332,106 @@ impl OutputParser {
     }
 }
 
+/// Draws old output into a new grid. Nothing in it is carried out: no answer, clipboard, bell or title.
+fn replay(term: &mut Term<ZedEventListener>, muted: &AtomicBool, bytes: &[u8]) {
+    muted.store(true, Relaxed);
+    let mut processor: Processor = Processor::new();
+    processor.advance(term, bytes);
+    // A synchronized update that was cut would hold everything back.
+    processor.stop_sync(term);
+    muted.store(false, Relaxed);
+}
+
 /// One running local terminal. Dropping the last handle ends the PTY child.
 pub struct Terminal {
     shared: Arc<Shared>,
     backend: LocalBackend,
+    session: Option<Session>,
+    child: Option<u32>,
+    /// The lines the snapshot keeps when the setting asks for no limit.
+    default_max_lines: usize,
+    _writer: Option<std::sync::mpsc::Sender<()>>,
 }
 
 impl Terminal {
     pub fn spawn(options: SpawnOptions) -> Result<(Arc<Self>, Receiver<TerminalEvent>), TerminalError> {
-        let command = shell_config::build_command(&options)?;
+        Self::spawn_kept(options, Keep::default())
+    }
+
+    /// Starts a shell, drawing the output of the snapshot first. A session that still runs is joined.
+    pub fn spawn_kept(
+        mut options: SpawnOptions,
+        keep: Keep,
+    ) -> Result<(Arc<Self>, Receiver<TerminalEvent>), TerminalError> {
         let size = options.size.normalized();
+        let old = keep.file.as_deref().and_then(snapshot::load);
+        let state = keep
+            .file
+            .as_deref()
+            .and_then(|file| std::fs::read_to_string(snapshot::state_file(file)).ok())
+            .unwrap_or_default();
+        let (modes, cwd) = state.split_once('\n').unwrap_or_default();
+        if old.is_none()
+            && let Some(file) = &keep.file
+        {
+            // A damaged file is nothing: an empty terminal, and nothing is appended to it.
+            snapshot::clear(file);
+        }
+        let live = keep.session.as_ref().is_some_and(Session::alive);
+        let saved_cwd = old.as_ref().map(|_| PathBuf::from(cwd)).filter(|cwd| cwd.is_dir());
+        if let Some(cwd) = &saved_cwd {
+            options.cwd.clone_from(cwd);
+        }
+        if let Some(session) = &keep.session {
+            let shell = options.program.clone().unwrap_or_else(shell_config::user_shell);
+            let (program, args) = session
+                .command(&options.cwd, &shell)
+                .ok_or_else(|| TerminalError::Spawn(format!("Cannot start a {} session", session.kind.program())))?;
+            options.program = Some(program);
+            options.args = args;
+        }
+        let command = shell_config::build_command(&options)?;
+
         let (events, receiver) = async_channel::unbounded();
-        let listener = ZedEventListener { events, title: Arc::default(), replies: Arc::default() };
-        let config = Config { kitty_keyboard: true, ..Config::default() };
+        let muted = Arc::<AtomicBool>::default();
+        let listener =
+            ZedEventListener { events, title: Arc::default(), replies: Arc::default(), muted: muted.clone() };
+        let max_lines = keep.lines.unwrap_or(SCROLLBACK + usize::from(size.rows));
+        let config = Config {
+            kitty_keyboard: true,
+            scrolling_history: keep.lines.unwrap_or_default().max(SCROLLBACK),
+            ..Config::default()
+        };
+        let old_size =
+            old.as_ref().map_or(size, |old| TerminalSize { cols: old.cols, rows: old.rows, ..size }.normalized());
+        let mut term = Term::new(config, &old_size, listener.clone());
+        let mut carried = Vec::new();
+        if let Some(old) = &old {
+            replay(&mut term, &muted, snapshot::tail_lines(&old.bytes, max_lines));
+            if live {
+                replay(&mut term, &muted, modes.as_bytes());
+            } else if max_lines > 0 {
+                replay(&mut term, &muted, recorder::RESET);
+                carried.extend_from_slice(recorder::RESET);
+                if term.grid().cursor.point.column.0 > 0 {
+                    replay(&mut term, &muted, b"\r\n");
+                    carried.extend_from_slice(b"\r\n");
+                }
+                replay(&mut term, &muted, &recorder::marker());
+            }
+        }
+        if old_size != size {
+            term.resize(size);
+        }
+        let recorder = keep.file.map(|file| {
+            let cwd = saved_cwd.as_ref().and_then(|cwd| cwd.to_str()).unwrap_or_default().to_owned();
+            let recorder = Arc::new(Recorder::new(file, max_lines, old.as_ref(), cwd));
+            recorder.record(&carried);
+            recorder
+        });
         let shared = Arc::new(Shared {
             grid: Mutex::new(GridState {
-                term: Term::new(config, &size, listener.clone()),
+                term,
                 size,
                 scale: 1.0,
                 selecting: false,
@@ -326,21 +444,114 @@ impl Terminal {
             exit: Mutex::default(),
             dirty: AtomicBool::new(true),
             generation: AtomicU64::default(),
+            recorder: recorder.clone(),
         });
         let for_reader = shared.clone();
         let for_exit = shared.clone();
         let mut parser = OutputParser::default();
-        let backend = pty_manager::spawn(
+        let mut backend = pty_manager::spawn(
             command,
             size.pty(1.0),
             move |bytes, input| for_reader.process_output(&mut parser, bytes, input),
             move |status| {
+                if let Some(recorder) = &for_exit.recorder {
+                    recorder.flush(|| for_exit.now(None, None));
+                }
                 *for_exit.exit.lock() = Some(status);
                 let _ = for_exit.listener.events.try_send(TerminalEvent::Exit(status));
                 for_exit.listener.events.close();
             },
         )?;
-        Ok((Arc::new(Self { shared, backend }), receiver))
+        // The programs under the client of a session are the session: ending the client leaves them alone.
+        backend.client_only = keep.session.is_some();
+        let child = backend.state.lock().child.as_ref().and_then(|(pid, _)| *pid);
+        let writer = recorder.and_then(|recorder| {
+            let shared = shared.clone();
+            let session = keep.session.clone();
+            recorder::every_second(move || recorder.flush(|| shared.now(child, session.as_ref())))
+        });
+        let terminal =
+            Self { shared, backend, session: keep.session, child, default_max_lines: max_lines, _writer: writer };
+        Ok((Arc::new(terminal), receiver))
+    }
+
+    /// Writes the output that is not yet in the snapshot.
+    pub fn flush(&self) {
+        if let Some(recorder) = &self.shared.recorder {
+            recorder.flush(|| self.shared.now(self.child, self.session.as_ref()));
+        }
+    }
+
+    /// The tab was closed: ends the shell and its session and deletes the snapshot.
+    pub fn discard(&self) {
+        self.set_saving(false);
+        // Ending a session asks its program before a new client could join it: the next tab of this number starts
+        // right after. It is one short command, and dtach alone reads the process table.
+        if let Some(session) = &self.session {
+            session.end();
+        }
+        self.backend.kill();
+    }
+
+    /// Whether the output is written to the snapshot; off deletes it.
+    pub fn set_saving(&self, saving: bool) {
+        if let Some(recorder) = &self.shared.recorder {
+            recorder.set_saving(saving);
+        }
+    }
+
+    /// Sets how many lines the next start restores; `None` is what the scrollback holds.
+    pub fn set_restore_lines(&self, lines: Option<usize>) {
+        if let Some(recorder) = &self.shared.recorder {
+            recorder.set_max_lines(lines.unwrap_or(self.default_max_lines));
+        }
+    }
+
+    pub fn session(&self) -> Option<&Session> {
+        self.session.as_ref()
+    }
+
+    /// The folder the shell is in.
+    pub fn cwd(&self) -> Option<PathBuf> {
+        processes::cwd(self.child, self.session.as_ref())
+    }
+
+    /// The visible rows of the live screen, wherever the view is scrolled to.
+    pub fn screen_rows(&self) -> Vec<String> {
+        self.with_content(|term| {
+            let mut rows = vec![String::new(); term.screen_lines()];
+            let above = Point::new(Line(-1), term.grid().last_column());
+            for indexed in term.grid().iter_from(above) {
+                if let Some(row) = usize::try_from(indexed.point.line.0).ok().and_then(|line| rows.get_mut(line))
+                    && !indexed.cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    row.push(indexed.cell.c);
+                }
+            }
+            rows.iter_mut().for_each(|row| row.truncate(row.trim_end().len()));
+            rows
+        })
+    }
+
+    /// The agent that runs in the terminal and what it is doing. Reads the process table.
+    pub fn agent(&self) -> Option<Agent> {
+        let kind = processes::agent(self.child, self.session.as_ref())?;
+        let (lines, title) = (self.screen_rows(), self.title());
+        let state = kind.detect(&Screen { lines: &lines, title: title.as_deref() }).state;
+        Some(Agent { kind, state })
+    }
+
+    pub fn search(&self, query: &str, options: SearchOptions) -> Result<Vec<SearchMatch>, String> {
+        self.with_content(|term| search::search(term, query, options))
+    }
+
+    /// Scrolls so that `line` (below 0: scrollback) is on the screen, in the middle when it was not.
+    pub fn scroll_to_line(&self, line: i32) {
+        let (offset, rows) =
+            self.with_content(|term| (term.grid().display_offset() as i32, term.screen_lines() as i32));
+        if !(0..rows).contains(&(line + offset)) {
+            self.scroll(rows / 2 - line - offset);
+        }
     }
 
     /// Stop the shell and its children. The exit event arrives asynchronously.
@@ -594,6 +805,12 @@ impl Terminal {
         if count > 0 {
             self.send_bytes(&mouse_report(self.mode(), button, true, col, row).repeat(count));
         }
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        self.flush();
     }
 }
 

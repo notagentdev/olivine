@@ -69,7 +69,7 @@ pub(crate) fn spawn(
         master: Some(pair.master),
         child: Some((child.process_id(), child.clone_killer())),
     }));
-    let backend = LocalBackend { state: state.clone(), input: input.clone() };
+    let backend = LocalBackend { state: state.clone(), input: input.clone(), client_only: false };
 
     // Keep ownership recoverable if creating the wait thread fails. Its
     // blocking wait never holds the lock used by kill or resize.

@@ -17,9 +17,12 @@ use crate::root::Launch;
 use crate::settings_view_tests::reveal;
 use crate::ui_tests::{Fixture, advance, bounds, click, disk, opening, repaint, start, titles, workspace};
 
-const SHELL: &str = if cfg!(windows) { "cmd.exe" } else { "sh" };
+pub(super) const SHELL: &str = if cfg!(windows) { "cmd.exe" } else { "sh" };
 
-fn open<'a>(cx: &'a mut TestAppContext, fixture: &Fixture) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+pub(super) fn open<'a>(
+    cx: &'a mut TestAppContext,
+    fixture: &Fixture,
+) -> (Entity<Workspace>, &'a mut VisualTestContext) {
     let (root, cx) = start(cx, fixture, Launch { open: vec!["a.md".into()], ..opening(fixture) });
     let ws = workspace(cx, &root);
     let file = fixture.dir.path().join("settings.json");
@@ -41,17 +44,21 @@ fn exhausted_terminal_ids_leave_the_current_tab_alone(cx: &mut TestAppContext) {
     ws.read_with(cx, |ws, _| assert_eq!(ws.status.as_deref(), Some("No more terminal IDs are available")));
 }
 
-fn keys(cx: &mut VisualTestContext, keys: &str) {
+pub(super) fn keys(cx: &mut VisualTestContext, keys: &str) {
     cx.simulate_keystrokes(keys);
     repaint(cx);
 }
 
-fn enter(cx: &mut VisualTestContext, text: &str) {
+pub(super) fn enter(cx: &mut VisualTestContext, text: &str) {
     cx.simulate_input(text);
     keys(cx, "enter");
 }
 
-fn terminal(cx: &VisualTestContext, ws: &Entity<Workspace>, id: u32) -> (Entity<TerminalView>, Arc<Terminal>) {
+pub(super) fn terminal(
+    cx: &VisualTestContext,
+    ws: &Entity<Workspace>,
+    id: u32,
+) -> (Entity<TerminalView>, Arc<Terminal>) {
     cx.read(|app| {
         let tab = ws.read(app).tabs.iter().find(|tab| tab.target == Target::Terminal(id)).unwrap();
         let TabKind::Terminal(view) = &tab.kind else { panic!("a terminal tab has a terminal view") };
@@ -60,7 +67,7 @@ fn terminal(cx: &VisualTestContext, ws: &Entity<Workspace>, id: u32) -> (Entity<
 }
 
 /// Waits until `check` holds. PowerShell alone can take many seconds to start on a busy machine.
-fn wait(
+pub(super) fn wait(
     cx: &mut VisualTestContext,
     shell: &Terminal,
     description: &str,
@@ -84,7 +91,7 @@ fn wait(
 }
 
 /// The rows on the screen that are not empty.
-fn rows(terminal: &Terminal) -> Vec<String> {
+pub(super) fn rows(terminal: &Terminal) -> Vec<String> {
     terminal.with_content(|term| {
         let grid = term.grid();
         let mut rows = vec![String::new()];
@@ -98,7 +105,7 @@ fn rows(terminal: &Terminal) -> Vec<String> {
     })
 }
 
-fn has_line(terminal: &Terminal, text: &str) -> bool {
+pub(super) fn has_line(terminal: &Terminal, text: &str) -> bool {
     rows(terminal).iter().any(|row| row == text)
 }
 
@@ -159,8 +166,8 @@ fn the_ribbon_and_shortcut_make_distinct_unsaved_tabs_and_exit_leaves_a_tab(cx: 
 
     advance(cx, 1_100);
     let layout: Value = serde_json::from_str(&disk(&fixture, ".olivin/workspace.json")).unwrap();
-    assert_eq!(layout["groups"][0]["tabs"], json!(["a.md"]));
-    assert_eq!(layout["groups"][0]["active"], 0);
+    assert_eq!(layout["groups"][0]["tabs"], json!(["a.md", {"terminal": 0}, {"terminal": 1}]));
+    assert_eq!(layout["groups"][0]["active"], 2);
 
     let from = bounds(cx, "tab-1-label").center();
     let document = bounds(cx, "document");

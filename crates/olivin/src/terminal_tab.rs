@@ -1,11 +1,10 @@
-//! Live, window-local shell tabs. A saved layout never recreates one.
+//! Shell tabs. `terminal_restore.rs` starts them and brings them back.
 
 use gpui::{AnyElement, App, Context, Entity, IntoElement, SharedString, Window, div, prelude::*, px};
-use olivin_terminal::{SpawnOptions, Terminal};
 use olivin_terminal_view::{TerminalView, TerminalViewEvent};
 use olivin_ui::{FONT_UI_SMALL, theme};
 
-use super::{SaveState, Tab, TabKind, Target, Workspace};
+use super::{SaveState, TabKind, Target, Workspace};
 use crate::{named, settings};
 
 // Match the terminal view's defaults when only the size is configured.
@@ -17,38 +16,22 @@ const MONOSPACE: &str = if cfg!(target_os = "macos") {
     "DejaVu Sans Mono"
 };
 
-impl Tab {
-    pub(super) fn stop_terminal(&self, cx: &App) {
-        if let TabKind::Terminal(view) = &self.kind {
-            view.read(cx).terminal().kill();
-        }
-    }
-}
-
 impl Workspace {
     pub(super) fn open_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(next) = self.next_terminal.checked_add(1) else {
+        // A tab not yet shown since the start has its number too.
+        let mut id = self.next_terminal;
+        while self.tabs.iter().any(|tab| tab.target == Target::Terminal(id)) {
+            id = id.saturating_add(1);
+        }
+        let Some(next) = id.checked_add(1) else {
             self.report("No more terminal IDs are available", cx);
             return;
         };
-        let options = SpawnOptions {
-            cwd: olivin_core::plain_path(self.vault_root()),
-            program: self.terminal_shell().map(str::to_owned),
-            args: Vec::new(),
-            env: Vec::new(),
-            size: Default::default(),
-        };
-        let (terminal, events) = match Terminal::spawn(options) {
-            Ok(session) => session,
-            Err(error) => return self.report(format!("Cannot open terminal: {error}"), cx),
-        };
-        let view = cx.new(|cx| {
-            let mut view = TerminalView::new(terminal, events, window, cx);
-            view.set_font(self.terminal_family(), self.terminal_font_size().into(), cx);
-            view
-        });
-        let target = Target::Terminal(self.next_terminal);
+        // Whatever an earlier tab of this number left behind is not this one's.
+        self.forget_terminal(id);
+        let Some(view) = self.start_terminal(id, window, cx) else { return };
         self.next_terminal = next;
+        let target = Target::Terminal(id);
         self.push_tab(target, TabKind::Terminal(view), SaveState::default(), self.groups.focused(), window, cx);
     }
 
@@ -60,7 +43,7 @@ impl Workspace {
         self.settings.as_ref().map_or(settings::DEFAULT_TERMINAL_FONT_SIZE, |(_, settings)| settings.terminal_font_size)
     }
 
-    fn terminal_family(&self) -> SharedString {
+    pub(super) fn terminal_family(&self) -> SharedString {
         self.code_family().unwrap_or_else(|| MONOSPACE.into())
     }
 
@@ -76,13 +59,13 @@ impl Workspace {
 
     pub(super) fn connect_terminal(&self, view: &Entity<TerminalView>, window: &mut Window, cx: &mut Context<Self>) {
         cx.subscribe_in(view, window, |this, view, event: &TerminalViewEvent, _, cx| match event {
-            TerminalViewEvent::Title(title) => {
-                if let Some(tab) =
-                    this.tabs.iter_mut().find(|tab| matches!(&tab.kind, TabKind::Terminal(other) if other == view))
-                {
-                    tab.terminal_title = (!title.trim().is_empty()).then(|| title.clone());
-                    this.refresh_group_bars(cx);
-                    cx.notify();
+            TerminalViewEvent::Title(_) => {
+                let id = this.tabs.iter().find_map(|tab| match (&tab.kind, &tab.target) {
+                    (TabKind::Terminal(other), Target::Terminal(id)) if other == view => Some(*id),
+                    _ => None,
+                });
+                if let Some(id) = id {
+                    this.name_terminal(id, cx);
                 }
             }
             TerminalViewEvent::Exit(_) => cx.notify(),

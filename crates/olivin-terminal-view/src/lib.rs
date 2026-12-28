@@ -12,10 +12,11 @@ use gpui::{
     MouseUpEvent, ParentElement, Render, ScrollWheelEvent, SharedString, Styled, Subscription, Task, Window, canvas,
     div, font, px,
 };
-use olivin_terminal::{Terminal, TerminalEvent};
+use olivin_terminal::{SearchMatch, Terminal, TerminalEvent};
 use olivin_ui::{Appearance, theme};
 
 mod box_drawing;
+mod find;
 mod grid;
 mod input;
 
@@ -52,6 +53,8 @@ pub struct TerminalView {
     scroll_lines: f32,
     pressed_keys: HashSet<String>,
     marked_text: String,
+    find: Option<find::Find>,
+    find_focus: FocusHandle,
     _events: Task<()>,
     _subscriptions: [Subscription; 4],
 }
@@ -81,8 +84,10 @@ impl TerminalView {
         });
         let view = cx.weak_entity();
         let key_focus = focus.clone();
+        let find_focus = cx.focus_handle();
+        let search_focus = find_focus.clone();
         let intercept = cx.intercept_keystrokes(move |event, window, cx| {
-            if key_focus.is_focused(window) {
+            if key_focus.is_focused(window) || search_focus.is_focused(window) {
                 let _ = view.update(cx, |view, cx| view.intercept_key(event, window, cx));
             }
         });
@@ -110,6 +115,8 @@ impl TerminalView {
             scroll_lines: 0.,
             pressed_keys: HashSet::new(),
             marked_text: String::new(),
+            find: None,
+            find_focus,
             _events,
             _subscriptions,
         }
@@ -126,6 +133,11 @@ impl TerminalView {
             self.font_size = size;
             cx.notify();
         }
+    }
+
+    /// The matches and the current one, as the grid marks them.
+    pub(crate) fn marks(&self) -> (Vec<SearchMatch>, usize) {
+        self.find.as_ref().map(|find| (find.matches.clone(), find.current)).unwrap_or_default()
     }
 
     fn sync_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -240,7 +252,11 @@ impl TerminalView {
 }
 
 impl Render for TerminalView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh_find(cx);
+        let find_bar = self.find_bar(window, cx);
+        let find_focus = self.find_focus.clone();
+        let (matches, current) = self.marks();
         let view = cx.entity();
         let measure = view.clone();
         let focus = self.focus.clone();
@@ -262,7 +278,7 @@ impl Render for TerminalView {
                 terminal.set_osc_palette(palette.osc);
                 terminal.set_light_appearance(colors.appearance == Appearance::Light);
                 let focused = focus.is_focused(window) && window.is_window_active();
-                grid.paint(&terminal, &palette, &font, focused, window, cx);
+                grid.paint(&terminal, &palette, &font, focused, (&matches, current), window, cx);
                 let drag = view.downgrade();
                 let release = drag.clone();
                 // Capture release and out-of-bounds motion even when the drag leaves the terminal.
@@ -280,7 +296,8 @@ impl Render for TerminalView {
                         });
                     }
                 });
-                window.handle_input(&focus, ElementInputHandler::new(bounds, view), cx);
+                window.handle_input(&focus, ElementInputHandler::new(bounds, view.clone()), cx);
+                window.handle_input(&find_focus, ElementInputHandler::new(bounds, view), cx);
             },
         )
         .size_full();
@@ -294,7 +311,9 @@ impl Render for TerminalView {
             .on_any_mouse_down(cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_scroll_wheel(cx.listener(Self::scroll))
+            .relative()
             .child(grid)
+            .children(find_bar)
     }
 }
 

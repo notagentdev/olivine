@@ -26,6 +26,10 @@ pub(crate) fn build_command(options: &SpawnOptions) -> Result<CommandBuilder, Te
 
     // A terminal opened from inside NotMux is not another NotMux pane. Do
     // not inherit the pane's identity, shell integration, or agent shims.
+    // Nor is it inside the multiplexer the app was started from: a new session would be refused.
+    for key in ["TMUX", "TMUX_PANE", "STY", "WINDOW"] {
+        command.env_remove(key);
+    }
     for (key, _) in env::vars_os() {
         if key.to_string_lossy().starts_with("NOTMUX") {
             command.env_remove(key);
@@ -58,6 +62,11 @@ pub(crate) fn build_command(options: &SpawnOptions) -> Result<CommandBuilder, Te
     command.env("COLORTERM", "truecolor");
     command.env("TERM_PROGRAM", "Olivine");
     Ok(command)
+}
+
+/// The shell a session is started with when none is configured.
+pub(crate) fn user_shell() -> String {
+    CommandBuilder::new_default_prog().get_shell()
 }
 
 fn is_notmux_integration_dir(dir: &Path) -> bool {

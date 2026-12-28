@@ -107,6 +107,11 @@ mod tag_rename;
 mod task_state;
 #[path = "task_tab.rs"]
 pub(crate) mod task_tab;
+#[path = "terminal_restore.rs"]
+mod terminal_restore;
+#[cfg(test)]
+#[path = "terminal_restore_tests.rs"]
+mod terminal_restore_tests;
 #[path = "terminal_tab.rs"]
 mod terminal_tab;
 #[cfg(test)]
@@ -312,7 +317,8 @@ impl Target {
     fn saved(&self) -> bool {
         match self {
             Self::File(_) | Self::Graph | Self::Web(_) | Self::Panel(_) | Self::Git(_) | Self::Agent(_) => true,
-            Self::Terminal(_) | Self::Tasks(_) | Self::Empty => false,
+            Self::Terminal(_) => terminal_restore::saves_tabs(),
+            Self::Tasks(_) | Self::Empty => false,
         }
     }
 }
@@ -549,6 +555,7 @@ pub struct Workspace {
     text_font: String,
     monospace_font: String,
     next_terminal: u32,
+    terminals: terminal_restore::Terminals,
     /// The open conversations of the agent window (`agent_window.rs`).
     agents: agent_window::Agents,
     widgets: widgets::Widgets,
@@ -880,6 +887,7 @@ impl Workspace {
             text_font: String::new(),
             monospace_font: String::new(),
             next_terminal: 0,
+            terminals: Default::default(),
             properties_hidden: false,
             indent_visual_width: settings::DEFAULT_INDENT_WIDTH,
             strict_line_breaks: false,
@@ -977,6 +985,7 @@ impl Workspace {
         }
         workspace.start_git(cx);
         workspace.start_tasks(cx);
+        workspace.prepare_sessions(cx);
         workspace
     }
 
@@ -1030,7 +1039,8 @@ impl Workspace {
     ) -> Option<(TabKind, SaveState)> {
         let path = match target {
             Target::Empty => return Some((TabKind::Empty, SaveState::default())),
-            Target::Terminal(_) | Target::Agent(_) => return None,
+            Target::Terminal(id) => return self.restore_terminal(*id, window, cx),
+            Target::Agent(_) => return None,
             Target::Tasks(kind) => {
                 return self.build_task_tab(*kind, window, cx).map(|tab| (TabKind::Tasks(tab), SaveState::default()));
             }
@@ -1322,7 +1332,7 @@ impl Workspace {
         let was_active = self.active == Some(index);
         self.forget_passage_tab(index);
         let tab = self.take_group_tab(index);
-        tab.stop_terminal(cx);
+        self.discard_terminal(&tab, cx);
         self.groups.remove_empty(tab.group);
         if was_active {
             self.update_active(window, cx);
@@ -2464,7 +2474,8 @@ impl Workspace {
         match target {
             Target::Graph | Target::Web(_) | Target::Panel(_) => true,
             Target::Empty => false,
-            Target::Terminal(_) | Target::Agent(_) | Target::Tasks(_) => self.tab_of(target).is_some(),
+            Target::Terminal(id) => self.terminal_exists(*id),
+            Target::Agent(_) | Target::Tasks(_) => self.tab_of(target).is_some(),
             Target::Git(_) => self.git_enabled(),
             Target::File(path) => {
                 let entries = self.session.entries();
@@ -3195,6 +3206,9 @@ impl Workspace {
             monospace_font: self.monospace_font.clone(),
             terminal_shell: self.terminal_shell().unwrap_or_default().to_owned(),
             terminal_font_size: self.terminal_font_size(),
+            terminal_restore: self.terminal_restore(),
+            terminal_restore_lines: self.terminal_restore_lines(),
+            terminal_sessions: self.terminal_sessions().name().to_owned(),
             all_file_types: self.session.all_file_types,
             properties_hidden: self.properties_hidden,
             strict_line_breaks: self.strict_line_breaks,
@@ -3412,6 +3426,23 @@ impl Workspace {
                     settings.terminal_font_size = *size;
                 }
                 self.refresh_terminal_fonts(cx);
+            }
+            SettingsEvent::TerminalRestore(on) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.terminal_restore = *on;
+                }
+                self.terminal_settings_changed(cx);
+            }
+            SettingsEvent::TerminalRestoreLines(lines) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.terminal_restore_lines = *lines;
+                }
+                self.terminal_settings_changed(cx);
+            }
+            SettingsEvent::TerminalSessions(program) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.terminal_sessions.clone_from(program);
+                }
             }
             SettingsEvent::AllFileTypes(show) => self.apply_all_file_types(*show, cx),
             SettingsEvent::FontSize(size) => {

@@ -11,6 +11,8 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 pub(crate) struct LocalBackend {
     pub(crate) state: Arc<Mutex<PtyState>>,
     pub(crate) input: Sender<Vec<u8>>,
+    /// End only the child, not what runs under it: it is the client of a session.
+    pub(crate) client_only: bool,
 }
 
 pub(crate) struct PtyState {
@@ -31,7 +33,9 @@ impl LocalBackend {
         let mut state = self.state.lock();
         let Some((pid, mut killer)) = state.child.take() else { return };
         self.input.close();
-        if let Some(pid) = pid {
+        if let Some(pid) = pid
+            && !self.client_only
+        {
             kill_descendants(pid);
             #[cfg(unix)]
             kill_groups(pid, state.master.as_deref());

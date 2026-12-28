@@ -1,6 +1,7 @@
 //! The settings page "Features".
 
-use gpui::{App, Context, Window, div, prelude::*};
+use gpui::{Context, Window, div, prelude::*};
+use olivin_terminal::SessionProgram;
 
 use super::{FieldId, Item, SettingsEvent, SettingsView};
 
@@ -160,13 +161,57 @@ impl SettingsView {
         ]
     }
 
-    pub(super) fn terminal_items(&self, window: &Window, cx: &App) -> Vec<Item> {
+    pub(super) fn terminal_items(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Item> {
+        let sessions = div().flex().gap_1().children(SessionProgram::choices().into_iter().map(|(name, label)| {
+            self.button(
+                &format!("settings-terminal-sessions-{name}"),
+                label,
+                self.terminal_sessions == name,
+                move |this, _, cx| {
+                    name.clone_into(&mut this.terminal_sessions);
+                    cx.emit(SettingsEvent::TerminalSessions(name.to_owned()));
+                    cx.notify();
+                },
+                cx,
+            )
+        }));
         vec![
             Item::row(
                 "terminal-shell",
                 "Shell",
                 "The shell executable. Leave blank to use your default shell.",
                 self.field(FieldId::TerminalShell, window, cx),
+            ),
+            Item::row(
+                "terminal-restore",
+                "Restore terminals",
+                "Terminal tabs and their output come back after a restart.",
+                self.switch(
+                    "settings-terminal-restore",
+                    self.terminal_restore,
+                    |this, _, cx| {
+                        this.terminal_restore = !this.terminal_restore;
+                        cx.emit(SettingsEvent::TerminalRestore(this.terminal_restore));
+                        cx.notify();
+                    },
+                    cx,
+                ),
+            ),
+            Item::row(
+                "terminal-restore-lines",
+                "Lines to restore",
+                "Any number. Leave blank for all lines of the scrollback.",
+                self.field(FieldId::TerminalRestoreLines, window, cx),
+            ),
+            Item::row(
+                "terminal-sessions",
+                "Keep sessions running",
+                if cfg!(windows) {
+                    "Not on Windows: none of dtach, tmux and screen exists there."
+                } else {
+                    "The shell lives on when the app ends. Needs dtach, tmux or screen."
+                },
+                sessions,
             ),
             Item::row(
                 "terminal-font-size",

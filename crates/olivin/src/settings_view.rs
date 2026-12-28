@@ -123,6 +123,9 @@ pub(crate) enum SettingsEvent {
     WebHistoryAtEnd(bool),
     WebSavePictures(bool),
     TerminalShell(String),
+    TerminalRestore(bool),
+    TerminalRestoreLines(Option<usize>),
+    TerminalSessions(String),
     TerminalFontSize(u8),
     AllFileTypes(bool),
     PropertiesHidden(bool),
@@ -187,6 +190,9 @@ pub(crate) struct Initial {
     pub text_font: String,
     pub monospace_font: String,
     pub terminal_shell: String,
+    pub terminal_restore: bool,
+    pub terminal_restore_lines: Option<usize>,
+    pub terminal_sessions: String,
     pub terminal_font_size: u8,
     pub all_file_types: bool,
     pub properties_hidden: bool,
@@ -283,6 +289,7 @@ pub(crate) enum FieldId {
     TextFont,
     MonospaceFont,
     TerminalShell,
+    TerminalRestoreLines,
     TerminalFontSize,
     WebSaveFolder,
     AdblockLists,
@@ -308,7 +315,7 @@ pub(crate) enum FieldId {
     Search,
 }
 
-const FIELDS: [FieldId; 30] = [
+const FIELDS: [FieldId; 31] = [
     FieldId::Downranked,
     FieldId::NewFolder,
     FieldId::AttachFolder,
@@ -318,6 +325,7 @@ const FIELDS: [FieldId; 30] = [
     FieldId::TextFont,
     FieldId::MonospaceFont,
     FieldId::TerminalShell,
+    FieldId::TerminalRestoreLines,
     FieldId::TerminalFontSize,
     FieldId::WebSaveFolder,
     FieldId::AdblockLists,
@@ -353,6 +361,7 @@ impl FieldId {
             Self::TextFont => ("text-font", "Default"),
             Self::MonospaceFont => ("monospace-font", "Default"),
             Self::TerminalShell => ("terminal-shell", "User's shell"),
+            Self::TerminalRestoreLines => ("terminal-restore-lines", "All"),
             Self::TerminalFontSize => ("terminal-font-size", "13"),
             Self::WebSaveFolder => ("web-save-folder", "Folder, e.g. Clips"),
             Self::AdblockLists => ("web-adblock-lists", ""),
@@ -457,6 +466,7 @@ fn text_of(id: FieldId, config: &VaultConfig) -> String {
         | FieldId::GitRemote
         | FieldId::Filter
         | FieldId::TerminalShell
+        | FieldId::TerminalRestoreLines
         | FieldId::TerminalFontSize
         | FieldId::WebSaveFolder
         | FieldId::AdblockLists
@@ -514,6 +524,7 @@ fn apply(id: FieldId, text: &str, config: &mut VaultConfig) -> bool {
         | FieldId::GitRemote
         | FieldId::Filter
         | FieldId::TerminalShell
+        | FieldId::TerminalRestoreLines
         | FieldId::TerminalFontSize
         | FieldId::WebSaveFolder
         | FieldId::AdblockLists
@@ -604,6 +615,8 @@ pub(crate) struct SettingsView {
     update_links: bool,
     use_wikilinks: bool,
     font_size: u32,
+    terminal_restore: bool,
+    terminal_sessions: String,
     all_file_types: bool,
     properties_hidden: bool,
     strict_line_breaks: bool,
@@ -656,6 +669,9 @@ impl SettingsView {
                 FieldId::TextFont => initial.text_font.clone(),
                 FieldId::MonospaceFont => initial.monospace_font.clone(),
                 FieldId::TerminalShell => initial.terminal_shell.clone(),
+                FieldId::TerminalRestoreLines => {
+                    initial.terminal_restore_lines.map(|lines| lines.to_string()).unwrap_or_default()
+                }
                 FieldId::WebSaveFolder => initial.web_save_folder.clone(),
                 FieldId::AdblockLists => initial.web_adblock_lists.clone(),
                 FieldId::AdblockRules => initial.web_adblock_rules.clone(),
@@ -727,6 +743,8 @@ impl SettingsView {
             update_links: initial.update_links,
             use_wikilinks: initial.use_wikilinks,
             font_size: initial.font_size,
+            terminal_restore: initial.terminal_restore,
+            terminal_sessions: initial.terminal_sessions,
             all_file_types: initial.all_file_types,
             properties_hidden: initial.properties_hidden,
             strict_line_breaks: initial.strict_line_breaks,
@@ -846,6 +864,18 @@ impl SettingsView {
                 cx.emit(SettingsEvent::GitRemote(url.to_owned()));
                 cx.notify();
             }
+            return;
+        }
+        if id == FieldId::TerminalRestoreLines {
+            let text = text.trim();
+            let lines = text.parse::<usize>().ok();
+            if text.is_empty() || lines.is_some() {
+                self.errors.remove(&id);
+                cx.emit(SettingsEvent::TerminalRestoreLines(lines));
+            } else {
+                self.errors.insert(id);
+            }
+            cx.notify();
             return;
         }
         if id == FieldId::TerminalFontSize {
