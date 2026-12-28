@@ -528,3 +528,33 @@ fn a_layout_with_an_active_tab_that_was_not_saved_still_loads(cx: &mut TestAppCo
     assert_eq!(titles(view, &ws), ["a", "b"]);
     assert_eq!(active_path(view, &ws).as_deref(), Some("b.md"));
 }
+
+#[gpui::test]
+fn a_stacked_group_comes_back_and_an_old_layout_without_the_field_keeps_the_bar(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
+    let (ws, view) = open(cx, &fixture, &["a.md", "b.md"]);
+    command(view, "Toggle stacked tabs");
+    assert_eq!(ws.read_with(view, |ws, _| ws.side_by_side_for_test()), vec![true]);
+    advance(view, 1200);
+    assert_eq!(kept(&fixture, LAST)["groups"][0]["side_by_side"], json!(true));
+    assert!(bounds(view, "group-0-stack-strip-1").size.width > px(0.));
+    command(view, "Close vault");
+    let (ws, view) = open(cx, &fixture, &[]);
+    assert_eq!(ws.read_with(view, |ws, _| ws.side_by_side_for_test()), vec![true]);
+    assert_eq!(active_path(view, &ws).as_deref(), Some("b.md"));
+    assert!(bounds(view, "group-0-stack-strip-1").size.width > px(0.));
+
+    // A layout written before stacked tabs existed shows the bar, and a toggle writes the field.
+    let before = layout(&["a.md"]);
+    let fixture = Fixture::new(&[("a.md", "one"), (LAST, &before.to_string())]);
+    let (ws, view) = open(cx, &fixture, &[]);
+    assert_eq!(ws.read_with(view, |ws, _| ws.side_by_side_for_test()), vec![false]);
+    command(view, "Toggle stacked tabs");
+    advance(view, 1200);
+    assert_eq!(kept(&fixture, LAST)["groups"][0]["side_by_side"], json!(true));
+    command(view, "Toggle stacked tabs");
+    advance(view, 1200);
+    let written = kept(&fixture, LAST);
+    assert!(written["groups"][0].get("side_by_side").is_none());
+    assert_eq!(current(view, &ws), layout(&["a.md"]));
+}

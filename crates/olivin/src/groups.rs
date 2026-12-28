@@ -11,6 +11,10 @@ use crate::tabs::{TabBar, TabBarEvent, TabLabel, TabMenuEvent};
 const MIN_WIDTH: f32 = 40.;
 pub(super) const MIN_HEIGHT: f32 = 40.;
 const TAB_MENU_WIDTH: f32 = 240.;
+/// The narrowest column of a group whose tabs stand side by side, strip and document together.
+const STACK_WIDTH: f32 = 360.;
+/// The width of the vertical strip that names one such tab.
+const STACK_STRIP_WIDTH: f32 = 28.;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub(super) struct GroupId(usize);
@@ -50,6 +54,12 @@ struct Group {
     active: Option<usize>,
     column: usize,
     height: f32,
+    /// The group shows its tabs side by side, a vertical strip and a document each; off: one tab bar.
+    side_by_side: bool,
+    /// The row of stacked tabs, scrolled to the active one.
+    stack: ScrollHandle,
+    /// The row of stacked tabs must be brought to the active tab in the next frame.
+    reveal_stack: bool,
 }
 
 struct Column {
@@ -86,7 +96,16 @@ impl Group {
             workspace.open_tab_menu(id, event, window, cx);
         })
         .detach();
-        Self { id, bar, active: None, column, height }
+        Self {
+            id,
+            bar,
+            active: None,
+            column,
+            height,
+            side_by_side: false,
+            stack: ScrollHandle::new(),
+            reveal_stack: false,
+        }
     }
 }
 
@@ -142,6 +161,21 @@ impl Groups {
     pub(super) fn set_active(&mut self, id: GroupId, active: Option<usize>) {
         if let Some(group) = self.ordered.iter_mut().find(|group| group.id == id) {
             group.active = active;
+            group.reveal_stack = true;
+        }
+    }
+
+    /// Whether the tabs of `id` stand side by side, each with a vertical strip, instead of in one bar.
+    pub(super) fn side_by_side(&self, id: GroupId) -> bool {
+        self.ordered.iter().find(|group| group.id == id).is_some_and(|group| group.side_by_side)
+    }
+
+    pub(super) fn set_side_by_side(&mut self, id: GroupId, side_by_side: bool) {
+        if let Some(group) = self.ordered.iter_mut().find(|group| group.id == id)
+            && group.side_by_side != side_by_side
+        {
+            group.side_by_side = side_by_side;
+            group.reveal_stack = true;
         }
     }
 
@@ -424,6 +458,7 @@ impl Workspace {
                 column: group.column,
                 height: group.height,
                 pinned: real.iter().filter(|tab| tab.pinned).count(),
+                side_by_side: group.side_by_side,
                 active: group
                     .active
                     .map(before)
@@ -513,6 +548,7 @@ impl Workspace {
                 }
                 let mut built = Group::new(id, columns.len() - 1, group.height, window, cx);
                 built.active = active.map(|index| index - start);
+                built.side_by_side = group.side_by_side;
                 ordered.push(built);
                 if let Some(slot) = ids.get_mut(index) {
                     *slot = Some(id);
@@ -595,6 +631,7 @@ impl Workspace {
         let mut at = 0;
         while let Some(group) = self.groups.ordered.get(at) {
             let id = group.id;
+            let side_by_side = group.side_by_side;
             let shown = group.active.and_then(|local| self.tab_index(id, local));
             let available =
                 shown.filter(|&index| self.tab_available(index)).or_else(|| self.available_tab_indexes(id).next());
@@ -610,6 +647,14 @@ impl Workspace {
                 removed = true;
             } else {
                 at += 1;
+            }
+            if side_by_side {
+                // Every tab of a side-by-side group shows its document, so each one is built.
+                for index in self.tab_indexes(id).collect::<Vec<_>>() {
+                    if self.tab_available(index) {
+                        self.load_tab(index, window, cx);
+                    }
+                }
             }
         }
         if removed {
@@ -943,6 +988,7 @@ impl Workspace {
             self.groups.scroll.set_offset(gpui::point(px(-position.clamp(end, start)), px(0.)));
             self.reveal_group_row(group, height);
         }
+        self.reveal_stacked(&widths);
         widths
     }
 
@@ -1109,38 +1155,29 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
-        let tab = group.active.and_then(|local| self.tab_index(group.id, local)).and_then(|i| self.tabs.get(i));
-        let document = tab.and_then(|tab| match &tab.kind {
-            TabKind::Note(view) => Some(self.toolbar_document(group.id, view, window, cx).into_any_element()),
-            TabKind::Canvas(view) => Some(view.clone().into_any_element()),
-            TabKind::Base(base) => Some(self.base_document(base, cx)),
-            TabKind::Graph(view) => Some(self.graph_document(view, cx)),
-            TabKind::Web(web) => Some(self.web_document(web, cx)),
-            TabKind::Widget(tab) => Some(self.widget_document(tab, cx)),
-            TabKind::Terminal(view) => Some(super::terminal_tab::document(view, cx)),
-            TabKind::Agent(view) => Some(self.agent_tab_document(view, cx)),
-            TabKind::Kanban(view) => Some(super::kanban_tab::document(view, cx)),
-            TabKind::Tasks(tab) => Some(super::task_tab::document(tab, cx)),
-            TabKind::Git(tab) => Some(self.git_document(tab, cx)),
-            TabKind::Panel(panel) => self.panel_body(*panel, cx),
-            TabKind::Empty => Some(self.empty_tab_document(cx)),
-            TabKind::File(view) => Some(view.clone().into_any_element()),
-            TabKind::Parked => None,
-        });
+        let active = group.active.and_then(|local| self.tab_index(group.id, local));
+        let tab = active.and_then(|index| self.tabs.get(index));
         // The controls belong to the focused graph when several graphs are visible.
         let graph =
             matches!(tab, Some(Tab { kind: TabKind::Graph(_), .. })) && self.graph_controls_group() == Some(group.id);
-        let selector = if self.groups.is_split() { format!("group-{index}-document") } else { "document".to_string() };
-        let body = self
-            .tab_drag
-            .document_bounds(group.id, div().flex_1().relative().overflow_hidden())
-            .child(named(div().size_full(), selector).children(document).when(tab.is_none(), |body| {
-                body.flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(theme(cx).text_faint)
-                    .child(named(div().child("No file is open"), "group-empty"))
-            }))
+        // A group with no tab to show keeps the empty placeholder, stacked or not.
+        let body = if group.side_by_side && self.available_tab_indexes(group.id).next().is_some() {
+            self.side_by_side_documents(group, index, window, cx)
+        } else {
+            let document = active.and_then(|index| self.tab_document(index, window, cx));
+            let selector =
+                if self.groups.is_split() { format!("group-{index}-document") } else { "document".to_string() };
+            self.tab_drag.document_bounds(group.id, div().flex_1().relative().overflow_hidden()).child(
+                named(div().size_full(), selector).children(document).when(tab.is_none(), |body| {
+                    body.flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(theme(cx).text_faint)
+                        .child(named(div().child("No file is open"), "group-empty"))
+                }),
+            )
+        };
+        let body = body
             .when(graph, |body| {
                 body.child(
                     div()
@@ -1191,6 +1228,182 @@ impl Workspace {
             }))
             .child(body);
         self.group_focus_listener(pane, group.id, cx)
+    }
+
+    /// The body of one tab, whatever kind of tab it is.
+    fn tab_document(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let tab = self.tabs.get(index)?;
+        Some(match &tab.kind {
+            TabKind::Note(view) => self.toolbar_document(tab.group, view, window, cx).into_any_element(),
+            TabKind::Canvas(view) => view.clone().into_any_element(),
+            TabKind::Base(base) => self.base_document(base, cx),
+            TabKind::Graph(view) => self.graph_document(view, cx),
+            TabKind::Web(web) => self.web_document(web, cx),
+            TabKind::Widget(tab) => self.widget_document(tab, cx),
+            TabKind::Terminal(view) => super::terminal_tab::document(view, cx),
+            TabKind::Agent(view) => self.agent_tab_document(view, cx),
+            TabKind::Kanban(view) => super::kanban_tab::document(view, cx),
+            TabKind::Tasks(tab) => super::task_tab::document(tab, cx),
+            TabKind::Git(tab) => self.git_document(tab, cx),
+            TabKind::Panel(panel) => self.panel_body(*panel, cx)?,
+            TabKind::Empty => self.empty_tab_document(cx),
+            TabKind::File(view) => view.clone().into_any_element(),
+            TabKind::Parked => return None,
+        })
+    }
+
+    /// A group whose tabs stand side by side: a vertical strip and a document per tab, in one row
+    /// that scrolls from side to side and keeps the active tab in view.
+    fn side_by_side_documents(&self, group: &Group, position: usize, window: &Window, cx: &mut Context<Self>) -> Div {
+        let theme = theme(cx).clone();
+        let (surface_hover, accent, faint) = (theme.surface_hover, theme.accent, theme.text_faint);
+        let mut row = div()
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_w(px(0.))
+            .min_h(px(0.))
+            .h_full()
+            .id(("stack", group.id.0))
+            .overflow_x_scroll()
+            .track_scroll(&group.stack);
+        row.style().restrict_scroll_to_axis = Some(true);
+        for (local, index) in self.tab_indexes(group.id).enumerate() {
+            if !self.tab_available(index) {
+                continue;
+            }
+            let Some(tab) = self.tabs.get(index) else { continue };
+            let selected = group.active == Some(local);
+            let title = tab.title().replace(['\n', '\r'], " ");
+            let dirty = tab.save.dirty;
+            let id = group.id;
+            let (text, surface) =
+                if selected { (theme.text, theme.surface) } else { (theme.text_muted, theme.background) };
+            // The title reads down the strip, one character a line: gpui cannot turn text on its side.
+            let strip = named(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .flex_none()
+                    .gap_1()
+                    .w(px(STACK_STRIP_WIDTH))
+                    .h_full()
+                    .pt(px(6.))
+                    .pb(px(4.))
+                    .overflow_hidden()
+                    .bg(surface)
+                    .border_r_1()
+                    .border_color(theme.border)
+                    .text_color(text)
+                    .child(
+                        // The title answers the pointer, as the label of a tab in the bar does: the
+                        // close button below it stays its own button.
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .overflow_hidden()
+                            .text_size(FONT_UI_SMALLER)
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(surface_hover))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| this.activate(index, window, cx)),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Middle,
+                                cx.listener(move |this, _, window, cx| this.close_tab(index, window, cx)),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                    this.open_tab_menu(id, &TabMenuEvent(local, event.position), window, cx);
+                                }),
+                            )
+                            .children(title.chars().map(|letter| div().child(letter.to_string()))),
+                    )
+                    .when(dirty, |strip| strip.child(div().flex_none().size(px(4.)).rounded_full().bg(accent)))
+                    .child(
+                        named(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .flex_none()
+                                .size(px(18.))
+                                .rounded(RADIUS_S)
+                                .cursor_pointer()
+                                .hover(move |style| style.bg(surface_hover))
+                                .on_click(cx.listener(move |this, _, window, cx| this.close_tab(index, window, cx))),
+                            format!("group-{position}-stack-close-{local}"),
+                        )
+                        .child(olivin_ui::icon(IconName::Close).size(px(12.)).text_color(faint)),
+                    ),
+                format!("group-{position}-stack-strip-{local}"),
+            );
+            let document = named(
+                div().flex_1().min_w(px(0.)).h_full().relative().overflow_hidden(),
+                format!("group-{position}-stack-document-{local}"),
+            )
+            // A press on a document makes its tab the one the group shows, before the editor sees it.
+            .capture_any_mouse_down(cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                this.focus_group(id, window, cx);
+                this.activate(index, window, cx);
+            }))
+            .children(self.tab_document(index, window, cx));
+            let column = named(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_w(px(STACK_WIDTH))
+                    .h_full()
+                    .overflow_hidden()
+                    .child(strip)
+                    .child(document),
+                format!("group-{position}-stack-tab-{local}"),
+            );
+            row = row.child(column);
+        }
+        self.tab_drag.document_bounds(group.id, div().flex_1().relative().overflow_hidden()).child(row)
+    }
+
+    /// Switches the focused group between one tab bar and a strip and a document per tab.
+    pub(super) fn toggle_stacked_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let group = self.groups.focused();
+        let side_by_side = !self.groups.side_by_side(group);
+        self.groups.set_side_by_side(group, side_by_side);
+        // Every tab of a stacked group shows its document, so each view is built now.
+        self.load_shown_tabs(window, cx);
+        self.report(if side_by_side { "Stacked tabs" } else { "Standard tabs" }, cx);
+        self.layout_changed(cx);
+        cx.notify();
+    }
+
+    /// Scrolls every stacked group that changed its active tab to that tab's column.
+    fn reveal_stacked(&mut self, widths: &[f32]) {
+        let reveals: Vec<(GroupId, f32)> = self
+            .groups
+            .ordered
+            .iter()
+            .filter(|group| group.side_by_side && group.reveal_stack)
+            .map(|group| {
+                let count = self.tab_indexes(group.id).count() as f32;
+                let at = group.active.unwrap_or_default() as f32;
+                let width = widths.get(group.column).copied().unwrap_or(self.groups.viewport.0);
+                let limit = (count * STACK_WIDTH - width).max(0.);
+                (group.id, (at * STACK_WIDTH).min(limit))
+            })
+            .collect();
+        for (id, offset) in reveals {
+            if let Some(group) = self.groups.ordered.iter_mut().find(|group| group.id == id) {
+                group.reveal_stack = false;
+                group.stack.set_offset(Point { x: px(-offset), y: px(0.) });
+            }
+        }
     }
 
     pub(super) fn group_documents(&self, widths: &[f32], window: &Window, cx: &mut Context<Self>) -> Div {
@@ -1282,5 +1495,17 @@ impl Workspace {
             .map(|group| self.tabs.iter().filter(|tab| tab.group == group.id).map(Tab::title).collect())
             .collect();
         (focused, groups)
+    }
+
+    /// Whether each group shows its tabs side by side.
+    #[cfg(test)]
+    pub(crate) fn side_by_side_for_test(&self) -> Vec<bool> {
+        self.groups.ordered.iter().map(|group| group.side_by_side).collect()
+    }
+
+    /// How far each group's row of stacked tabs is scrolled, in pixels.
+    #[cfg(test)]
+    pub(crate) fn stack_offset_for_test(&self) -> Vec<f32> {
+        self.groups.ordered.iter().map(|group| f32::from(group.stack.offset().x)).collect()
     }
 }

@@ -3,7 +3,7 @@ use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size
 use crate::root::Launch;
 use crate::ui_tests::{
     Fixture, active_path, advance, backlinks, bounds, click, disk, double_click, drag, opening, repaint, right_click,
-    row_of, start, text, workspace,
+    row_of, selector, start, status, text, workspace,
 };
 use crate::workspace::Workspace;
 
@@ -416,4 +416,65 @@ fn a_lower_document_takes_focus_and_the_switcher_reuses_its_open_tabs(cx: &mut T
     keys(cx, "enter");
     groups(cx, &ws, 0, &[&["a", "bravo"], &["bravo", "charlie"]]);
     assert_eq!(active_path(cx, &ws).as_deref(), Some("bravo.md"));
+}
+
+#[gpui::test]
+fn stacked_tabs_show_a_strip_and_a_document_per_tab_and_close_the_one_clicked(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "three small words"), ("b.md", "one"), ("c.md", "two")]);
+    let (ws, cx) = open(cx, &fixture, &["a", "b", "c"]);
+    assert_eq!(ws.read_with(cx, |ws, _| ws.side_by_side_for_test()), vec![false]);
+    command(cx, "Toggle stacked tabs");
+    assert_eq!(ws.read_with(cx, |ws, _| ws.side_by_side_for_test()), vec![true]);
+    assert_eq!(status(cx, &ws).as_deref(), Some("Stacked tabs"));
+    // The order and the active tab are the ones the bar showed.
+    groups(cx, &ws, 0, &[&["a", "b", "c"]]);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("c.md"));
+    for local in 0..3 {
+        assert!(cx.debug_bounds(selector(&format!("group-0-stack-strip-{local}"))).is_some());
+        assert!(cx.debug_bounds(selector(&format!("group-0-stack-document-{local}"))).is_some());
+    }
+    // The bar keeps naming the tabs above the strips, so the title bar and dragged tabs still work.
+    assert!(cx.debug_bounds(selector("tab-0")).is_some());
+    // A click on a strip shows that tab.
+    click(cx, "group-0-stack-strip-0");
+    repaint(cx);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("a.md"));
+    assert_eq!(text(cx, &ws).as_deref(), Some("three small words"));
+    // A press on a document makes its tab the one the group shows.
+    click(cx, "group-0-stack-document-2");
+    repaint(cx);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("c.md"));
+    assert_eq!(text(cx, &ws).as_deref(), Some("two"));
+    // The close button of a strip closes that tab, not the active one.
+    click(cx, "group-0-stack-close-1");
+    groups(cx, &ws, 0, &[&["a", "c"]]);
+    assert_eq!(disk(&fixture, "b.md"), "one");
+    // Switching back leaves the tabs and their order alone.
+    command(cx, "Toggle stacked tabs");
+    assert_eq!(ws.read_with(cx, |ws, _| ws.side_by_side_for_test()), vec![false]);
+    assert_eq!(status(cx, &ws).as_deref(), Some("Standard tabs"));
+    groups(cx, &ws, 0, &[&["a", "c"]]);
+    assert!(cx.debug_bounds(selector("group-0-stack-strip-0")).is_none());
+    assert!(cx.debug_bounds(selector("tab-0")).is_some());
+}
+
+#[gpui::test]
+fn stacked_tabs_scroll_to_the_active_tab_and_back(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two"), ("c.md", "three")]);
+    let (ws, cx) = open(cx, &fixture, &["a", "b", "c"]);
+    cx.simulate_resize(size(px(760.), px(800.)));
+    repaint(cx);
+    command(cx, "Toggle stacked tabs");
+    // Three columns are wider than the window: the row starts at the active, last one.
+    let offsets = ws.read_with(cx, |ws, _| ws.stack_offset_for_test());
+    assert!(offsets.first().is_some_and(|offset| *offset < 0.), "the row starts at the active tab: {offsets:?}");
+    keys(cx, "secondary-1");
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("a.md"));
+    assert_eq!(ws.read_with(cx, |ws, _| ws.stack_offset_for_test()), vec![0.]);
+    // The stack belongs to the group: another group keeps its own bar.
+    command(cx, "Split right");
+    repaint(cx);
+    assert_eq!(ws.read_with(cx, |ws, _| ws.side_by_side_for_test()), vec![true, false]);
+    assert!(cx.debug_bounds(selector("group-1-pane")).is_some());
+    assert!(cx.debug_bounds(selector("group-1-stack-strip-0")).is_none());
 }

@@ -4611,6 +4611,7 @@ impl Workspace {
             }
         }))
         .on_action(cx.listener(|this, _: &keys::TogglePin, _, cx| this.toggle_pin(cx)))
+        .on_action(cx.listener(|this, _: &keys::StackedTabs, window, cx| this.toggle_stacked_tabs(window, cx)))
         .on_action(
             cx.listener(|this, _: &keys::CloseOthers, window, cx| this.close_many_of_active(Many::Others, window, cx)),
         )

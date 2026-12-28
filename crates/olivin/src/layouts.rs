@@ -23,6 +23,8 @@ pub(super) struct GroupLayout {
     pub pinned: usize,
     /// Legacy workspaces can repeat a path accidentally. Only keep intentional copies.
     pub repeated_notes: bool,
+    /// The tabs stand side by side, each with a vertical strip; a file without the field has one bar.
+    pub side_by_side: bool,
 }
 
 struct Layout {
@@ -84,6 +86,7 @@ impl GroupLayout {
             value => Some(index(value)?.min(tabs.len().checked_sub(1)?)),
         };
         let pinned = value.get("pinned").and_then(index).unwrap_or_default().min(tabs.len());
+        let side_by_side = value.get("side_by_side").and_then(Value::as_bool).unwrap_or(false);
         ((0. ..=1.).contains(&share) && (0. ..=1.).contains(&height)).then_some(Self {
             id: None,
             share,
@@ -93,6 +96,7 @@ impl GroupLayout {
             active,
             pinned,
             repeated_notes: value.get("repeated_notes").and_then(Value::as_bool).unwrap_or_default(),
+            side_by_side,
         })
     }
 }
@@ -200,6 +204,11 @@ impl Layout {
                 value.insert("pinned".into(), json!(group.pinned));
             } else {
                 value.remove("pinned");
+            }
+            if group.side_by_side {
+                value.insert("side_by_side".into(), json!(true));
+            } else {
+                value.remove("side_by_side");
             }
             Value::Object(value)
         });

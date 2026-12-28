@@ -186,6 +186,7 @@ fn the_file_view_git_and_window_menus_have_their_entries() {
             Some("Toggle vault and note graph"),
             Some("Toggle links panel"),
             Some("Toggle theme"),
+            Some("Toggle stacked tabs"),
             Some("Toggle Live Preview and Source mode"),
             Some("Terminal: Open"),
             None,

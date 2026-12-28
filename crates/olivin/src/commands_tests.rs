@@ -269,6 +269,7 @@ fn known_command_ids_and_default_keys_are_unique() {
         "workspace:move-tab-down",
         "workspace:move-tab-up",
         "workspace:toggle-pin",
+        "workspace:stacked-tabs",
         "workspace:close-others",
         "workspace:close-right",
         "workspace:close-all",
