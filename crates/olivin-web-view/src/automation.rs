@@ -5,6 +5,11 @@
 //! (Apache-2.0). Changed here: every script checks the address first and gives `url`; a selector leads to exactly
 //! its element; the name of a text field never comes from its value; an action checks role and name again; limits
 //! of the snapshot; no value of a password field.
+//!
+//! The snapshot also looks inside open shadow roots and into frames that belong to the granted page: a frame is
+//! read only when it is at the exact address of the grant, or when it inherits that page (`about:blank`,
+//! `about:srcdoc`). A ref of such an element carries the way to it instead of a plain selector, and an action
+//! walks that way again and checks every step before it touches anything.
 
 use std::collections::HashMap;
 
@@ -15,11 +20,18 @@ pub const MAX_ELEMENTS: usize = 1_000;
 /// Characters of the outline in one answer.
 pub const MAX_CHARS: usize = 100_000;
 
+/// Shadow roots and frames between the page and one element; [`HELPERS`] holds the same number.
+pub const MAX_CONTEXT: usize = 8;
+
+/// What a ref of an element inside a shadow root or a frame starts with: `@context:` and the way to it as JSON.
+pub const CONTEXT: &str = "@context:";
+
 /// One element of a snapshot: where it is and what it was.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RefEntry {
     /// The address of the page the snapshot was taken of.
     pub url: String,
+    /// The way to the element: a plain CSS selector, or [`CONTEXT`] and the shadow roots and frames to walk.
     pub selector: String,
     pub role: String,
     pub name: String,
@@ -82,16 +94,54 @@ pub fn answer(result: &Value) -> Result<Value, Refusal> {
 
 /// Role, name and visibility, the same for a snapshot and for an action that checks its element again.
 const HELPERS: &str = r#"
+  const MAX_CONTEXT = 8;
   const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
   const parts = new Set(['main', 'article', 'navigation', 'region']);
   const done = (value) => ({ url, ok: true, error: null, value });
   const fail = (error) => ({ url, ok: false, error, value: null });
   const textRoles = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton']);
   const visible = (el) => {
-    const style = getComputedStyle(el);
+    const view = el.ownerDocument.defaultView;
+    if (!view) return false;
+    const style = view.getComputedStyle(el);
     const rect = el.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden'
       && parseFloat(style.opacity || '1') > 0.01;
+  };
+  // A grant is for the named page. A frame belongs to it when it is at that
+  // exact address or inherits it (about:blank and about:srcdoc do); anything
+  // else is another origin or another page, and is never entered.
+  const childFrame = (host) => {
+    if (!['iframe', 'frame'].includes(host.localName)) return null;
+    let doc = null;
+    try { doc = host.contentDocument; } catch (e) { return null; }
+    if (!doc || !doc.body) return null;
+    let href = '';
+    try { href = doc.location.href; } catch (e) { return null; }
+    return href === url || href === 'about:srcdoc' || href === 'about:blank' ? doc : null;
+  };
+  // The element of a context ref: every shadow root and frame on the way is
+  // found again, the frame must still be at the address the snapshot saw, and
+  // only the last step picks the element.
+  const inContext = (encoded) => {
+    let parsed = null;
+    try { parsed = JSON.parse(encoded); } catch (e) { return null; }
+    if (!parsed || !Array.isArray(parsed.chain) || parsed.chain.length > MAX_CONTEXT) return null;
+    if (typeof parsed.selector !== 'string') return null;
+    let root = document;
+    for (const step of parsed.chain) {
+      if (!step || typeof step.host !== 'string') return null;
+      const el = root.querySelector(step.host);
+      if (!el) return null;
+      if (step.kind === 'shadow') {
+        root = el.shadowRoot;
+        if (!root) return null;
+      } else if (step.kind === 'frame') {
+        root = childFrame(el);
+        if (!root || root.location.href !== step.address || !visible(el)) return null;
+      } else return null;
+    }
+    return root.querySelector(parsed.selector);
   };
   const roleOf = (el) => {
     const explicit = norm(el.getAttribute('role')).toLowerCase().split(' ')[0];
@@ -127,8 +177,10 @@ const HELPERS: &str = r#"
     if (aria) return aria;
     const by = norm(el.getAttribute('aria-labelledby'));
     if (by) {
-      const text = norm(by.split(' ').map((id) => document.getElementById(id)).filter(Boolean)
-        .map((n) => n.textContent).join(' '));
+      const scope = el.getRootNode();
+      const find = (id) => (scope.getElementById ? scope.getElementById(id) : null)
+        || el.ownerDocument.getElementById(id);
+      const text = norm(by.split(' ').map(find).filter(Boolean).map((n) => n.textContent).join(' '));
       if (text) return text;
     }
     const tag = el.tagName.toLowerCase();
@@ -159,12 +211,16 @@ fn script(url: &str, body: &str) -> String {
 
 /// A script on the element of a ref, when it still has the role and the name of the snapshot.
 fn on_element(target: &RefEntry, body: &str) -> String {
+    let locate = match target.selector.strip_prefix(CONTEXT) {
+        Some(encoded) => format!("inContext({})", js_string(encoded)),
+        None => format!("document.querySelector({})", js_string(&target.selector)),
+    };
     script(
         &target.url,
         &format!(
-            "    const el = document.querySelector({selector});\n    if (!el || roleOf(el) !== {role} || \
-             nameOf(el, {role}) !== {name}) return fail('not_found');\n{body}",
-            selector = js_string(&target.selector),
+            "    const el = {locate};\n    if (!el || roleOf(el) !== {role} || \
+             nameOf(el, {role}) !== {name}) return fail('not_found');\n    const realm = \
+             el.ownerDocument.defaultView;\n    if (!realm) return fail('the element is in no window');\n{body}",
             role = js_string(&target.role),
             name = js_string(&target.name),
         ),
@@ -187,35 +243,58 @@ pub fn snapshot_script(url: &str, full: bool, from: usize) -> String {
       for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {{
         const tag = cur.tagName.toLowerCase();
         if (ids && cur.id) {{ parts.unshift('#' + CSS.escape(cur.id)); break; }}
-        const parent = cur.parentElement;
+        const parent = cur.parentNode;
         const same = parent ? Array.from(parent.children).filter((n) => n.tagName === cur.tagName) : [];
         parts.unshift(same.length > 1 ? tag + ':nth-of-type(' + (same.indexOf(cur) + 1) + ')' : tag);
       }}
       return parts.join(' > ');
     }};
     // A selector is kept only when it leads to exactly this element; a repeated id falls back to the full path.
-    const selectorOf = (el) => [path(el, true), path(el, false)].find((s) => document.querySelector(s) === el);
+    const selectorOf = (el) => [path(el, true), path(el, false)].find((s) => el.getRootNode().querySelector(s) === el);
     const entries = [];
+    const documents = [document];
     let more = false;
     let seen = 0;
-    const walk = (el, level) => {{
-      if (more || el.getAttribute('aria-hidden') === 'true') return;
+    // A stack, so a deep page cannot run the script out of stack, and every element carries the way to it.
+    // The oldest step is popped last, which keeps the order of the page.
+    const pending = document.body ? [[document.body, 0, []]] : [];
+    while (pending.length && !more) {{
+      const [el, level, chain] = pending.pop();
+      if (el.getAttribute('aria-hidden') === 'true') continue;
       let next = level;
       const role = roleOf(el);
       if (role && (actRoles.has(role) || (full && contentRoles.has(role))) && visible(el)) {{
         const name = nameOf(el, role);
         const selector = (actRoles.has(role) || name) ? selectorOf(el) : null;
         if (selector) {{
-          if (entries.length === {MAX_ELEMENTS}) {{ more = true; return; }}
-          if (seen >= {from}) entries.push({{ selector, role, name, level }});
+          if (entries.length === {MAX_ELEMENTS}) {{ more = true; break; }}
+          if (seen >= {from}) {{
+            const where = chain.length ? "{CONTEXT}" + JSON.stringify({{ chain, selector }}) : selector;
+            entries.push({{ selector: where, role, name, level }});
+          }}
           seen += 1;
           next = level + 1;
         }}
       }}
-      for (const child of Array.from(el.children)) walk(child, next);
-    }};
-    if (document.body) walk(document.body, 0);
-    const text = seen ? '' : norm(document.body ? document.body.innerText : '');
+      for (const child of Array.from(el.children).reverse()) pending.push([child, next, chain]);
+      if (chain.length === MAX_CONTEXT) continue;
+      const shadow = el.shadowRoot;
+      const frame = childFrame(el);
+      if (!shadow && !frame) continue;
+      const host = selectorOf(el);
+      if (!host) continue;
+      if (shadow) {{
+        const way = chain.concat({{ kind: 'shadow', host }});
+        for (const child of Array.from(shadow.children).reverse()) pending.push([child, next, way]);
+      }} else if (visible(el)) {{
+        // A frame that is not visible is not read, and neither is one at another address.
+        const way = chain.concat({{ kind: 'frame', address: frame.location.href, host }});
+        documents.push(frame);
+        pending.push([frame.body, next, way]);
+      }}
+    }}
+    // The text of the page is the text of its own documents only: no other origin is ever read.
+    const text = seen ? '' : norm(documents.map((doc) => (doc.body ? doc.body.innerText : '')).filter(Boolean).join(' '));
     return done({{ title: norm(document.title), loading: document.readyState !== 'complete', text, entries, more }});"#
         ),
     )
@@ -273,17 +352,17 @@ pub fn click_script(target: &RefEntry, double: bool) -> String {
         &format!(
             r"    el.scrollIntoView({{ block: 'center', inline: 'center' }});
     const rect = el.getBoundingClientRect();
-    const opts = {{ bubbles: true, cancelable: true, view: window, clientX: rect.left + rect.width / 2,
+    const opts = {{ bubbles: true, cancelable: true, view: realm, clientX: rect.left + rect.width / 2,
       clientY: rect.top + rect.height / 2 }};
     const once = (detail) => {{
-      el.dispatchEvent(new PointerEvent('pointerdown', opts));
-      el.dispatchEvent(new MouseEvent('mousedown', {{ ...opts, detail }}));
-      el.dispatchEvent(new PointerEvent('pointerup', opts));
-      el.dispatchEvent(new MouseEvent('mouseup', {{ ...opts, detail }}));
+      el.dispatchEvent(new realm.PointerEvent('pointerdown', opts));
+      el.dispatchEvent(new realm.MouseEvent('mousedown', {{ ...opts, detail }}));
+      el.dispatchEvent(new realm.PointerEvent('pointerup', opts));
+      el.dispatchEvent(new realm.MouseEvent('mouseup', {{ ...opts, detail }}));
       el.click();
     }};
     once(1);
-    if ({double}) {{ once(2); el.dispatchEvent(new MouseEvent('dblclick', {{ ...opts, detail: 2 }})); }}
+    if ({double}) {{ once(2); el.dispatchEvent(new realm.MouseEvent('dblclick', {{ ...opts, detail: 2 }})); }}
     return done({{}});"
         ),
     )
@@ -296,20 +375,20 @@ pub fn fill_script(target: &RefEntry, text: &str) -> String {
         &format!(
             r"    const text = {text};
     const noText = ['checkbox', 'radio', 'submit', 'button', 'reset', 'image', 'file', 'hidden', 'range', 'color'];
-    const field = el instanceof HTMLTextAreaElement
-      || (el instanceof HTMLInputElement && !noText.includes(String(el.type).toLowerCase()));
+    const field = el instanceof realm.HTMLTextAreaElement
+      || (el instanceof realm.HTMLInputElement && !noText.includes(String(el.type).toLowerCase()));
     if (!field && !el.isContentEditable) return fail('the element takes no text');
     if (el.disabled || el.readOnly) return fail('the field cannot be changed');
     el.focus();
     if (field) {{
-      const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const proto = el instanceof realm.HTMLTextAreaElement ? realm.HTMLTextAreaElement.prototype : realm.HTMLInputElement.prototype;
       const setter = Object.getOwnPropertyDescriptor(proto, 'value');
       if (setter && setter.set) setter.set.call(el, text); else el.value = text;
     }} else {{
       el.textContent = text;
     }}
-    el.dispatchEvent(new InputEvent('input', {{ bubbles: true, inputType: 'insertText', data: text }}));
-    el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+    el.dispatchEvent(new realm.InputEvent('input', {{ bubbles: true, inputType: 'insertText', data: text }}));
+    el.dispatchEvent(new realm.Event('change', {{ bubbles: true }}));
     return done({{}});",
             text = js_string(text)
         ),
@@ -324,9 +403,9 @@ pub fn press_script(target: &RefEntry, key: &str) -> String {
             r"    const key = {key};
     el.focus();
     const opts = {{ key, bubbles: true, cancelable: true }};
-    const go = el.dispatchEvent(new KeyboardEvent('keydown', opts));
-    el.dispatchEvent(new KeyboardEvent('keyup', opts));
-    if (go && key === 'Enter' && el instanceof HTMLInputElement && el.form) el.form.requestSubmit();
+    const go = el.dispatchEvent(new realm.KeyboardEvent('keydown', opts));
+    el.dispatchEvent(new realm.KeyboardEvent('keyup', opts));
+    if (go && key === 'Enter' && el instanceof realm.HTMLInputElement && el.form) el.form.requestSubmit();
     return done({{}});",
             key = js_string(key)
         ),
@@ -339,15 +418,15 @@ pub fn select_script(target: &RefEntry, values: &[String]) -> String {
     on_element(
         target,
         &format!(
-            r"    if (!(el instanceof HTMLSelectElement)) return fail('the element is not a list');
+            r"    if (!(el instanceof realm.HTMLSelectElement)) return fail('the element is not a list');
     const wanted = [{wanted}];
     const options = Array.from(el.options);
     const chosen = wanted.map((w) => options.find((o) => o.value === w || o.textContent.trim() === w));
     if (chosen.some((o) => !o)) return fail('no_option');
     if (!el.multiple && chosen.length > 1) return fail('the list takes one option');
     for (const option of options) option.selected = chosen.includes(option);
-    el.dispatchEvent(new Event('input', {{ bubbles: true }}));
-    el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+    el.dispatchEvent(new realm.Event('input', {{ bubbles: true }}));
+    el.dispatchEvent(new realm.Event('change', {{ bubbles: true }}));
     return done({{}});",
             wanted = wanted.join(", ")
         ),
@@ -382,7 +461,7 @@ pub fn wait_script(url: &str, selector: Option<&str>) -> String {
 /// What `web.get` reads: `text`, `value`, `attribute` (with `attribute`), `visible`, `enabled` or `checked`.
 /// `None` for another word or `attribute` without a name.
 pub fn get_script(target: &RefEntry, what: &str, attribute: Option<&str>) -> Option<String> {
-    const SECRET: &str = "if (el instanceof HTMLInputElement && String(el.type).toLowerCase() === 'password') \
+    const SECRET: &str = "if (el instanceof realm.HTMLInputElement && String(el.type).toLowerCase() === 'password') \
                           return fail('the value of a password field is never given');\n    ";
     let body = match what {
         "text" => "    return done(String(el.innerText || el.textContent || ''));".to_owned(),
