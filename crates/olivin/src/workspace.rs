@@ -1040,6 +1040,24 @@ impl Workspace {
         self.open_file_with(path, open, window, cx);
     }
 
+    /// Reuse an existing tab, including one restored from the session but not yet loaded.
+    fn open_in_window(&mut self, path: &VaultPath, window: &mut Window, cx: &mut Context<Self>) {
+        let target = Target::File(path.clone());
+        let index = match self.index_of(&target).or_else(|| self.tab_of(&target)) {
+            Some(index) => index,
+            None => {
+                self.open_menu_tab(path, window, cx);
+                let Some(index) = self.tab_of(&target) else { return };
+                index
+            }
+        };
+        if self.tabs.get(index).is_some_and(|tab| tab.detached.is_some()) {
+            self.report(format!("{path} is already in a window of its own"), cx);
+        } else if self.load_tab(index, window, cx) {
+            self.detach_tab(index, window, cx);
+        }
+    }
+
     fn open_file(&mut self, path: &VaultPath, right: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.open_file_with(path, if right { FileOpen::Right } else { FileOpen::Focused }, window, cx);
     }
@@ -4267,6 +4285,7 @@ impl Workspace {
             SidebarEvent::BookmarkFiles(paths) => self.bookmark_files(paths.iter().cloned(), cx),
             SidebarEvent::OpenRight(path) => self.open_file(path, true, window, cx),
             SidebarEvent::OpenNewTab(path) => self.open_menu_tab(path, window, cx),
+            SidebarEvent::OpenInWindow(path) => self.open_in_window(path, window, cx),
             SidebarEvent::NewNote => self.create_default_note(window, cx),
             SidebarEvent::NewCanvas => self.create_canvas(None, "Untitled", window, cx),
             SidebarEvent::OpenGraph => self.open_graph(window, cx),

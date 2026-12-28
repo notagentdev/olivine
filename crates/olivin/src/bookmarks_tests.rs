@@ -125,6 +125,7 @@ fn the_tree_menu_bookmarks_a_file_and_a_folder_and_takes_them_away(cx: &mut Test
             "Rename",
             "Delete",
             "Copy path as URL",
+            "Open in new window",
         ]
     );
     click(cx, "menu-item-4");

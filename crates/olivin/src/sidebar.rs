@@ -80,6 +80,8 @@ pub enum SidebarEvent {
     },
     /// A file was asked for in a tab of its own.
     OpenNewTab(VaultPath),
+    /// A file was requested in a separate window.
+    OpenInWindow(VaultPath),
     /// A copy of a file was asked for.
     Duplicate(VaultPath),
     /// A row was asked to be moved into another folder.
@@ -129,6 +131,7 @@ pub(crate) enum MenuAction {
     OpenNewTab(VaultPath),
     OpenRight(VaultPath),
     Rename(VaultPath),
+    OpenWindow(VaultPath),
     Delete(VaultPath),
     MergeNote(VaultPath),
     AddToBoard(VaultPath),
@@ -162,6 +165,7 @@ impl MenuAction {
             Self::OpenSelection => "Open selected files",
             Self::BookmarkSelection => "Bookmark selected files",
             Self::OpenNewTab(_) => "Open in new tab",
+            Self::OpenWindow(_) => "Open in new window",
             Self::OpenRight(_) => "Open to the right",
             Self::Rename(_) => "Rename",
             Self::Delete(_) => "Delete",
@@ -870,7 +874,7 @@ impl Sidebar {
                     }
                 }
             }
-            MenuAction::OpenNewTab(path) => {
+            MenuAction::OpenNewTab(path) | MenuAction::OpenWindow(path) => {
                 // The menu borrowed the focus for Escape. Return it before asking the workspace to open.
                 if let Some(menu) = menu {
                     if let Some(previous) = menu.previous_focus {
@@ -879,7 +883,12 @@ impl Sidebar {
                         window.blur();
                     }
                 }
-                cx.emit(SidebarEvent::OpenNewTab(path.clone()));
+                let event = if matches!(action, MenuAction::OpenWindow(_)) {
+                    SidebarEvent::OpenInWindow(path.clone())
+                } else {
+                    SidebarEvent::OpenNewTab(path.clone())
+                };
+                cx.emit(event);
             }
             MenuAction::OpenRight(path) => cx.emit(SidebarEvent::OpenRight(path.clone())),
             MenuAction::Rename(path) => self.begin_rename(path, window, cx),
@@ -1076,6 +1085,7 @@ fn menu_actions(
         MenuAction::Rename(path.clone()),
         MenuAction::Delete(path.clone()),
         MenuAction::CopyUrl(path.clone()),
+        MenuAction::OpenWindow(path.clone()),
     ]);
     actions
 }
@@ -1581,6 +1591,7 @@ mod tests {
                 "Rename",
                 "Delete",
                 "Copy path as URL",
+                "Open in new window",
             ]
         );
         assert_eq!(
@@ -1599,6 +1610,7 @@ mod tests {
                 "Rename",
                 "Delete",
                 "Copy path as URL",
+                "Open in new window",
             ]
         );
         let marked = HashSet::from([file.clone()]);
@@ -1730,6 +1742,7 @@ mod ui_tests {
             SidebarEvent::Move { from, into } => format!("move {} into {}", from.as_str(), place(into)),
             SidebarEvent::ToggleBookmark { path, is_dir } => format!("bookmark {} {is_dir}", path.as_str()),
             SidebarEvent::OpenNewTab(path) => format!("open {} in a new tab", path.as_str()),
+            SidebarEvent::OpenInWindow(path) => format!("open {} in a new window", path.as_str()),
             SidebarEvent::DuplicateFolder(path) => format!("copy folder {}", path.as_str()),
             SidebarEvent::CopyUrl(path) => format!("copy URL of {}", path.as_str()),
             SidebarEvent::Duplicate(path) => format!("copy {}", path.as_str()),
@@ -1855,6 +1868,7 @@ mod ui_tests {
                 "Rename",
                 "Delete",
                 "Copy path as URL",
+                "Open in new window",
             ]
         );
         // The whiteboard is not open yet, so nothing can be added to it.
@@ -1876,6 +1890,7 @@ mod ui_tests {
                 "Rename",
                 "Delete",
                 "Copy path as URL",
+                "Open in new window",
             ]
         );
 

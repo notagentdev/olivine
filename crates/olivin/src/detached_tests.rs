@@ -7,7 +7,9 @@ use super::Workspace;
 use super::detached::DetachedWindow;
 use crate::keys;
 use crate::root::Launch;
-use crate::ui_tests::{Fixture, active_path, bounds, click, opening, repaint, start, text, workspace};
+use crate::ui_tests::{
+    Fixture, active_path, bounds, click, opening, repaint, right_click, row_of, start, text, workspace,
+};
 
 fn open<'a>(
     cx: &'a mut TestAppContext,
@@ -44,6 +46,35 @@ fn detach(cx: &mut VisualTestContext) -> AnyWindowHandle {
 fn close(cx: &mut VisualTestContext, window: AnyWindowHandle) {
     window.update(cx, |_, window, _| window.remove_window()).expect("the window closes");
     repaint(cx);
+}
+
+/// The path of the tab that is away in a window of its own.
+fn detached_path(cx: &TestAppContext, ws: &Entity<Workspace>) -> Option<String> {
+    ws.read_with(cx, |ws, _| {
+        ws.tabs
+            .iter()
+            .find(|tab| tab.detached.is_some())
+            .and_then(|tab| tab.path().map(|path| path.as_str().to_owned()))
+    })
+}
+
+/// How many tabs hold the file called `name`.
+fn tabs_of(cx: &TestAppContext, ws: &Entity<Workspace>, name: &str) -> usize {
+    ws.read_with(cx, |ws, _| ws.tabs.iter().filter(|tab| tab.path().is_some_and(|path| path.as_str() == name)).count())
+}
+
+/// Chooses "Open in new window" in the menu of the file tree row of `name`, and answers the window it opened.
+fn open_from_tree(cx: &mut VisualTestContext, ws: &Entity<Workspace>, name: &str) -> AnyWindowHandle {
+    let known = windows(cx);
+    right_click(cx, &row_of(cx, ws, name));
+    let sidebar = ws.read_with(cx, |ws, _| ws.sidebar.clone());
+    let labels = sidebar.read_with(cx, |sidebar, _| sidebar.menu_for_test());
+    let at = labels.iter().position(|label| *label == "Open in new window").expect("the file menu offers a window");
+    click(cx, &format!("menu-item-{at}"));
+    repaint(cx);
+    let open = windows(cx);
+    assert_eq!(open.len(), known.len() + 1, "the note did not get a window of its own");
+    open.into_iter().find(|window| !known.contains(window)).expect("the new window is the one that was not there")
 }
 
 #[gpui::test]
@@ -133,4 +164,75 @@ fn a_tab_let_go_outside_the_window_gets_a_window_of_its_own(cx: &mut TestAppCont
     assert_eq!(ws.read_with(cx, |ws, _| ws.detached.count()), 1);
     groups(cx, &ws, &[&["a"]]);
     assert_eq!(active_path(cx, &ws).as_deref(), Some("a.md"));
+}
+
+#[gpui::test]
+fn a_note_of_the_file_tree_opens_in_a_window_of_its_own(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
+    let (ws, cx) = open(cx, &fixture, &["a"]);
+    cx.simulate_input("!");
+    repaint(cx);
+    assert_eq!(text(cx, &ws).as_deref(), Some("!one"), "an edit that is not written yet");
+
+    let window = open_from_tree(cx, &ws, "b.md");
+
+    assert!(window.downcast::<DetachedWindow>().is_some(), "the new window shows a detached tab");
+    assert_eq!(detached_path(cx, &ws).as_deref(), Some("b.md"), "the note the menu was used on");
+    assert_eq!(tabs_of(cx, &ws, "b.md"), 1, "one tab of the note, no copy");
+    groups(cx, &ws, &[&["a"]]);
+    assert_eq!(text(cx, &ws).as_deref(), Some("!one"), "the note that stayed kept its edit");
+
+    close(cx, window);
+
+    assert_eq!(windows(cx).len(), 1);
+    groups(cx, &ws, &[&["a", "b"]]);
+    assert_eq!(tabs_of(cx, &ws, "b.md"), 1, "still no copy");
+}
+
+#[gpui::test]
+fn a_note_already_open_moves_into_its_window_without_a_copy(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
+    let (ws, cx) = open(cx, &fixture, &["a", "b"]);
+    click(cx, "tab-0-label");
+    repaint(cx);
+    cx.simulate_input("!");
+    repaint(cx);
+    assert_eq!(text(cx, &ws).as_deref(), Some("!one"));
+
+    let window = open_from_tree(cx, &ws, "a.md");
+
+    assert!(window.downcast::<DetachedWindow>().is_some());
+    assert_eq!(detached_path(cx, &ws).as_deref(), Some("a.md"), "the tab moved, it was not opened again");
+    assert_eq!(tabs_of(cx, &ws, "a.md"), 1, "no second copy of the note");
+    groups(cx, &ws, &[&["b"]]);
+    assert_eq!(text(cx, &ws).as_deref(), Some("two"), "the note left the window it was in");
+    let held =
+        ws.read_with(cx, |ws, app| ws.tabs.iter().find(|tab| tab.detached.is_some()).and_then(|tab| tab.document(app)));
+    assert_eq!(held, Some(Ok("!one".to_string())), "the window shows the note with its edit");
+
+    close(cx, window);
+
+    assert_eq!(windows(cx).len(), 1);
+    groups(cx, &ws, &[&["a", "b"]]);
+    assert_eq!(text(cx, &ws).as_deref(), Some("!one"), "the tab comes back with its edit");
+}
+
+#[gpui::test]
+fn the_tree_loads_a_restored_tab_before_detaching_it(cx: &mut TestAppContext) {
+    let saved = serde_json::json!({
+        "groups": [{"share": 1., "column": 0, "height": 1., "tabs": ["a.md", "b.md"], "active": 1}],
+        "focused": 0, "sidebar_width": 260., "links_width": 240., "links_shown": true, "right_tab": "links"
+    });
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two"), (".olivin/workspace.json", &saved.to_string())]);
+    let (ws, cx) = open(cx, &fixture, &[]);
+    assert_eq!(ws.read_with(cx, |ws, _| ws.view_titles_for_test()), ["b"]);
+
+    let window = open_from_tree(cx, &ws, "a.md");
+    assert_eq!(tabs_of(cx, &ws, "a.md"), 1);
+    let held =
+        ws.read_with(cx, |ws, app| ws.tabs.iter().find(|tab| tab.detached.is_some()).and_then(|tab| tab.document(app)));
+    assert_eq!(held, Some(Ok("one".to_owned())));
+    assert_eq!(text(cx, &ws).as_deref(), Some("two"));
+    close(cx, window);
+    groups(cx, &ws, &[&["a", "b"]]);
 }

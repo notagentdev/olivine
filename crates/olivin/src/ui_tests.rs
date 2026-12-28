@@ -2025,6 +2025,7 @@ fn adding_a_note_to_the_whiteboard_makes_a_card_that_saves(cx: &mut TestAppConte
             "Rename",
             "Delete",
             "Copy path as URL",
+            "Open in new window",
         ]
     );
     assert_eq!(nodes(cx, &workspace), None);
