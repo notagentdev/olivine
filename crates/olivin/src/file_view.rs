@@ -22,7 +22,15 @@ use super::wav_controls::WavControls;
 use super::{TabKind, Workspace};
 use crate::large_picture::{self, SIDE};
 use crate::named;
+use crate::video::VideoView;
 use crate::wav_player::{Decoded, decode_audio};
+
+#[path = "file_view/video_tab.rs"]
+mod video_tab;
+
+#[cfg(test)]
+#[path = "file_view/video_tab_tests.rs"]
+mod video_tab_tests;
 
 /// The space around a picture that is fitted to its tab.
 const MARGIN: f32 = 16.;
@@ -44,7 +52,9 @@ pub(crate) fn is_pdf(path: &VaultPath) -> bool {
 
 /// Whether `path` is an audio file, which is played in its tab.
 pub(crate) fn is_audio(path: &VaultPath) -> bool {
-    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wav") || ext.eq_ignore_ascii_case("flac"))
+    path.extension().is_some_and(|ext| {
+        ["wav", "flac", "aiff", "aif", "aifc", "au", "snd"].iter().any(|supported| ext.eq_ignore_ascii_case(supported))
+    })
 }
 
 /// Whether Olivine has its own view for this file type.
@@ -54,6 +64,7 @@ pub(crate) fn opens_in_app(path: &VaultPath) -> bool {
         || is_picture(path)
         || is_pdf(path)
         || is_audio(path)
+        || video_tab::is_video(path)
         || is_epub(path)
         || olivin_widgets::is_widget(path)
 }
@@ -91,7 +102,7 @@ struct Picture {
     height: f32,
 }
 
-enum Content<P = gpui::Entity<PdfView>, W = gpui::Entity<WavControls>> {
+enum Content<P = gpui::Entity<PdfView>, W = gpui::Entity<WavControls>, V = gpui::Entity<VideoView>> {
     Loading,
     Pdf(P),
     // The reader takes the parsed book when a window is available on first render.
@@ -100,13 +111,15 @@ enum Content<P = gpui::Entity<PdfView>, W = gpui::Entity<WavControls>> {
     Picture(Picture),
     /// An audio file: its decoded samples while it loads, and the controls that play it once the tab shows it.
     Wav(W),
+    /// A movie: the view that plays it.
+    Video(V),
     /// The page of a file: the line of a fault, when there is one.
     Page(Option<&'static str>),
 }
 
 struct Loaded {
     size: u64,
-    content: Content<Vec<u8>, Result<Decoded, String>>,
+    content: Content<Vec<u8>, Result<Decoded, String>, Vec<u8>>,
 }
 
 /// Reads `path` for the view. Runs off the main thread.
@@ -134,6 +147,14 @@ fn load(root: &Path, path: &VaultPath, decode_with: impl FnOnce(Image) -> Option
         return match Vault::open(root).and_then(|vault| vault.read_bytes(path)) {
             Ok(bytes) => Loaded { size, content: Content::Wav(decode_audio(&bytes)) },
             Err(_) => page(size, Some(CANNOT_READ)),
+        };
+    }
+    if video_tab::is_video(path) {
+        return match crate::video::read::read(root, path) {
+            Ok(bytes) if video_tab::supported(&bytes) => Loaded { size, content: Content::Video(bytes) },
+            Ok(_) => page(size, Some(video_tab::CANNOT_SHOW)),
+            Err(crate::video::read::ReadError::TooLarge) => page(size, Some(video_tab::TOO_LARGE)),
+            Err(crate::video::read::ReadError::Io(_)) => page(size, Some(CANNOT_READ)),
         };
     }
     if !is_picture(path) {
@@ -409,6 +430,7 @@ pub(crate) struct FileView {
     pub(super) highlights: Vec<Highlight>,
     size: u64,
     content: Content,
+    visible: bool,
     /// Whether the picture is shown in its own size (a click changes it).
     own_size: bool,
     wheel_zoom: Option<f32>,
@@ -436,6 +458,7 @@ impl FileView {
             highlights: Vec::new(),
             size: 0,
             content: Content::Loading,
+            visible: true,
             own_size: false,
             wheel_zoom: None,
             tab: (0., 0.),
@@ -464,6 +487,9 @@ impl FileView {
                 if this.job == job {
                     this.drop_picture(cx);
                     this.stop_sound(cx);
+                    if let Content::Video(movie) = &this.content {
+                        movie.update(cx, |movie, cx| movie.set_visible(false, cx));
+                    }
                     this.epub.view = None;
                     this.size = loaded.size;
                     this.content = match loaded.content {
@@ -473,6 +499,7 @@ impl FileView {
                         Content::Loading => Content::Loading,
                         Content::Picture(picture) => Content::Picture(picture),
                         Content::Wav(audio) => Content::Wav(controls(audio, cx)),
+                        Content::Video(bytes) => Content::Video(this.movie(bytes, cx)),
                         Content::Page(error) => Content::Page(error),
                     };
                     cx.notify();
@@ -535,6 +562,28 @@ impl FileView {
         if let Content::Wav(sound) = &self.content {
             let sound = sound.clone();
             sound.update(cx, |sound, cx| sound.stop(cx));
+        }
+    }
+
+    /// The view that plays a movie.
+    fn movie(&self, bytes: Vec<u8>, cx: &mut Context<Self>) -> gpui::Entity<VideoView> {
+        let name = self.path.file_name().to_owned();
+        let movie = cx.new(|cx| VideoView::new(name, bytes, cx));
+        if !self.visible {
+            movie.update(cx, |movie, cx| movie.set_visible(false, cx));
+        }
+        movie
+    }
+
+    /// Pauses the movie while the tab is hidden, including when a load completes later.
+    pub(crate) fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.visible == visible {
+            return;
+        }
+        self.visible = visible;
+        if let Content::Video(movie) = &self.content {
+            let movie = movie.clone();
+            movie.update(cx, |movie, cx| movie.set_visible(visible, cx));
         }
     }
 
@@ -676,6 +725,27 @@ impl FileView {
             .into_any_element()
     }
 
+    /// The tab of a movie: the player of it, with the button that opens the file in another app.
+    fn movie_tab(&self, movie: &gpui::Entity<VideoView>, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = theme(cx).clone();
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(12.))
+            .size_full()
+            .child(movie.clone())
+            .child(
+                named(div(), "file-size")
+                    .text_size(FONT_UI_SMALL)
+                    .text_color(theme.text_muted)
+                    .child(size_text(self.size)),
+            )
+            .child(self.open_button(cx))
+            .into_any_element()
+    }
+
     fn page(&self, fault: Option<&str>, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = theme(cx).clone();
         let button = self.open_button(cx);
@@ -737,6 +807,7 @@ impl Render for FileView {
             Content::Pdf(view) => view.clone().into_any_element(),
             Content::Picture(picture) => self.picture(picture, cx),
             Content::Wav(sound) => self.wav(sound, cx),
+            Content::Video(movie) => self.movie_tab(movie, cx),
             Content::Page(fault) => self.page(*fault, cx),
         };
         named(div(), "file-view").relative().size_full().bg(theme(cx).background).child(measure).child(body)
@@ -810,6 +881,21 @@ impl FileView {
     pub(crate) fn size_line(&self) -> String {
         size_text(self.size)
     }
+
+    /// Whether the tab shows a movie.
+    #[cfg(test)]
+    pub(crate) fn shows_video(&self) -> bool {
+        matches!(self.content, Content::Video(_))
+    }
+
+    /// The movie of the tab, so a test can see whether it is dropped with the tab.
+    #[cfg(test)]
+    pub(crate) fn video_for_test(&self) -> Option<gpui::WeakEntity<VideoView>> {
+        match &self.content {
+            Content::Video(movie) => Some(movie.downgrade()),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -839,7 +925,7 @@ mod tests {
 
     #[test]
     fn supported_audio_files_open_in_the_app() {
-        for name in ["a.wav", "a.WAV", "a.Wav", "a.flac", "a.FLAC"] {
+        for name in ["a.wav", "a.WAV", "a.Wav", "a.flac", "a.FLAC", "a.aiff", "a.AIF", "a.aifc", "a.au", "a.SND"] {
             assert!(opens_in_app(&VaultPath::new(name).unwrap()), "{name}");
         }
         for name in ["a.mp3", "a.ogg", "a.m4a", "wav"] {
@@ -878,6 +964,19 @@ mod tests {
         match loaded.content {
             Content::Wav(read) => assert!(read.is_ok(), "{read:?}"),
             _ => panic!("the file is not read as a wave"),
+        }
+    }
+
+    #[test]
+    fn aiff_and_au_tabs_decode_before_showing_controls() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, bytes) in
+            [("tone.aiff", crate::wav_player::aiff_fixture()), ("tone.au", crate::wav_player::au_fixture())]
+        {
+            let path = VaultPath::new(name).unwrap();
+            std::fs::write(path.to_fs(dir.path()), bytes).unwrap();
+            let loaded = load(dir.path(), &path, |_| panic!("unexpected image decoder"));
+            assert!(matches!(loaded.content, Content::Wav(Ok(_))), "{name}");
         }
     }
 

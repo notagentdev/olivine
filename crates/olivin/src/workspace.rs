@@ -135,6 +135,8 @@ pub(crate) mod toolbar;
 mod unique;
 #[path = "unlinked.rs"]
 mod unlinked;
+#[path = "video_embed.rs"]
+mod video_embed;
 #[path = "vim_host.rs"]
 mod vim_host;
 #[path = "wav_controls.rs"]
@@ -4584,6 +4586,12 @@ impl Render for Workspace {
         self.panel_room = self.room_for_panels(window);
         self.preview_check();
         self.sync_web_address_fields(window, cx);
+        for (index, tab) in self.tabs.iter().enumerate() {
+            if let TabKind::File(view) = &tab.kind {
+                let shown = self.tab_is_shown(index, tab);
+                view.update(cx, |file, cx| file.set_visible(shown, cx));
+            }
+        }
         self.sync_web_visibility(cx);
         self.agent_frame(window, cx);
         self.background_frame(window, cx);

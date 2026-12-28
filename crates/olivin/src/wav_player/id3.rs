@@ -1,4 +1,4 @@
-//! The ID3v2 tag a FLAC file may start with: skipped, so the stream behind it is what gets decoded.
+//! The optional ID3v2 tag before an audio stream: skipped, so the stream behind it is what gets decoded.
 //!
 //! A tag is read only to know where it ends: its payload is of no use to the player. The header is checked
 //! against what the specification allows, and damage is refused rather than guessed at, because a tag size read
@@ -9,7 +9,7 @@
 //! - The four size bytes each hold seven bits, and a size that sets the top bit of one is refused.
 //! - ID3v2.4 may close the tag with a ten byte footer whose identifier is `3DI`; when the header's footer flag
 //!   says so, a footer repeating the header is required. In v2.2 and v2.3 the same bit means something else.
-//! - The tag has to fit in the file, and the bytes after it have to be a FLAC stream (`fLaC`). A file that starts
+//! - The tag has to fit in the file, and the bytes after it have to be a supported FLAC, AIFF or AU stream. A file that starts
 //!   without a tag is returned as it is, so the caller still decides what it holds.
 //!
 //! Nothing is allocated: the bytes behind the tag are a slice of the bytes given.
@@ -60,8 +60,8 @@ pub(super) fn audio(bytes: &[u8]) -> Result<&[u8], PlayerError> {
     let Some(stream) = bytes.get(end..) else {
         return Err(damaged("its ID3 tag is cut short"));
     };
-    if !stream.starts_with(FLAC) {
-        return Err(PlayerError::Unsupported("its ID3 tag is not followed by a FLAC stream".into()));
+    if !stream.starts_with(FLAC) && !stream.starts_with(b"FORM") && !stream.starts_with(b".snd") {
+        return Err(PlayerError::Unsupported("its ID3 tag is not followed by a FLAC, AIFF or AU stream".into()));
     }
     Ok(stream)
 }
@@ -214,7 +214,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tag_that_is_not_followed_by_flac_is_unsupported() {
+    fn a_tag_without_a_supported_stream_is_rejected() {
         let whole = tag(3, 0, b"body", false);
         assert!(matches!(audio(&whole), Err(PlayerError::Unsupported(_))), "nothing after the tag");
         let (mut whole, _) = file(tag(3, 0, b"body", false));

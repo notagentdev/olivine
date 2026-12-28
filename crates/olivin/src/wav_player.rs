@@ -46,6 +46,8 @@
 //! - Seeking is to a whole frame, and a note that has played to its end stays
 //!   finished until it is played again or seeks back.
 
+mod aiff;
+mod au;
 mod flac;
 mod id3;
 
@@ -210,7 +212,7 @@ pub(crate) enum PlayerError {
 impl std::fmt::Display for PlayerError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            PlayerError::NotWav => formatter.write_str("expected a WAV or FLAC file"),
+            PlayerError::NotWav => formatter.write_str("expected a WAV, FLAC, AIFF or AU file"),
             PlayerError::Damaged(reason) => write!(formatter, "the audio file is damaged: {reason}"),
             PlayerError::Unsupported(reason) => write!(formatter, "this audio file cannot be played: {reason}"),
             PlayerError::Device(reason) => write!(formatter, "the audio device failed: {reason}"),
@@ -608,13 +610,31 @@ pub(crate) struct Player {
     probe: Probe,
 }
 
+#[cfg(test)]
+pub(crate) fn aiff_fixture() -> Vec<u8> {
+    b"FORM\0\0\0\x30AIFFCOMM\0\0\0\x12\0\x01\0\0\0\x01\0\x10\x40\x0e\xac\x44\0\0\0\0\0\0SSND\0\0\0\x0a\0\0\0\0\0\0\0\0\0\0".to_vec()
+}
+
+#[cfg(test)]
+pub(crate) fn au_fixture() -> Vec<u8> {
+    b".snd\0\0\0\x18\0\0\0\x02\0\0\0\x03\0\0\xac\x44\0\0\0\x01\0\0".to_vec()
+}
+
 /// Decoded on a background thread. Only constructing the player needs to happen on the UI thread.
 #[derive(Debug)]
 pub(crate) struct Decoded(Wave);
 
 pub(crate) fn decode_audio(bytes: &[u8]) -> Result<Decoded, String> {
     let bytes = id3::audio(bytes).map_err(|error| error.to_string())?;
-    let wave = if bytes.starts_with(b"fLaC") { flac::decode(bytes) } else { parse(bytes) };
+    let wave = if bytes.starts_with(b"fLaC") {
+        flac::decode(bytes)
+    } else if bytes.starts_with(b"FORM") {
+        aiff::decode(bytes)
+    } else if bytes.starts_with(b".snd") {
+        au::decode(bytes)
+    } else {
+        parse(bytes)
+    };
     wave.map(Decoded).map_err(|error| error.to_string())
 }
 
@@ -795,6 +815,18 @@ pub(crate) const FLAC_IMPULSE: &[u8] = &[
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dispatches_aiff_and_au_without_opening_a_device() {
+        for bytes in [super::aiff_fixture(), super::au_fixture()] {
+            let tagged = [b"ID3\x04\x00\x00\x00\x00\x00\x03abc".as_slice(), &bytes].concat();
+            assert_eq!(super::decode_audio(&tagged).expect("tagged audio is decoded").0.frames(), 1);
+            let decoded = super::decode_audio(&bytes).expect("audio is decoded");
+            assert_eq!(decoded.0.frames(), 1);
+            let player = super::Player::from_decoded(decoded);
+            assert!(!player.is_playing());
+        }
+    }
+
     use super::*;
 
     #[test]

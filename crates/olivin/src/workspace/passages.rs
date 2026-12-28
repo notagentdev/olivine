@@ -126,6 +126,7 @@ impl Workspace {
         self.refresh_base_embeds(index, &mut embeds, cx);
         self.refresh_kanban_embeds(index, &mut embeds, cx);
         self.refresh_pdf_embeds(index, &mut embeds, cx);
+        self.refresh_video_embeds(index, &mut embeds, cx);
         self.refresh_wav_embeds(index, &mut embeds, cx);
         self.refresh_widget_embeds(index, &mut embeds, cx);
         #[cfg(test)]

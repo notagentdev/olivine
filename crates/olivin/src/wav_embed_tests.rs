@@ -186,6 +186,27 @@ fn a_flac_file_in_a_note_shows_its_controls_and_reports_a_broken_replacement(cx:
 }
 
 #[gpui::test]
+fn aiff_and_au_files_in_notes_show_controls(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("a temporary vault");
+    cx.update(olivin_ui::init);
+    for (name, bytes) in
+        [("tone.aiff", crate::wav_player::aiff_fixture()), ("tone.au", crate::wav_player::au_fixture())]
+    {
+        fs::write(dir.path().join(name), bytes).expect("write the audio file");
+        let path = VaultPath::new(name).expect("a plain file name");
+        let quiet: Gate = Rc::new(|_| false);
+        let (embed, cx) = cx.add_window_view(|_, _| WavEmbed::reading(name.to_owned()));
+        cx.simulate_resize(size(px(500.), px(400.)));
+        embed.update(cx, |embed, cx| embed.open(path, dir.path().to_path_buf(), quiet, cx));
+        cx.run_until_parked();
+        repaint(cx);
+        repaint(cx);
+        assert!(embed.read_with(cx, |embed, _| embed.trouble_for_test().is_none()), "{name}");
+        bounds(cx, "wav-play");
+    }
+}
+
+#[gpui::test]
 fn a_file_that_cannot_be_read_is_a_sentence_in_its_place(cx: &mut TestAppContext) {
     cx.update(olivin_ui::init);
     let (embed, cx) = cx.add_window_view(|_, _| WavEmbed::reading("missing.wav".to_owned()));

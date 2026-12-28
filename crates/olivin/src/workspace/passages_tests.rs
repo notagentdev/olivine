@@ -13,6 +13,9 @@ use crate::ui_tests::{
     Fixture, active_path, advance, bounds, click, disk, opening, path, repaint, start, status, text, workspace,
 };
 
+#[path = "passages_tests/video.rs"]
+mod video;
+
 const ITEM: &str = "- item ^id\n  - one\n  - two\n";
 const SOURCE: &str = "- item ^id\n  - one\n  - two\n\nOutside\n";
 const HOST: &str = "![[Note#^id]]\n";
