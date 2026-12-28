@@ -2155,7 +2155,12 @@ impl Workspace {
         self.apply_search_settings(&settings.search, cx);
         self.settings_base = settings::to_json(&settings);
         let agents_changed = self.settings.as_ref().is_none_or(|(_, old)| old.agent_window != settings.agent_window);
+        let terminal_changed = self.terminal_restore() != settings.terminal_restore
+            || self.terminal_restore_lines() != settings.terminal_restore_lines;
         self.settings = Some((file, settings));
+        if terminal_changed && !self.terminals.borrow().is_empty() {
+            self.terminal_settings_changed(cx);
+        }
         if agents_changed {
             // An agent turned off in another window closes its conversations here too.
             self.agent_setting_changed_elsewhere();
