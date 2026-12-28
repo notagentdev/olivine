@@ -316,7 +316,7 @@ mod tests {
         let document = lopdf::Document::load(&target).unwrap();
         assert_eq!(document.get_pages().len(), 1);
         assert_eq!(text(cx, &ws).as_deref(), Some(source));
-        assert_eq!(std::fs::read_to_string(fixture.dir.path().join("Letter.md")).unwrap(), source);
+        assert_eq!(std::fs::read_to_string(fixture.root.join("Letter.md")).unwrap(), source);
     }
 
     #[gpui::test]

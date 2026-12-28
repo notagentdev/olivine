@@ -36,7 +36,9 @@ fn press(cx: &mut VisualTestContext, keys: &str) {
 fn zz_writes_the_note_and_closes_its_tab(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "first")]);
     let (workspace, cx) = open(cx, &fixture, &["a"]);
-    press(cx, "A more escape Z Z");
+    press(cx, "A");
+    cx.simulate_input(" more");
+    press(cx, "escape Z Z");
     assert!(titles(cx, &workspace).is_empty(), "the tab is closed");
     assert_eq!(disk(&fixture, "a.md"), "first more");
 }
@@ -45,7 +47,9 @@ fn zz_writes_the_note_and_closes_its_tab(cx: &mut TestAppContext) {
 fn the_line_at_the_foot_writes_the_note(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "first")]);
     let (workspace, cx) = open(cx, &fixture, &["a"]);
-    press(cx, "A more escape : w enter");
+    press(cx, "A");
+    cx.simulate_input(" more");
+    press(cx, "escape : w enter");
     assert_eq!(titles(cx, &workspace), ["a".to_string()]);
     assert_eq!(disk(&fixture, "a.md"), "first more");
 }
