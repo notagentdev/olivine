@@ -1,4 +1,4 @@
-//! The controls of a WAV file in its tab: a button that plays the note and pauses it again, the time it has
+//! The controls of an audio file in its tab: a button that plays the note and pauses it again, the time it has
 //! played of its length, and a track that a press seeks on. Contract: `docs/contracts.md`.
 //!
 //! The note is a [`Sound`], so the view never touches an audio device itself and a test hands it a pretend
@@ -16,7 +16,7 @@ use gpui::{
 use olivin_ui::{FONT_UI_SMALL, RADIUS_S, Theme, theme};
 
 use crate::named;
-use crate::wav_player::Player;
+use crate::wav_player::{Decoded, Player};
 
 /// How often the time of a playing note is brought up to date.
 const TICK: Duration = Duration::from_millis(250);
@@ -32,7 +32,7 @@ const ROW_HEIGHT: f32 = 20.0;
 /// Whether the view of a note is hidden: asked on every beat while the note plays, and a hidden note pauses.
 pub(crate) type Gate = Rc<dyn Fn(&App) -> bool>;
 
-/// A note that can be played: the player of a WAV file, or a stand-in in a test.
+/// A note that can be played: the player of an audio file, or a stand-in in a test.
 pub(crate) trait Sound {
     /// How long the note is.
     fn duration(&self) -> Duration;
@@ -87,12 +87,7 @@ impl Sound for Player {
     }
 }
 
-/// The player of the machine, as the opener the tab uses.
-fn open(bytes: &[u8]) -> Result<Box<dyn Sound>, String> {
-    Player::open(bytes).map(|player| Box::new(player) as Box<dyn Sound>).map_err(|error| error.to_string())
-}
-
-/// The controls of one WAV file: the note, what a press did with it, and where its track was last drawn.
+/// The controls of one audio file: the note, what a press did with it, and where its track was last drawn.
 pub(crate) struct WavControls {
     /// The note, or what the file could not be turned into.
     sound: Result<Box<dyn Sound>, String>,
@@ -107,14 +102,17 @@ pub(crate) struct WavControls {
 }
 
 impl WavControls {
-    /// The controls of `bytes`, on the output device of the machine.
-    pub(crate) fn new(bytes: &[u8]) -> Self {
-        Self::open(bytes, open)
+    pub(crate) fn new(audio: Result<Decoded, String>) -> Self {
+        Self::with_sound(audio.map(|decoded| Box::new(Player::from_decoded(decoded)) as Box<dyn Sound>))
     }
 
-    /// The controls of `bytes`, opened by `opener`: a test hands in a note that never touches a device.
+    #[cfg(test)]
     pub(crate) fn open(bytes: &[u8], opener: impl FnOnce(&[u8]) -> Result<Box<dyn Sound>, String>) -> Self {
-        Self { sound: opener(bytes), refusal: None, track: Rc::new(RefCell::new(None)), ticking: false, gate: None }
+        Self::with_sound(opener(bytes))
+    }
+
+    fn with_sound(sound: Result<Box<dyn Sound>, String>) -> Self {
+        Self { sound, refusal: None, track: Rc::new(RefCell::new(None)), ticking: false, gate: None }
     }
 
     /// Says where the note is shown, so it pauses while that is hidden.

@@ -1,6 +1,7 @@
 //! Headless tests of a WAV file inside a note: the note is a pretend sound, so no audio device is touched.
 
 use std::cell::RefCell;
+use std::fs;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -9,6 +10,7 @@ use olivin_core::VaultPath;
 
 use super::WavEmbed;
 use crate::ui_tests::{advance, bounds, click, repaint, selector};
+use crate::wav_player::FLAC_IMPULSE;
 use crate::workspace::wav_controls::{Gate, Sound};
 
 /// What the pretend note of a test has been asked to do, and what it answers.
@@ -151,6 +153,36 @@ fn a_note_that_is_no_longer_shown_pauses_and_comes_back_paused(cx: &mut TestAppC
     click(cx, "wav-play");
     assert!(note.borrow().playing);
     assert!(note.borrow().sought.is_empty(), "it goes on from where it stopped, it does not start over");
+}
+
+#[gpui::test]
+fn a_flac_file_in_a_note_shows_its_controls_and_reports_a_broken_replacement(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("a temporary vault");
+    let file = dir.path().join("tone.flac");
+    fs::write(&file, FLAC_IMPULSE).expect("write the FLAC file");
+    let Some(path) = VaultPath::new("tone.flac") else { panic!("a plain file name") };
+    let quiet: Gate = Rc::new(|_| false);
+
+    cx.update(olivin_ui::init);
+    let (embed, cx) = cx.add_window_view(|_, _| WavEmbed::reading("tone.flac".to_owned()));
+    cx.simulate_resize(size(px(500.), px(400.)));
+    embed.update(cx, |embed, cx| embed.open(path.clone(), dir.path().to_path_buf(), quiet.clone(), cx));
+    cx.run_until_parked();
+    repaint(cx);
+    repaint(cx);
+    bounds(cx, "wav-embed-name");
+    bounds(cx, "wav-play");
+
+    let broken = &FLAC_IMPULSE[..FLAC_IMPULSE.len() / 2];
+    fs::write(&file, broken).expect("truncate the FLAC file");
+    embed.update(cx, |embed, cx| embed.open(path, dir.path().to_path_buf(), quiet, cx));
+    cx.run_until_parked();
+    repaint(cx);
+    repaint(cx);
+    let trouble = embed.read_with(cx, |embed, _| embed.trouble_for_test().map(str::to_owned));
+    assert!(trouble.is_some(), "the broken replacement says why it cannot be played");
+    bounds(cx, "wav-embed-error");
+    assert!(cx.debug_bounds(selector("wav-play")).is_none(), "the old controls are gone");
 }
 
 #[gpui::test]

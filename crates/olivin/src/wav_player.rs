@@ -1,4 +1,4 @@
-//! Playing a note's WAV file through the default output device.
+//! Playing a note's WAV or FLAC file through the default output device.
 //!
 //! Little-endian samples are read: 8, 16, 24 and 32 bit PCM, and 32 bit IEEE
 //! floating point, one to eight channels, 8_000 to 192_000 samples a second, at
@@ -45,6 +45,8 @@
 //!   both are asked for again by the next play.
 //! - Seeking is to a whole frame, and a note that has played to its end stays
 //!   finished until it is played again or seeks back.
+
+mod flac;
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
@@ -207,9 +209,9 @@ pub(crate) enum PlayerError {
 impl std::fmt::Display for PlayerError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            PlayerError::NotWav => formatter.write_str("these bytes are not a WAV file"),
-            PlayerError::Damaged(reason) => write!(formatter, "the WAV file is damaged: {reason}"),
-            PlayerError::Unsupported(reason) => write!(formatter, "this WAV file cannot be played: {reason}"),
+            PlayerError::NotWav => formatter.write_str("expected a WAV or FLAC file"),
+            PlayerError::Damaged(reason) => write!(formatter, "the audio file is damaged: {reason}"),
+            PlayerError::Unsupported(reason) => write!(formatter, "this audio file cannot be played: {reason}"),
             PlayerError::Device(reason) => write!(formatter, "the audio device failed: {reason}"),
         }
     }
@@ -605,18 +607,29 @@ pub(crate) struct Player {
     probe: Probe,
 }
 
+/// Decoded on a background thread. Only constructing the player needs to happen on the UI thread.
+#[derive(Debug)]
+pub(crate) struct Decoded(Wave);
+
+pub(crate) fn decode_audio(bytes: &[u8]) -> Result<Decoded, String> {
+    let wave = if bytes.starts_with(b"fLaC") { flac::decode(bytes) } else { parse(bytes) };
+    wave.map(Decoded).map_err(|error| error.to_string())
+}
+
 impl Player {
-    /// Open the bytes of a WAV file of PCM or floating point samples. No device
-    /// is asked for here, and none is asked for by reading or seeking: the
-    /// stream is made the first time someone plays.
-    pub(crate) fn open(bytes: &[u8]) -> Result<Player, PlayerError> {
-        let wave = parse(bytes)?;
-        Ok(Player {
+    #[cfg(test)]
+    fn open(bytes: &[u8]) -> Result<Player, String> {
+        decode_audio(bytes).map(Self::from_decoded)
+    }
+
+    /// The output stream stays closed until playback starts.
+    pub(crate) fn from_decoded(Decoded(wave): Decoded) -> Self {
+        Self {
             shared: Arc::new(Shared::new(wave)),
             stream: RefCell::new(None),
             #[cfg(test)]
             probe: Probe::default(),
-        })
+        }
     }
 
     pub(crate) fn duration(&self) -> Duration {
@@ -770,9 +783,30 @@ where
         .map_err(|error| PlayerError::Device(error.to_string()))
 }
 
+/// A mono 8 kHz FLAC frame encoding a positive and negative impulse amid zero samples.
+#[cfg(test)]
+pub(crate) const FLAC_IMPULSE: &[u8] = &[
+    102, 76, 97, 67, 0, 0, 0, 34, 0, 32, 0, 32, 0, 0, 21, 0, 0, 21, 1, 244, 0, 240, 0, 0, 0, 32, 112, 158, 227, 228,
+    250, 227, 90, 16, 79, 179, 33, 239, 147, 117, 147, 243, 132, 0, 0, 14, 6, 0, 0, 0, 102, 102, 109, 112, 101, 103, 0,
+    0, 0, 0, 255, 248, 100, 8, 0, 31, 190, 65, 0, 4, 231, 217, 179, 0, 15, 255, 255, 255, 224, 13, 224,
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flac_frame_reaches_the_player_without_a_device() {
+        let player = Player::open(FLAC_IMPULSE).unwrap();
+        assert_eq!(player.duration(), Duration::from_millis(4));
+        assert!(!player.is_playing());
+        let wave = &player.shared.wave;
+        assert_eq!((wave.rate, wave.channels, wave.frames()), (8000, 1, 32));
+        let Samples::Float(samples) = &wave.samples else { panic!("expected decoded samples") };
+        assert!((samples[1] - 0.5).abs() < 0.0001);
+        assert!((samples[2] + 0.5).abs() < 0.0001);
+        assert!(decode_audio(&FLAC_IMPULSE[..FLAC_IMPULSE.len() - 3]).is_err());
+    }
 
     /// The bytes of a PCM WAV file of `samples`, with the header a recorder writes.
     fn wav(rate: u32, channels: u16, bits: u16, tag: u16, samples: &[i16]) -> Vec<u8> {

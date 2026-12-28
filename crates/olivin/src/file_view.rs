@@ -1,4 +1,4 @@
-//! The tab of a file that is no note and no whiteboard: a PDF, a picture, a WAV file that is played here, or a
+//! The tab of a file that is no note and no whiteboard: a PDF, a picture, an audio file that is played here, or a
 //! page with the name, the size and a button that opens the file in the app of the system.
 //! Contract: `docs/contracts.md`, "a tab for a picture and for any other file".
 
@@ -22,15 +22,16 @@ use super::wav_controls::WavControls;
 use super::{TabKind, Workspace};
 use crate::large_picture::{self, SIDE};
 use crate::named;
+use crate::wav_player::{Decoded, decode_audio};
 
 /// The space around a picture that is fitted to its tab.
 const MARGIN: f32 = 16.;
 const ENDINGS: [&str; 8] = ["avif", "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"];
 const CANNOT_SHOW: &str = "Cannot show this picture";
 pub(super) const CANNOT_READ: &str = "Cannot read this file";
-/// A WAV file larger than this is not read: the player holds 64 MB of samples.
+/// An audio file larger than this is not read: the player holds 64 MB of samples.
 const MAX_WAV_BYTES: u64 = 65 << 20;
-const TOO_LARGE: &str = "This WAV file is too large to play";
+const TOO_LARGE: &str = "This audio file is too large to play";
 
 /// Whether the ending of `path` is one of a picture.
 pub(crate) fn is_picture(path: &VaultPath) -> bool {
@@ -41,9 +42,9 @@ pub(crate) fn is_pdf(path: &VaultPath) -> bool {
     path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
 }
 
-/// Whether `path` is a WAV file, which is played in its tab.
-pub(crate) fn is_wav(path: &VaultPath) -> bool {
-    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
+/// Whether `path` is an audio file, which is played in its tab.
+pub(crate) fn is_audio(path: &VaultPath) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wav") || ext.eq_ignore_ascii_case("flac"))
 }
 
 /// Whether Olivine has its own view for this file type.
@@ -52,7 +53,7 @@ pub(crate) fn opens_in_app(path: &VaultPath) -> bool {
         || super::base_tab::is_base(path)
         || is_picture(path)
         || is_pdf(path)
-        || is_wav(path)
+        || is_audio(path)
         || is_epub(path)
         || olivin_widgets::is_widget(path)
 }
@@ -97,7 +98,7 @@ enum Content<P = gpui::Entity<PdfView>, W = gpui::Entity<WavControls>> {
     Epub(Option<Box<olivin_epub::Book>>),
     EpubError(String),
     Picture(Picture),
-    /// A WAV file: its bytes while it is read, and the controls that play it once the tab shows it.
+    /// An audio file: its decoded samples while it loads, and the controls that play it once the tab shows it.
     Wav(W),
     /// The page of a file: the line of a fault, when there is one.
     Page(Option<&'static str>),
@@ -105,7 +106,7 @@ enum Content<P = gpui::Entity<PdfView>, W = gpui::Entity<WavControls>> {
 
 struct Loaded {
     size: u64,
-    content: Content<Vec<u8>, Vec<u8>>,
+    content: Content<Vec<u8>, Result<Decoded, String>>,
 }
 
 /// Reads `path` for the view. Runs off the main thread.
@@ -126,12 +127,12 @@ fn load(root: &Path, path: &VaultPath, decode_with: impl FnOnce(Image) -> Option
             Err(_) => page(size, Some(CANNOT_READ)),
         };
     }
-    if is_wav(path) && size > MAX_WAV_BYTES {
+    if is_audio(path) && size > MAX_WAV_BYTES {
         return page(size, Some(TOO_LARGE));
     }
-    if is_wav(path) {
+    if is_audio(path) {
         return match Vault::open(root).and_then(|vault| vault.read_bytes(path)) {
-            Ok(bytes) => Loaded { size, content: Content::Wav(bytes) },
+            Ok(bytes) => Loaded { size, content: Content::Wav(decode_audio(&bytes)) },
             Err(_) => page(size, Some(CANNOT_READ)),
         };
     }
@@ -148,9 +149,9 @@ fn load(root: &Path, path: &VaultPath, decode_with: impl FnOnce(Image) -> Option
     }
 }
 
-/// The controls that play the WAV file of `bytes`, made in the thread of the window.
-fn controls(bytes: &[u8], cx: &mut Context<FileView>) -> gpui::Entity<WavControls> {
-    cx.new(|_| WavControls::new(bytes))
+/// The controls that play the decoded audio, made in the thread of the window.
+fn controls(audio: Result<Decoded, String>, cx: &mut Context<FileView>) -> gpui::Entity<WavControls> {
+    cx.new(|_| WavControls::new(audio))
 }
 
 /// Reads a file for a whiteboard card as for a file tab.
@@ -471,7 +472,7 @@ impl FileView {
                         Content::EpubError(error) => Content::EpubError(error),
                         Content::Loading => Content::Loading,
                         Content::Picture(picture) => Content::Picture(picture),
-                        Content::Wav(bytes) => Content::Wav(controls(&bytes, cx)),
+                        Content::Wav(audio) => Content::Wav(controls(audio, cx)),
                         Content::Page(error) => Content::Page(error),
                     };
                     cx.notify();
@@ -529,7 +530,7 @@ impl FileView {
         }
     }
 
-    /// Silences the note of a WAV tab that is read again or shows another file.
+    /// Silences the note of an audio tab that is read again or shows another file.
     fn stop_sound(&mut self, cx: &mut Context<Self>) {
         if let Content::Wav(sound) = &self.content {
             let sound = sound.clone();
@@ -649,7 +650,7 @@ impl FileView {
             .on_click(cx.listener(|this, _, _, cx| this.open_default(cx)))
     }
 
-    /// The tab of a WAV file: the controls of its player, with the button that opens the file in another app.
+    /// The tab of an audio file: the controls of its player, with the button that opens the file in another app.
     fn wav(&self, sound: &gpui::Entity<WavControls>, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = theme(cx).clone();
         let line = |key: &'static str, text: String| {
@@ -837,16 +838,16 @@ mod tests {
     }
 
     #[test]
-    fn a_wave_file_is_shown_in_the_app_and_another_sound_is_not() {
-        for name in ["a.wav", "a.WAV", "a.Wav"] {
+    fn supported_audio_files_open_in_the_app() {
+        for name in ["a.wav", "a.WAV", "a.Wav", "a.flac", "a.FLAC"] {
             assert!(opens_in_app(&VaultPath::new(name).unwrap()), "{name}");
         }
-        for name in ["a.mp3", "a.ogg", "a.flac", "a.m4a", "wav"] {
+        for name in ["a.mp3", "a.ogg", "a.m4a", "wav"] {
             assert!(!opens_in_app(&VaultPath::new(name).unwrap()), "{name}");
         }
     }
 
-    /// The bytes of a WAV file of `samples`: one channel, 8 kHz, 16 bits, as the recorder writes it.
+    /// The bytes of an audio file of `samples`: one channel, 8 kHz, 16 bits, as the recorder writes it.
     fn wave(samples: &[i16]) -> Vec<u8> {
         let samples: Vec<u8> = samples.iter().flat_map(|sample| sample.to_le_bytes()).collect();
         let mut bytes = Vec::new();
@@ -875,9 +876,18 @@ mod tests {
         let loaded = load(dir.path(), &path, |_| panic!("a sound is no picture"));
         assert_eq!(loaded.size, bytes.len() as u64);
         match loaded.content {
-            Content::Wav(read) => assert_eq!(read, bytes),
+            Content::Wav(read) => assert!(read.is_ok(), "{read:?}"),
             _ => panic!("the file is not read as a wave"),
         }
+    }
+
+    #[test]
+    fn a_flac_tab_decodes_its_file_before_showing_controls() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = VaultPath::new("impulse.flac").unwrap();
+        std::fs::write(path.to_fs(dir.path()), crate::wav_player::FLAC_IMPULSE).unwrap();
+        let loaded = load(dir.path(), &path, |_| panic!("unexpected image decoder"));
+        assert!(matches!(loaded.content, Content::Wav(Ok(_))));
     }
 
     #[test]

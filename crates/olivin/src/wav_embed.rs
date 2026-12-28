@@ -1,6 +1,6 @@
-//! WAV files inside a note: `![[beep.wav]]`. Contract: `docs/contracts.md`.
+//! Audio files inside a note: `![[beep.wav]]`. Contract: `docs/contracts.md`.
 //!
-//! The bytes are read away from the window, then the embed shows the same [`WavControls`] a WAV file tab
+//! The bytes are read away from the window, then the embed shows the same [`WavControls`] an audio file tab
 //! shows: one player and one look, wherever a note is. Nothing plays until the button is pressed, a note
 //! pauses while the tab it is written in is not the one shown, and an embed that is replaced or dropped
 //! silences its note.
@@ -15,21 +15,22 @@ use olivin_ui::{FONT_UI_SMALL, IconName, RADIUS_M, icon, theme};
 use olivin_vault::Vault;
 
 use super::Workspace;
-use super::file_view::is_wav;
+use super::file_view::is_audio;
 use super::wav_controls::{Gate, WavControls};
 use crate::named;
+use crate::wav_player::{Decoded, decode_audio};
 
 #[cfg(test)]
 use super::wav_controls::Sound;
 
 /// How tall the embed asks the editor to make it.
 const LEAST_HEIGHT: f32 = 112.;
-/// How many bytes of a WAV file are read: just over the largest data chunk the player takes.
+/// How many bytes of an audio file are read: just over the largest data chunk the player takes.
 const MAX_BYTES: u64 = 65 << 20;
-/// What a WAV file too large to play says in place of its controls.
-const TOO_LARGE: &str = "This WAV file is too large to play";
+/// What an audio file too large to play says in place of its controls.
+const TOO_LARGE: &str = "This audio file is too large to play";
 
-/// A WAV file a note shows: its name, and the controls of its note once the bytes are here.
+/// An audio file a note shows: its name, and the controls of its note once the bytes are here.
 pub(super) struct WavEmbed {
     name: String,
     playback: Playback,
@@ -46,7 +47,7 @@ enum Playback {
 }
 
 impl WavEmbed {
-    /// A WAV file of `name` whose bytes are still being read.
+    /// An audio file of `name` whose bytes are still being read.
     pub(super) fn reading(name: String) -> Self {
         Self { name, playback: Playback::Reading, job: 0 }
     }
@@ -56,11 +57,11 @@ impl WavEmbed {
         self.job += 1;
         let job = self.job;
         cx.spawn(async move |this, cx| {
-            let bytes = cx.background_executor().spawn(async move { read(&root, &path) }).await;
+            let audio = cx.background_executor().spawn(async move { read(&root, &path) }).await;
             this.update(cx, |this, cx| {
                 if this.job == job {
-                    this.playback = match bytes {
-                        Ok(bytes) => Playback::Ready(controls(&bytes, gate, cx)),
+                    this.playback = match audio {
+                        Ok(audio) => Playback::Ready(controls(audio, gate, cx)),
                         Err(trouble) => Playback::Failed(trouble),
                     };
                     cx.notify();
@@ -137,7 +138,7 @@ impl Render for WavEmbed {
 }
 
 impl Workspace {
-    /// The WAV files a note shows in place of their name.
+    /// The audio files a note shows in place of their name.
     ///
     /// Only a link the note writes as a plain file is a note of its own: a heading, or a picture, stays as it is.
     pub(super) fn refresh_wav_embeds(&self, index: usize, embeds: &mut [(Link, Embed)], cx: &mut Context<Self>) {
@@ -151,7 +152,7 @@ impl Workspace {
                 continue;
             }
             let Some(path) =
-                self.session.index().resolve(link.target.trim(), &from).filter(|path| is_wav(path)).cloned()
+                self.session.index().resolve(link.target.trim(), &from).filter(|path| is_audio(path)).cloned()
             else {
                 continue;
             };
@@ -171,8 +172,8 @@ impl Workspace {
     }
 }
 
-/// The bytes of the WAV file at `path`, or why they cannot be played.
-fn read(root: &Path, path: &VaultPath) -> Result<Vec<u8>, String> {
+/// The decoded audio at `path`, or why it cannot be played.
+fn read(root: &Path, path: &VaultPath) -> Result<Decoded, String> {
     if let Ok(metadata) = path.to_fs(root).metadata()
         && metadata.len() > MAX_BYTES
     {
@@ -180,12 +181,13 @@ fn read(root: &Path, path: &VaultPath) -> Result<Vec<u8>, String> {
     }
     Vault::open(root)
         .and_then(|vault| vault.read_bytes(path))
-        .map_err(|error| format!("this WAV file cannot be read: {error}"))
+        .map_err(|error| format!("this audio file cannot be read: {error}"))
+        .and_then(|bytes| decode_audio(&bytes))
 }
 
-/// The controls of `bytes`, hidden while `gate` says so.
-fn controls(bytes: &[u8], gate: Gate, cx: &mut Context<WavEmbed>) -> Entity<WavControls> {
-    let controls = cx.new(|_| WavControls::new(bytes));
+/// The controls of decoded audio, hidden while `gate` says so.
+fn controls(audio: Decoded, gate: Gate, cx: &mut Context<WavEmbed>) -> Entity<WavControls> {
+    let controls = cx.new(|_| WavControls::new(Ok(audio)));
     controls.update(cx, |controls, _| controls.pause_when(gate));
     controls
 }
