@@ -2,6 +2,7 @@
 //! `\DeclareMathOperator` hold from where they stand to the end of the note. Rules:
 //! <https://docs.mathjax.org/en/latest/input/tex/macros.html>.
 
+mod physics;
 mod symbols;
 
 use std::collections::HashMap;
@@ -184,7 +185,7 @@ impl Macros {
             at = start + len + used;
         }
         out.push_str(work.get(at..).unwrap_or_default());
-        Ok(out)
+        physics::expand(&out)
     }
 
     fn newcommand(&mut self, command: &str, text: &str) -> Result<usize, String> {
