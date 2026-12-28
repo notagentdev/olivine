@@ -260,6 +260,7 @@ fn known_command_ids_and_default_keys_are_unique() {
         "workspace:move-tab-left",
         "workspace:focus-group-right",
         "workspace:focus-group-left",
+        "file:export-pdf",
         "slides:start",
         "workspaces:manage",
         "workspace:split-down",

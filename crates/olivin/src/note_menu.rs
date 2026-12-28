@@ -67,6 +67,7 @@ const PARTS: [&[(&str, &str)]; 5] = [
         ("editor:open-search", "Find in note"),
     ],
     &[
+        ("file:export-pdf", "Export to PDF"),
         ("file:copy-path", "Copy path"),
         ("file:copy-full-path", "Copy full path"),
         ("file:open-default-app", "Open in default app"),

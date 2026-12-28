@@ -139,6 +139,7 @@ commands! {
     MoveTabLeft, "workspace:move-tab-left", "Move tab to the group on the left", None;
     FocusGroupRight, "workspace:focus-group-right", "Focus the group on the right", None;
     FocusGroupLeft, "workspace:focus-group-left", "Focus the group on the left", None;
+    ExportNotePdf, "file:export-pdf", "Export to PDF", None;
     StartPresentation, "slides:start", "Start presentation", None;
     ManageLayouts, "workspaces:manage", "Manage layouts", None;
     ResetPanels, "app:reset-panels", "Reset panel layout", None;

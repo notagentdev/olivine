@@ -85,6 +85,8 @@ mod kanban_hooks;
 pub(crate) mod kanban_tab;
 #[path = "layouts.rs"]
 mod layouts;
+#[path = "note_export.rs"]
+mod note_export;
 #[path = "note_menu.rs"]
 pub(crate) mod note_menu;
 #[path = "pdf_hooks.rs"]
@@ -691,6 +693,7 @@ pub struct Workspace {
     /// The clashes between a note and its file that the user has not settled yet.
     conflict: conflict::Conflict,
     slides: Option<slides::Slides>,
+    pdf_export: Option<note_export::Export>,
     /// The folds of the notes, kept with the vault.
     folds: folds::Folds,
     /// The widths of table columns, kept with the vault.
@@ -857,6 +860,7 @@ impl Workspace {
             background_widgets: widget_background::Background::default(),
             library: widgets_panel::Library::default(),
             slides: None,
+            pdf_export: None,
             epub: epub_tab::Positions::load(session.vault(), cx),
             folds: folds::Folds::load(session.vault().root(), "folds.json"),
             tables: folds::Folds::load(session.vault().root(), folds::table_widths::FILE),
@@ -2975,6 +2979,7 @@ impl Workspace {
         let dialog = self.toolbar.dialog.take();
         let switcher = self.switcher.take();
         let layouts = self.layouts.picker.take();
+        let pdf_export = self.pdf_export.take();
         let property_rename = self.property_rename.dialog.take();
         let tag_rename = self.tag_rename.dialog.take();
         let move_file = self.move_file.take();
@@ -2994,6 +2999,7 @@ impl Workspace {
             && dialog.is_none()
             && switcher.is_none()
             && layouts.is_none()
+            && pdf_export.is_none()
             && property_rename.is_none()
             && tag_rename.is_none()
             && move_file.is_none()
@@ -4522,6 +4528,7 @@ impl Workspace {
             .or_else(|| self.close_question.clone().map(IntoElement::into_any_element))
             .or_else(|| self.web_history_view.clone().map(IntoElement::into_any_element))
             .or_else(|| self.git.modal())
+            .or_else(|| self.pdf_export_dialog(cx))
             .or_else(|| self.toolbar_dialog(cx));
         let widths = self.layout_groups(window);
         let (header, ribbon, centre) = (
@@ -4577,6 +4584,7 @@ impl Workspace {
             self.settings_view.is_none()
                 && self.recovery.view.is_none()
                 && self.layouts.picker.is_none()
+                && self.pdf_export.is_none()
                 && self.property_rename.dialog.is_none()
                 && self.tag_rename.dialog.is_none()
                 && self.move_file.is_none()
@@ -4746,6 +4754,7 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &crate::commands::actions::About, window, cx| {
             this.open_about(window, cx);
         }))
+        .on_action(cx.listener(|this, _: &keys::ExportNotePdf, window, cx| this.begin_pdf_export(window, cx)))
         .on_action(cx.listener(|this, _: &keys::StartPresentation, window, cx| {
             this.start_slides(this.active_note(), window, cx);
         }))

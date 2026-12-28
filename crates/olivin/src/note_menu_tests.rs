@@ -1,7 +1,7 @@
 use gpui::{Entity, TestAppContext};
 
 /// The rows of the menu of a note, from the top down, between the lines.
-const ROWS: [(&str, &str); 17] = [
+const ROWS: [(&str, &str); 18] = [
     ("workspace:split-right", "Split right"),
     ("workspace:split-down", "Split down"),
     ("file:rename", "Rename file"),
@@ -13,6 +13,7 @@ const ROWS: [(&str, &str); 17] = [
     ("editor:copy-block-embed", "Copy embed of block"),
     ("editor:insert-template", "Insert template"),
     ("editor:open-search", "Find in note"),
+    ("file:export-pdf", "Export to PDF"),
     ("file:copy-path", "Copy path"),
     ("file:copy-full-path", "Copy full path"),
     ("file:open-default-app", "Open in default app"),
@@ -21,7 +22,7 @@ const ROWS: [(&str, &str); 17] = [
     ("file:delete", "Delete file"),
 ];
 /// The first row of every part after the first: a line stands above each of them.
-const PARTS: [usize; 4] = [2, 7, 11, 16];
+const PARTS: [usize; 4] = [2, 7, 11, 17];
 
 use crate::root::Launch;
 use crate::ui_tests::{
