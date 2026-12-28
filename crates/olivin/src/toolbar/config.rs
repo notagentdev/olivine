@@ -32,6 +32,8 @@ pub struct Config {
 pub struct Ai {
     pub enabled: bool,
     pub consent: bool,
+    #[serde(default)]
+    pub inline_after_pause: bool,
     pub format: String,
     pub endpoint: String,
     pub model: String,
@@ -56,6 +58,7 @@ impl Default for Ai {
         Self {
             enabled: false,
             consent: false,
+            inline_after_pause: false,
             format: "OpenAI".into(),
             endpoint: String::new(),
             model: String::new(),

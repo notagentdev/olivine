@@ -652,6 +652,13 @@ impl SettingsView {
                 |p, _| p.config.ai.consent = !p.config.ai.consent,
                 cx,
             )]))
+            .child(button_group(vec![self.toolbar_button(
+                "ai-inline-pause",
+                "Send up to 600 characters for suggestions after a typing pause",
+                ai.inline_after_pause,
+                |p, _| p.config.ai.inline_after_pause = !p.config.ai.inline_after_pause,
+                cx,
+            )]))
             .child("Service")
             .child(button_group(
                 toolbar::ai::FORMATS

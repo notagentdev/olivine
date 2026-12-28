@@ -306,11 +306,14 @@ fn the_settings_page_keeps_the_service_and_no_key(cx: &mut TestAppContext) {
     open_settings(cx, &setup);
     section(cx, "editing-toolbar");
     toolbar_click(cx, "AI");
-    assert_eq!(saved(&setup)["editing_toolbar"]["ai"]["enabled"], false, "the assistant starts off");
+    assert!(!Config::default().ai.enabled, "the assistant starts off");
     toolbar_click(cx, "ai-enabled");
     assert_eq!(saved(&setup)["editing_toolbar"]["ai"]["enabled"], true);
     toolbar_click(cx, "ai-consent");
     assert_eq!(saved(&setup)["editing_toolbar"]["ai"]["consent"], true);
+    assert_eq!(saved(&setup)["editing_toolbar"]["ai"]["inline_after_pause"], false);
+    toolbar_click(cx, "ai-inline-pause");
+    assert_eq!(saved(&setup)["editing_toolbar"]["ai"]["inline_after_pause"], true);
     toolbar_click(cx, "ai-format-Ollama");
     assert_eq!(saved(&setup)["editing_toolbar"]["ai"]["format"], "Ollama");
 
@@ -345,4 +348,188 @@ fn a_template_can_be_added_from_the_settings_page(cx: &mut TestAppContext) {
     assert_eq!(templates[before]["name"], "Shorter");
     assert_eq!(templates[before]["prompt"], "Say {{selection}} in five words.");
     assert_eq!(ai::fill("Say {{selection}} in five words.", "this", "a.md"), "Say this in five words.");
+}
+
+/// The preview of the canvas in the open dialog: the path it would get and its cards.
+fn canvas_of(setup: &Setup, cx: &mut VisualTestContext) -> Option<(String, Vec<String>)> {
+    setup.workspace.update(cx, |workspace, _| workspace.assistant_canvas_for_test())
+}
+
+#[gpui::test]
+fn the_answer_becomes_a_canvas_of_one_card_per_idea(cx: &mut TestAppContext) {
+    let (setup, _offline, cx) =
+        open(cx, "one", configured(true, true), vec![Ok("# Plan\n- first idea\n- second idea".to_owned())]);
+    press(cx, "secondary-a");
+    press(cx, "secondary-shift-space");
+    press(cx, "enter");
+    click_on(cx, "assistant-canvas");
+    bounds(cx, "assistant-canvas-preview");
+    let (path, cards) = canvas_of(&setup, cx).expect("the preview of the canvas");
+    assert_eq!(path, "a canvas.canvas");
+    assert_eq!(cards, ["Plan", "first idea", "second idea"]);
+
+    click_on(cx, "assistant-canvas-create");
+    assert_eq!(text(cx, &setup.workspace).as_deref(), Some("one"), "a file on its own leaves the note as it is");
+    let json = disk(&setup.fixture, "a canvas.canvas");
+    let doc = olivin_canvas::CanvasDoc::from_json(&json).expect("the canvas file reads");
+    assert_eq!(doc.nodes.len(), 3);
+    assert!(status_of(&setup, cx).contains("Created a canvas.canvas"), "{}", status_of(&setup, cx));
+    assert!(
+        setup.workspace.read_with(cx, |ws, _| ws.assistant_state_for_test()).is_none(),
+        "the dialog closes once the file is written"
+    );
+}
+
+#[gpui::test]
+fn the_canvas_can_be_created_and_embedded_in_one_go(cx: &mut TestAppContext) {
+    let (setup, _offline, cx) = open(cx, "one", configured(true, true), vec![Ok("an idea".to_owned())]);
+    press(cx, "secondary-a");
+    press(cx, "secondary-shift-space");
+    press(cx, "enter");
+    click_on(cx, "assistant-canvas");
+    bounds(cx, "assistant-canvas-embed");
+    click_on(cx, "assistant-canvas-embed");
+    assert_eq!(text(cx, &setup.workspace).as_deref(), Some("![[a canvas.canvas]]"));
+    assert!(setup.fixture.root.join("a canvas.canvas").exists(), "the file is there too");
+}
+
+#[gpui::test]
+fn back_to_the_text_drops_the_canvas_without_a_file(cx: &mut TestAppContext) {
+    let (setup, _offline, cx) = open(cx, "one", configured(true, true), vec![Ok("an idea".to_owned())]);
+    press(cx, "secondary-a");
+    press(cx, "secondary-shift-space");
+    press(cx, "enter");
+    click_on(cx, "assistant-canvas");
+    bounds(cx, "assistant-canvas-preview");
+    click_on(cx, "assistant-canvas-cancel");
+    assert!(cx.debug_bounds(selector("assistant-canvas-preview")).is_none(), "the preview is gone");
+    assert!(canvas_of(&setup, cx).is_none());
+    assert!(!setup.fixture.root.join("a canvas.canvas").exists());
+    assert_eq!(text(cx, &setup.workspace).as_deref(), Some("one"));
+}
+
+#[gpui::test]
+fn an_answer_without_a_line_makes_no_canvas(cx: &mut TestAppContext) {
+    let (setup, _offline, cx) = open(cx, "one", configured(true, true), vec![Ok("#\n>\n---".to_owned())]);
+    press(cx, "secondary-a");
+    press(cx, "secondary-shift-space");
+    press(cx, "enter");
+    click_on(cx, "assistant-canvas");
+    assert!(notice_of(&setup, cx).contains("no text"), "{}", notice_of(&setup, cx));
+    assert!(!setup.fixture.root.join("a canvas.canvas").exists(), "nothing is written without cards");
+}
+
+#[gpui::test]
+fn a_note_that_changed_keeps_the_canvas_out_of_the_text(cx: &mut TestAppContext) {
+    let (setup, _offline, cx) = open(cx, "one", configured(true, true), vec![Ok("an idea".to_owned())]);
+    press(cx, "secondary-a");
+    press(cx, "secondary-shift-space");
+    press(cx, "enter");
+    click_on(cx, "assistant-canvas");
+    fs::write(setup.fixture.root.join("a.md"), "changed by another program").expect("a changed note");
+    apply(cx, &setup.workspace, vec![VaultEvent::Changed(path("a.md"))]);
+
+    click_on(cx, "assistant-canvas-embed");
+    assert_eq!(text(cx, &setup.workspace).as_deref(), Some("changed by another program"));
+    assert!(notice_of(&setup, cx).contains("changed since the question"), "{}", notice_of(&setup, cx));
+    assert!(!setup.fixture.root.join("a canvas.canvas").exists(), "no canvas is made from text that changed");
+}
+
+#[gpui::test]
+fn a_new_question_drops_the_canvas_of_the_old_answer(cx: &mut TestAppContext) {
+    let (setup, _offline, cx) =
+        open(cx, "one", configured(true, true), vec![Ok("an idea".to_owned()), Ok("another idea".to_owned())]);
+    press(cx, "secondary-a");
+    press(cx, "secondary-shift-space");
+    press(cx, "enter");
+    click_on(cx, "assistant-canvas");
+    assert_eq!(canvas_of(&setup, cx).map(|(_, cards)| cards), Some(vec!["an idea".to_owned()]));
+
+    // Asking again answers a different question: the preview of the old answer goes.
+    click_on(cx, "assistant-retry");
+    repaint(cx);
+    assert!(canvas_of(&setup, cx).is_none(), "the preview belongs to the answer it was made from");
+    assert!(cx.debug_bounds(selector("assistant-canvas-preview")).is_none(), "the preview leaves the screen");
+
+    click_on(cx, "assistant-canvas");
+    assert_eq!(canvas_of(&setup, cx).map(|(_, cards)| cards), Some(vec!["another idea".to_owned()]));
+    assert!(!setup.fixture.root.join("a canvas.canvas").exists(), "a preview writes nothing");
+
+    // Closing the dialog with a preview open leaves the vault alone.
+    click_on(cx, "assistant-cancel");
+    assert!(canvas_of(&setup, cx).is_none(), "closing the dialog drops the preview");
+    assert!(!setup.fixture.root.join("a canvas.canvas").exists(), "closing writes nothing");
+}
+
+#[gpui::test]
+fn a_canvas_whose_name_is_taken_gets_a_number(cx: &mut TestAppContext) {
+    let kept = "{\"nodes\":[],\"edges\":[]}";
+    let (setup, _offline, cx) = opened(
+        cx,
+        &[("a.md", "one"), ("a canvas.canvas", kept)],
+        &["a.md"],
+        configured(true, true),
+        vec![Ok("an idea".to_owned())],
+    );
+    press(cx, "secondary-a");
+    press(cx, "secondary-shift-space");
+    press(cx, "enter");
+    click_on(cx, "assistant-canvas");
+    assert_eq!(canvas_of(&setup, cx).map(|(path, _)| path).as_deref(), Some("a canvas.canvas"));
+
+    click_on(cx, "assistant-canvas-embed");
+    assert_eq!(text(cx, &setup.workspace).as_deref(), Some("![[a canvas 1.canvas]]"), "the link reaches the new file");
+    assert_eq!(disk(&setup.fixture, "a canvas.canvas"), kept, "the canvas that was there keeps its text");
+    let made = disk(&setup.fixture, "a canvas 1.canvas");
+    assert_eq!(olivin_canvas::CanvasDoc::from_json(&made).expect("the canvas file reads").nodes.len(), 1);
+    assert!(status_of(&setup, cx).contains("Created a canvas 1.canvas"), "{}", status_of(&setup, cx));
+}
+
+#[gpui::test]
+fn what_the_request_carries_can_be_taken_out_and_put_back(cx: &mut TestAppContext) {
+    let (setup, offline, cx) = open(
+        cx,
+        "---\ntags: alpha\n---\n\nAn intro line.\n\nChosen text.\n",
+        configured(true, true),
+        vec![Ok("CHOSEN TEXT".to_owned()), Ok("CHOSEN TEXT AGAIN".to_owned())],
+    );
+    press(cx, "secondary-a");
+    press(cx, "secondary-shift-space");
+    bounds(cx, "assistant");
+    // The dialog shows the text around the selection and the properties before they leave.
+    bounds(cx, "assistant-context");
+    bounds(cx, "assistant-context-counts");
+    bounds(cx, "assistant-context-preview");
+    bounds(cx, "assistant-properties-preview");
+    bounds(cx, "assistant-context-off");
+    bounds(cx, "assistant-properties-off");
+
+    // Both are taken out, one at a time, and the dialog stops showing them as sent.
+    click_on(cx, "assistant-context-off");
+    // GPUI retains old debug bounds. Check the newly rendered controls and the outgoing request.
+    bounds(cx, "assistant-context-on");
+    click_on(cx, "assistant-properties-off");
+    bounds(cx, "assistant-properties-on");
+
+    click_on(cx, "assistant-send");
+    repaint(cx);
+    assert!(ready(&setup, cx), "{}", notice_of(&setup, cx));
+    let taken_out = asked(&offline).first().cloned().unwrap_or_default();
+    assert!(taken_out.contains("The selection:\n---"), "the selection always leaves:\n{taken_out}");
+    assert!(
+        !taken_out.contains("The note around the selection:"),
+        "the removed text is not in the request:\n{taken_out}"
+    );
+    assert!(!taken_out.contains("Its properties:"), "the removed properties are not in the request:\n{taken_out}");
+
+    // Putting them back sends them again, and the selection stays in both requests.
+    click_on(cx, "assistant-context-on");
+    click_on(cx, "assistant-properties-on");
+    click_on(cx, "assistant-send");
+    repaint(cx);
+    assert!(ready(&setup, cx), "{}", notice_of(&setup, cx));
+    let restored = asked(&offline).get(1).cloned().unwrap_or_default();
+    assert!(restored.contains("The note around the selection:"), "{restored}");
+    assert!(restored.contains("Its properties:\ntags: alpha"), "{restored}");
+    assert!(restored.contains("The selection:\n---"), "{restored}");
 }

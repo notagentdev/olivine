@@ -68,13 +68,6 @@ mod empty_tab;
 mod epub_tab;
 #[path = "file_view.rs"]
 pub(crate) mod file_view;
-#[path = "wav_controls.rs"]
-pub(crate) mod wav_controls;
-#[cfg(test)]
-#[path = "wav_controls_tests.rs"]
-mod wav_controls_tests;
-#[path = "wav_embed.rs"]
-mod wav_embed;
 #[path = "git.rs"]
 pub(crate) mod git;
 #[cfg(test)]
@@ -144,6 +137,13 @@ mod unique;
 mod unlinked;
 #[path = "vim_host.rs"]
 mod vim_host;
+#[path = "wav_controls.rs"]
+pub(crate) mod wav_controls;
+#[cfg(test)]
+#[path = "wav_controls_tests.rs"]
+mod wav_controls_tests;
+#[path = "wav_embed.rs"]
+mod wav_embed;
 #[path = "web_downloads.rs"]
 mod web_downloads;
 #[path = "web_history_view.rs"]
@@ -4702,7 +4702,7 @@ impl Workspace {
                 && self.about.is_none()
                 && self.web_history_view.is_none()
                 && self.toolbar.dialog.is_none()
-                && self.toolbar.assistant.dialog.is_none()
+                && !self.toolbar.assistant.is_open()
                 && self.board_picker.is_none(),
             |this| this.key_context(keys::CONTEXT),
         )
@@ -4715,6 +4715,9 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &keys::ImportNotes, window, cx| this.import_notes(window, cx)))
         .on_action(cx.listener(|this, _: &keys::DockNote, window, cx| this.dock_note(window, cx)))
         .on_action(cx.listener(|this, _: &keys::AiAssistant, window, cx| this.assistant_open("custom", window, cx)))
+        .on_action(cx.listener(|this, _: &keys::AiBoardCard, window, cx| this.assistant_board(false, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::AiBoardWhole, window, cx| this.assistant_board(true, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::InlineCompletion, _, cx| this.inline_now(cx)))
         .on_action(cx.listener(|this, _: &keys::AiImprove, window, cx| this.assistant_open("improve", window, cx)))
         .on_action(cx.listener(|this, _: &keys::AiTest, _, cx| this.assistant_test(cx)))
         .on_action(cx.listener(|this, _: &keys::CloseTab, window, cx| {

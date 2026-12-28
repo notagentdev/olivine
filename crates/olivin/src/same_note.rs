@@ -201,6 +201,9 @@ impl Workspace {
             }
         }
         self.edited(index, cx);
+        if self.active == Some(index) && self.toolbar.config.ai.inline_after_pause {
+            self.inline_typed(cx);
+        }
     }
 
     pub(super) fn has_other_copy(&self, index: usize) -> bool {

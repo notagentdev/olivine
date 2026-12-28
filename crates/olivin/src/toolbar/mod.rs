@@ -5,6 +5,7 @@ mod config;
 #[cfg(test)]
 mod config_tests;
 mod dialogs;
+mod inline_completion;
 mod surface;
 #[cfg(test)]
 mod tests;
@@ -21,6 +22,7 @@ pub(super) struct State {
     workspace: bool,
     pub dialog: Option<dialogs::Dialog>,
     pub assistant: assistant::Assistant,
+    pub inline: inline_completion::Inline,
     menu: Option<surface::Menu>,
     areas: Rc<std::cell::RefCell<HashMap<GroupId, gpui::Bounds<Pixels>>>>,
     revealed: bool,

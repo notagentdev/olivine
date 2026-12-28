@@ -325,3 +325,11 @@ fn an_old_settings_file_without_the_assistant_still_loads() {
     assert!(!loaded.ai.enabled);
     assert!(loaded.valid());
 }
+
+#[test]
+fn the_surrounding_text_does_not_repeat_excluded_properties() {
+    let source = "\u{feff}---\r\nprivate: hidden\r\n---\r\nbefore chosen after";
+    let at = source.find("chosen").unwrap();
+    let snapshot = Snapshot::capture(&olivin_core::VaultPath::new("note.md").unwrap(), source, at..at + 6).unwrap();
+    assert_eq!(snapshot.context, "before chosen after");
+}

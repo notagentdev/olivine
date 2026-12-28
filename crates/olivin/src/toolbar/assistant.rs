@@ -12,6 +12,12 @@ use serde_json::Value;
 #[cfg(test)]
 use std::collections::VecDeque;
 
+pub(crate) mod board;
+#[cfg(test)]
+mod board_tests;
+pub(crate) mod canvas;
+pub(crate) mod context;
+
 /// Where the answer comes from: a real service, or a fake one in tests.
 #[derive(Clone, Default)]
 pub(crate) enum Transport {
@@ -30,6 +36,8 @@ pub(crate) struct Offline {
 #[derive(Default)]
 pub(crate) struct Assistant {
     pub dialog: Option<Dialog>,
+    /// The dialog of the assistant on a whiteboard, when it is open.
+    board: Option<board::Dialog>,
     pub transport: Transport,
     busy: bool,
     generation: u64,
@@ -50,6 +58,10 @@ pub(crate) struct Dialog {
     pub note: String,
     pub properties: Vec<(String, String)>,
     pub result: Option<Entity<Editor>>,
+    /// The canvas the answer becomes, once the user previewed it.
+    pub canvas: Option<canvas::Preview>,
+    /// Which parts of the request besides the selection the user keeps sending.
+    pub send: context::Parts,
     /// The answer as text, for the clipboard and for the note.
     pub text: String,
     pub status: String,
@@ -59,11 +71,19 @@ pub(crate) struct Dialog {
 }
 
 impl Assistant {
-    pub(in crate::workspace) fn close(&mut self) -> Option<Dialog> {
-        let dialog = self.dialog.take()?;
+    pub(in crate::workspace) fn is_open(&self) -> bool {
+        self.dialog.is_some() || self.board.is_some()
+    }
+
+    pub(in crate::workspace) fn close(&mut self) -> Option<()> {
+        if !self.is_open() {
+            return None;
+        }
+        self.dialog = None;
+        self.board = None;
         self.generation = self.generation.wrapping_add(1);
         self.busy = false;
-        Some(dialog)
+        Some(())
     }
 }
 
@@ -105,6 +125,8 @@ impl Workspace {
         cx.observe(&prompt, |_, _, cx| cx.notify()).detach();
         window.focus(&prompt.focus_handle(cx));
         self.toolbar.assistant.close();
+        // One dialog at a time: the board one belongs to the board it was asked on.
+        self.toolbar.assistant.board = None;
         self.toolbar.assistant.dialog = Some(Dialog {
             action: name,
             prompt,
@@ -112,6 +134,8 @@ impl Workspace {
             note: path.as_str().to_owned(),
             properties: ai::properties(&text),
             result: None,
+            canvas: None,
+            send: context::Parts::default(),
             text: String::new(),
             status,
             failed,
@@ -121,6 +145,11 @@ impl Workspace {
     }
     /// Open the assistant from a menu or a command id such as `ai:improve`.
     pub(crate) fn assistant_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match id {
+            "ai:board-card" => return self.assistant_board(false, window, cx),
+            "ai:board-whole" => return self.assistant_board(true, window, cx),
+            _ => {}
+        }
         let Some(action) = ai::action_of_id(id) else { return };
         self.assistant_open(action.name, window, cx);
     }
@@ -151,12 +180,8 @@ impl Workspace {
         let Some(dialog) = self.toolbar.assistant.dialog.as_ref() else { return };
         let typed = dialog.prompt.read(cx).text().trim().to_owned();
         let instruction = if typed.is_empty() { ai::instruction(dialog.action).to_owned() } else { typed };
-        let ask = ai::Ask {
-            instruction: instruction.clone(),
-            note: dialog.note.clone(),
-            properties: dialog.properties.clone(),
-            snapshot: dialog.snapshot.clone(),
-        };
+        // The parts the user took out are not in the request at all, not hidden in it.
+        let ask = context::ask(instruction.clone(), dialog, dialog.send);
         ai::remember(&mut self.toolbar.config.ai.recent, &instruction);
         self.save_settings(cx);
         let transport = self.toolbar.assistant.transport.clone();
@@ -164,6 +189,8 @@ impl Workspace {
         let generation = self.toolbar.assistant.generation;
         self.toolbar.assistant.busy = true;
         if let Some(dialog) = self.toolbar.assistant.dialog.as_mut() {
+            // The canvas belongs to the answer of one question, not to the next one.
+            dialog.canvas = None;
             dialog.status = "Asking the service for an answer…".to_owned();
             dialog.failed = false;
         }
@@ -175,7 +202,7 @@ impl Workspace {
                 .build()
                 .map_err(|_| "The assistant could not start a request".to_owned())?;
             let key = ai::read_key(&endpoint);
-            runtime.block_on(complete(transport, config, key, user))
+            runtime.block_on(complete(transport, config, key, user, ai::SYSTEM))
         });
         cx.spawn(async move |this, cx| {
             let answer = work.await;
@@ -190,6 +217,8 @@ impl Workspace {
         }
         self.toolbar.assistant.busy = false;
         let Some(dialog) = self.toolbar.assistant.dialog.as_mut() else { return };
+        // Every answer replaces the canvas the previous one became.
+        dialog.canvas = None;
         match answer {
             Ok(reply) => {
                 let text = ai::clean(&reply);
@@ -237,7 +266,7 @@ impl Workspace {
     /// Put the answer in the note: in place of the selection, or below it.
     pub(crate) fn assistant_apply(&mut self, how: Apply, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dialog) = self.toolbar.assistant.dialog.as_ref() else { return };
-        if dialog.result.is_none() || dialog.text.is_empty() {
+        if self.toolbar.assistant.busy || dialog.result.is_none() || dialog.text.is_empty() {
             return;
         }
         let snapshot = dialog.snapshot.clone();
@@ -269,6 +298,106 @@ impl Workspace {
         };
         view.update(cx, |editor, cx| editor.edit(&edit, cx));
         self.dismiss_modal(window, cx);
+    }
+    /// Show the canvas the answer becomes, before anything is written.
+    pub(crate) fn assistant_canvas_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.toolbar.assistant.dialog.as_ref() else { return };
+        if self.toolbar.assistant.busy || dialog.result.is_none() || dialog.text.is_empty() {
+            self.notice("Ask the service for an answer first".to_owned(), true, cx);
+            return;
+        }
+        let answer = dialog.text.clone();
+        let note = dialog.snapshot.path.clone();
+        match canvas::Preview::of(&answer, &note) {
+            Ok(preview) => {
+                let status = format!("Previewing {} cards. Choose how to save the canvas.", preview.cards.len());
+                if let Some(dialog) = self.toolbar.assistant.dialog.as_mut() {
+                    dialog.canvas = Some(preview);
+                    dialog.status = status;
+                    dialog.failed = false;
+                }
+                cx.notify();
+            }
+            Err(error) => self.notice(error, true, cx),
+        }
+    }
+    /// Put the answer back in place of its canvas.
+    pub(crate) fn assistant_canvas_cancel(&mut self, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.toolbar.assistant.dialog.as_mut() {
+            dialog.canvas = None;
+            dialog.status.clear();
+        }
+        cx.notify();
+    }
+    /// Write the previewed canvas, and embed it into the note when asked.
+    pub(crate) fn assistant_canvas_create(&mut self, embed: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.toolbar.assistant.dialog.as_ref() else { return };
+        let Some(preview) = dialog.canvas.as_ref() else { return };
+        let snapshot = dialog.snapshot.clone();
+        let document = preview.document.clone();
+        let name = preview.name.clone();
+        let folder = preview.folder.clone();
+        // A file on its own needs no note; embedding needs one that still fits.
+        let view = if embed {
+            match self.canvas_view(&snapshot, cx) {
+                Ok(view) => Some(view),
+                Err(error) => return self.notice(error, true, cx),
+            }
+        } else {
+            None
+        };
+        let path = match canvas::create(self.session.vault(), folder.as_ref(), &name, &document) {
+            Ok(path) => path,
+            Err(error) => return self.notice(error, true, cx),
+        };
+        self.emit_file_event("file.created", &path);
+        match self.session.apply(&VaultEvent::Changed(path.clone())) {
+            Ok(change) => self.changed(change, cx),
+            Err(error) => {
+                let message = format!("Created {}, but the vault refused it: {error}", path.as_str());
+                self.dismiss_modal(window, cx);
+                self.report(message, cx);
+                return;
+            }
+        }
+        if let Some(view) = view {
+            // `changed` may have reloaded the note meanwhile: only text that still
+            // stands as it was asked about may receive the link.
+            if snapshot.stale(view.read(cx).text()) {
+                let message = format!("Created {}, but the note changed, so it is not embedded", path.as_str());
+                self.dismiss_modal(window, cx);
+                self.report(message, cx);
+                return;
+            }
+            let text = self.canvas_embed(&path, &snapshot.path);
+            let edit = Edit { range: snapshot.range.clone(), text };
+            view.update(cx, |editor, cx| editor.edit(&edit, cx));
+        }
+        self.dismiss_modal(window, cx);
+        self.report(format!("Created {}", path.as_str()), cx);
+    }
+    /// The note the answer came from, when it can still take the canvas.
+    fn canvas_view(&self, snapshot: &ai::Snapshot, cx: &App) -> Result<Entity<Editor>, String> {
+        let opened = self.tabs.iter().find(|tab| tab.path() == Some(&snapshot.path)).and_then(|tab| match &tab.kind {
+            TabKind::Note(view) => Some(view.clone()),
+            _ => None,
+        });
+        let Some(view) = opened else { return Err("The note of the answer is no longer open".to_owned()) };
+        if view.read(cx).mode() == Mode::Reading {
+            return Err("Leave the reading mode before the canvas is embedded".to_owned());
+        }
+        if snapshot.stale(view.read(cx).text()) {
+            return Err("The note changed since the question. Ask again for this text".to_owned());
+        }
+        Ok(view)
+    }
+    /// The link that embeds the canvas into the note.
+    ///
+    /// The index writes both the wikilink and the Markdown link, and it shortens the
+    /// target only when the short one still reaches this file and not a namesake.
+    fn canvas_embed(&self, path: &VaultPath, from: &VaultPath) -> String {
+        let link = olivin_index::NewLink { embed: true, ..self.new_link() };
+        self.session.index().link_markup(path, from, &link)
     }
     /// Copy the answer to the clipboard.
     pub(crate) fn assistant_copy(&mut self, cx: &mut Context<Self>) {
@@ -311,7 +440,7 @@ impl Workspace {
                 .build()
                 .map_err(|_| "The assistant could not start a request".to_owned())?;
             let key = ai::read_key(&endpoint);
-            runtime.block_on(complete(transport, config, key, "Reply with the single word OK.".to_owned()))
+            runtime.block_on(complete(transport, config, key, "Reply with the single word OK.".to_owned(), ai::SYSTEM))
         });
         cx.spawn(async move |this, cx| {
             let answer = work.await;
@@ -338,6 +467,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.toolbar.assistant.board.is_some() {
+            return self.assistant_board_key(event, window, cx);
+        }
         if self.toolbar.assistant.dialog.is_none() {
             return false;
         }
@@ -369,6 +501,9 @@ impl Workspace {
     }
     /// The dialog of the assistant, drawn over the document.
     pub(in crate::workspace) fn assistant_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some(panel) = self.assistant_board_panel(cx) {
+            return Some(panel);
+        }
         let dialog = self.toolbar.assistant.dialog.as_ref()?;
         let colors = theme(cx).clone();
         let config = &self.toolbar.config.ai;
@@ -422,10 +557,72 @@ impl Workspace {
             div().h(px(200.)).overflow_hidden().p_2().bg(colors.background).rounded(RADIUS_S).child(answer),
             "assistant-result",
         );
+        let sending = context::panel(dialog, cx);
         let status = named(
             div().text_size(FONT_UI_SMALLER).text_color(colors.text_muted).child(dialog.status.clone()),
             "assistant-status",
         );
+        let canvas = dialog.canvas.as_ref().map(|preview| {
+            let mut cards: Vec<AnyElement> = Vec::new();
+            for (index, card) in preview.cards.iter().enumerate() {
+                cards.push(
+                    named(
+                        div()
+                            .flex_none()
+                            .w(px(150.))
+                            .p_2()
+                            .text_size(FONT_UI_SMALLER)
+                            .text_color(colors.text_muted)
+                            .child(card.clone()),
+                        format!("assistant-canvas-card-{index}"),
+                    )
+                    .into_any_element(),
+                );
+            }
+            named(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_2()
+                    .bg(colors.background)
+                    .rounded(RADIUS_S)
+                    .child(named(
+                        div().text_size(FONT_UI_SMALLER).text_color(colors.text_faint).child(format!(
+                            "{} cards · {}",
+                            preview.cards.len(),
+                            preview.path()
+                        )),
+                        "assistant-canvas-name",
+                    ))
+                    .child(
+                        div()
+                            .id("assistant-canvas-scroll")
+                            .flex()
+                            .gap_2()
+                            .h(px(112.))
+                            .overflow_x_scroll()
+                            .children(cards),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(row("assistant-canvas-create", "Create the file", false, cx, |this, window, cx| {
+                                this.assistant_canvas_create(false, window, cx)
+                            }))
+                            .child(row("assistant-canvas-embed", "Create and embed", false, cx, |this, window, cx| {
+                                this.assistant_canvas_create(true, window, cx)
+                            }))
+                            .child(row("assistant-canvas-cancel", "Back to the text", false, cx, |this, _, cx| {
+                                this.assistant_canvas_cancel(cx)
+                            })),
+                    ),
+                "assistant-canvas-preview",
+            )
+            .into_any_element()
+        });
         let send = div().flex().items_center().gap_2().child(row(
             "assistant-send",
             "Ask the service",
@@ -433,6 +630,12 @@ impl Workspace {
             cx,
             |this, window, cx| this.assistant_send(window, cx),
         ));
+        let send =
+            send.when(dialog.result.is_some() && dialog.canvas.is_none() && !self.toolbar.assistant.busy, |line| {
+                line.child(row("assistant-canvas", "Turn into a canvas", false, cx, |this, _, cx| {
+                    this.assistant_canvas_preview(cx)
+                }))
+            });
         let buttons = div()
             .flex()
             .items_center()
@@ -487,9 +690,11 @@ impl Workspace {
                 )
                 .child(field("assistant-prompt", &dialog.prompt, &colors).flex_none().h(px(56.)))
                 .child(history)
+                .child(sending)
                 .children(consent)
                 .child(status)
-                .child(result)
+                .when(canvas.is_none(), |panel| panel.child(result))
+                .children(canvas)
                 .child(send)
                 .child(buttons),
             "assistant",
@@ -504,7 +709,13 @@ impl Workspace {
 }
 
 /// The question and the answer of one request, over the real network or the fake one.
-async fn complete(transport: Transport, config: Ai, key: Option<String>, user: String) -> Result<String, String> {
+pub(super) async fn complete(
+    transport: Transport,
+    config: Ai,
+    key: Option<String>,
+    user: String,
+    system: &'static str,
+) -> Result<String, String> {
     match transport {
         #[cfg(test)]
         Transport::Offline(state) => {
@@ -525,7 +736,7 @@ async fn complete(transport: Transport, config: Ai, key: Option<String>, user: S
                 &config.model,
                 config.temperature,
                 key.as_deref(),
-                ai::SYSTEM,
+                system,
                 &user,
             )?;
             let body = serde_json::to_string(&request.body)
@@ -597,5 +808,10 @@ impl Workspace {
     /// The prompt of the open dialog, as the user reads it.
     pub(crate) fn assistant_prompt_for_test(&self, cx: &App) -> Option<String> {
         self.toolbar.assistant.dialog.as_ref().map(|dialog| dialog.prompt.read(cx).text().to_owned())
+    }
+
+    /// The canvas preview of the open dialog: the path it would get and its cards.
+    pub(crate) fn assistant_canvas_for_test(&self) -> Option<(String, Vec<String>)> {
+        self.toolbar.assistant.dialog.as_ref()?.canvas.as_ref().map(|canvas| (canvas.path(), canvas.cards.clone()))
     }
 }

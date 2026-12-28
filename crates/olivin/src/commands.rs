@@ -51,6 +51,9 @@ commands! {
     ImportNotes, "file:import-notes", "Import notes…", None;
     DockNote, "view:dock-note", "Dock this note beside the document", None;
     AiAssistant, "ai:assistant", "AI writing assistant…", None;
+    AiBoardCard, "ai:board-card", "Ask AI about this card", None;
+    AiBoardWhole, "ai:board-whole", "Ask AI about this board", None;
+    InlineCompletion, "workspace:inline-completion", "Ask for the words after the caret", Some("secondary-j");
     AiImprove, "ai:improve", "AI: Improve the selection", Some("secondary-shift-space");
     AiTest, "ai:test", "AI: Test the connection", None;
     CreateBase, "bases:create", "Bases: Create new base", None;

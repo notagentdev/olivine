@@ -316,7 +316,21 @@ fn boundary_before(text: &str, at: usize) -> usize {
 }
 /// What surrounds the selection, for the model to keep its voice and its facts.
 fn around(text: &str, range: &Range<usize>) -> String {
-    let start = boundary_before(text, range.start.saturating_sub(CONTEXT));
+    // Metadata is offered separately. Omitting it must also remove it from nearby text.
+    let mut lines = text.split_inclusive('\n');
+    let body = if lines.next().is_some_and(|first| first.trim_start_matches('\u{feff}').trim() == "---") {
+        let mut offset = 0;
+        for (index, line) in text.split_inclusive('\n').enumerate() {
+            offset += line.len();
+            if index > 0 && matches!(line.trim(), "---" | "...") {
+                break;
+            }
+        }
+        offset
+    } else {
+        0
+    };
+    let start = boundary_before(text, range.start.saturating_sub(CONTEXT)).max(body);
     let end = boundary(text, range.end.saturating_add(CONTEXT));
     text.get(start..end).unwrap_or_default().trim().to_owned()
 }
