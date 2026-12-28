@@ -10,6 +10,9 @@ use olivin_tasks::{
     notes, time,
 };
 
+#[path = "task_mdbase.rs"]
+mod task_mdbase;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Operation {
     Priority(Priority),
@@ -31,6 +34,7 @@ pub(super) enum Operation {
     Export,
     Refresh,
     ArchiveDone,
+    CheckCollection,
 }
 
 impl Workspace {
@@ -40,6 +44,7 @@ impl Workspace {
             Operation::Export => return self.export_tasks(true, cx),
             Operation::Refresh => return self.refresh_feeds(cx),
             Operation::ArchiveDone => return self.archive_done_tasks(cx),
+            Operation::CheckCollection => return self.check_task_mdbase(cx),
             Operation::Search => {
                 let search = cx.new(|cx| Search::new(self, cx));
                 self.show_task_dialog(search, window, cx);

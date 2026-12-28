@@ -162,6 +162,7 @@ pub(crate) static COMMANDS: &[Command] = &[
     task_command!("refresh-ics","Refresh calendar subscriptions",Operation::Refresh),
     task_command!("timer","Start or stop task timer",Operation::Timer),
     task_command!("archive","Archive or restore task note",Operation::Archive),
+    task_command!("check-collection","Check TaskNotes collection",Operation::CheckCollection),
     task_command!("archive-done","Move done tasks to the archive",Operation::ArchiveDone),
     task_command!("status","Cycle task note status",Operation::Status),
     task_command!("note-priority","Cycle task note priority",Operation::NotePriority),
