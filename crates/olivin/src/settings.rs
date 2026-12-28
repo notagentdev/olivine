@@ -224,6 +224,22 @@ pub(crate) struct Settings {
     pub page_preview: bool,
     pub load_web_pictures: bool,
     pub web_viewer_links: bool,
+    /// Whether the web viewer keeps the pages it showed, by day, in the app's data folder.
+    pub web_history: bool,
+    /// Whether the app forgets every page the web viewer showed when it ends.
+    pub web_history_clear_end: bool,
+    /// The folder a page saved from the web viewer goes into; empty means the vault's root.
+    pub web_save_folder: String,
+    /// Ad blocking in the web viewer.
+    pub web_adblock: bool,
+    /// Filter lists beside EasyList and EasyPrivacy, one address a line.
+    pub web_adblock_lists: String,
+    /// The user's own filter rules, one a line.
+    pub web_adblock_rules: String,
+    /// Hosts whose pages keep their ads, one a line.
+    pub web_adblock_allowed: String,
+    /// Whether saving a page takes its pictures into the vault too.
+    pub web_save_pictures: bool,
     /// The hosts whose web pictures load while "Load pictures from the web" is off ("Always from <host>").
     pub web_picture_hosts: Vec<String>,
     /// The web pages a link card on a whiteboard shows at once ("Always show this page").
@@ -384,6 +400,14 @@ impl Default for Settings {
             page_preview: true,
             load_web_pictures: false,
             web_viewer_links: false,
+            web_history: true,
+            web_history_clear_end: false,
+            web_save_folder: String::new(),
+            web_save_pictures: false,
+            web_adblock: true,
+            web_adblock_lists: String::new(),
+            web_adblock_rules: String::new(),
+            web_adblock_allowed: String::new(),
             web_picture_hosts: Vec::new(),
             board_pages: Vec::new(),
             hotkeys: BTreeMap::new(),
@@ -519,6 +543,26 @@ pub(crate) fn from_json(json: &serde_json::Value, themes: &ThemeCatalog) -> Sett
         page_preview: json.get("page_preview").and_then(serde_json::Value::as_bool).unwrap_or(true),
         load_web_pictures: json.get("load_web_pictures").and_then(serde_json::Value::as_bool).unwrap_or(false),
         web_viewer_links: json.get("web_viewer_links").and_then(serde_json::Value::as_bool).unwrap_or(false),
+        web_history: json.get("web_history").and_then(serde_json::Value::as_bool).unwrap_or(true),
+        web_history_clear_end: json.get("web_history_clear_end").and_then(serde_json::Value::as_bool).unwrap_or(false),
+        web_save_folder: json.get("web_save_folder").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned(),
+        web_save_pictures: json.get("web_save_pictures").and_then(serde_json::Value::as_bool).unwrap_or(false),
+        web_adblock: json.get("web_adblock").and_then(serde_json::Value::as_bool).unwrap_or(true),
+        web_adblock_lists: json
+            .get("web_adblock_lists")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        web_adblock_rules: json
+            .get("web_adblock_rules")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        web_adblock_allowed: json
+            .get("web_adblock_allowed")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
         web_picture_hosts: json
             .get("web_picture_hosts")
             .and_then(serde_json::Value::as_array)
@@ -735,6 +779,14 @@ pub(crate) fn to_json(settings: &Settings) -> serde_json::Value {
         fields.insert("search_office".into(), search.office.into());
         fields.insert("search_images".into(), search.images.into());
         fields.insert("window_frame".into(), window_frame_name(settings.window_frame).into());
+        fields.insert("web_history".into(), settings.web_history.into());
+        fields.insert("web_history_clear_end".into(), settings.web_history_clear_end.into());
+        fields.insert("web_save_folder".into(), settings.web_save_folder.clone().into());
+        fields.insert("web_save_pictures".into(), settings.web_save_pictures.into());
+        fields.insert("web_adblock".into(), settings.web_adblock.into());
+        fields.insert("web_adblock_lists".into(), settings.web_adblock_lists.clone().into());
+        fields.insert("web_adblock_rules".into(), settings.web_adblock_rules.clone().into());
+        fields.insert("web_adblock_allowed".into(), settings.web_adblock_allowed.clone().into());
         fields.insert("web_picture_hosts".into(), serde_json::json!(settings.web_picture_hosts));
         fields.insert("board_pages".into(), serde_json::json!(settings.board_pages));
         fields.insert("kanban".into(), settings.kanban.clone().into());

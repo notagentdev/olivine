@@ -81,6 +81,8 @@ mod modal;
 pub(crate) mod settings;
 pub(crate) mod settings_view;
 mod suggest;
+pub(crate) mod web_adblock;
+pub(crate) mod web_history;
 
 pub use session::{Change, FileMatch, Renamed, Session, SessionError};
 pub use tree::{Row, Tree};
@@ -95,6 +97,8 @@ pub fn init(cx: &mut App) {
     properties::init(cx);
     workspace::inline_title::init(cx);
     workspace::recovery::init(cx);
+    web_history::init(cx);
+    web_adblock::init(cx);
 }
 
 #[cfg(test)]

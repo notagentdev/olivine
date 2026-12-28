@@ -2,6 +2,7 @@
 //! Contract: `docs/contracts.md`, "Stage 6: Bases and the web viewer".
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -9,8 +10,10 @@ use async_channel::Sender;
 use gpui::{Bounds, Context, EventEmitter, IntoElement, Pixels, Render, RenderImage, Task, Window};
 use serde_json::Value;
 
+pub mod adblock;
 #[cfg(feature = "test-support")]
 mod answering;
+pub mod article;
 pub mod automation;
 #[cfg(any(test, target_os = "macos", target_os = "windows"))]
 mod events;
@@ -20,12 +23,25 @@ mod native;
 #[path = "unsupported.rs"]
 mod native;
 mod page;
+pub mod proxy;
 mod widget;
 
+use adblock::{Blocker, Stopped};
 use page::{NativeHost, Page};
 pub use widget::WidgetFrame;
 
 const BLANK: &str = "about:blank";
+const SOURCE: &str = "({url: location.href, html: document.documentElement.outerHTML})";
+const SELECTION: &str = "({url: location.href, text: window.getSelection ? window.getSelection().toString() : ''})";
+#[cfg(feature = "test-support")]
+mod stand_in;
+
+/// The HTML of a page, and its address as the page has it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PageSource {
+    pub address: String,
+    pub html: String,
+}
 
 /// Changes reported by the native page.
 #[derive(Debug, PartialEq, Eq)]
@@ -33,7 +49,34 @@ pub enum WebViewEvent {
     Address(String),
     Title(String),
     Loading(bool),
+    /// A rule stopped a request of the page.
+    Stopped,
+    /// The page offers a file. `path` is where the web view would put it; with `by_view` it does, and the owner only
+    /// watches. Without, the owner loads it.
+    Download {
+        address: String,
+        path: PathBuf,
+        by_view: bool,
+    },
+    /// The end of a file the web view writes.
+    DownloadDone {
+        address: String,
+        success: bool,
+    },
 }
+
+/// A cookie of the pages, for a request the app sends for one of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cookie {
+    pub name: String,
+    pub value: String,
+    pub domain: String,
+    pub path: String,
+    pub secure: bool,
+}
+
+/// Reads the cookies of the pages. Call it where nothing of gpui is borrowed: the system may run its loop meanwhile.
+pub type CookieReader = Box<dyn FnOnce() -> Vec<Cookie>>;
 
 impl EventEmitter<WebViewEvent> for WebView {}
 
@@ -52,6 +95,9 @@ pub(crate) trait NativeView {
     fn allow_frame(&self) {}
     /// Runs `script` and sends the JSON of its value. Dropping `answer` unsent means the page ended.
     fn run(&self, script: &str, answer: Sender<String>);
+    fn cookie_reader(&self, _address: &str) -> CookieReader {
+        Box::new(Vec::new)
+    }
 }
 
 type Native = (Box<dyn NativeView>, Task<()>);
@@ -63,6 +109,8 @@ pub struct WebView {
     title: Option<String>,
     loading: bool,
     shown: bool,
+    blocker: Option<Arc<Blocker>>,
+    stopped: Stopped,
 }
 
 impl WebView {
@@ -74,8 +122,56 @@ impl WebView {
         } else {
             native::build(&address, window, cx)
         };
-        cx.on_release(|this, cx| page::cover(false, false, this.host.as_ref().ok(), cx)).detach();
-        Self::with_native(address, native)
+        let id = cx.entity_id().as_u64();
+        cx.on_release(move |this, cx| {
+            if let Some(blocker) = &this.blocker {
+                blocker.close_page(id);
+            }
+            page::cover(false, false, this.host.as_ref().ok(), cx);
+        })
+        .detach();
+        let mut view = Self::with_native(address, native);
+        view.blocker = adblock::blocker(cx);
+        view.show_page(cx);
+        view
+    }
+
+    /// Tells the proxy which page this view is on.
+    fn show_page(&self, cx: &Context<Self>) {
+        if let Some(blocker) = &self.blocker {
+            blocker.show_page(cx.entity_id().as_u64(), &self.address);
+        }
+    }
+
+    /// How many requests the rules stopped on this page.
+    pub fn stopped(&self) -> usize {
+        self.stopped.len()
+    }
+
+    /// What the script of the page at `page` asks about a request or about what to hide.
+    fn guard(&mut self, page: &str, message: &str, cx: &mut Context<Self>) {
+        let Some(blocker) = &self.blocker else { return };
+        let (script, stopped) = adblock::answer(blocker, page, message);
+        if let Some(script) = script {
+            self.evaluate(&script);
+        }
+        if stopped.is_some_and(|address| self.stopped.insert(address)) {
+            cx.emit(WebViewEvent::Stopped);
+            cx.notify();
+        }
+    }
+
+    /// Goes `steps` pages forward in this view's list of pages, back when negative.
+    pub fn go(&mut self, steps: isize, _cx: &mut Context<Self>) {
+        self.evaluate(&format!("history.go({steps});"));
+    }
+
+    /// The cookies of the pages, for a file the app loads itself.
+    pub fn cookie_reader(&self, address: &str) -> CookieReader {
+        match &self.host {
+            Ok(host) => host.borrow().native().cookie_reader(address),
+            Err(_) => Box::new(Vec::new),
+        }
     }
 
     fn with_native(address: String, native: Result<Native, String>) -> Self {
@@ -85,6 +181,8 @@ impl WebView {
             title: None,
             loading: false,
             shown: false,
+            blocker: None,
+            stopped: Stopped::default(),
         }
     }
 
@@ -93,6 +191,7 @@ impl WebView {
         let Some(address) = approved_address(address) else { return };
         if address != self.address {
             self.address = address;
+            self.show_page(cx);
             cx.notify();
         }
         if let Ok(host) = &self.host {
@@ -183,6 +282,28 @@ impl WebView {
         })
     }
 
+    /// What the page holds now: its address as the page has it, and the HTML of its document.
+    pub fn source(&mut self, cx: &mut Context<Self>) -> Task<Result<PageSource, String>> {
+        let answer = self.run(SOURCE, cx);
+        cx.spawn(async move |_, _| {
+            let value = answer.await?;
+            let Some(html) = value.get("html").and_then(Value::as_str) else {
+                return Err("The page gave no HTML.".to_owned());
+            };
+            let address = value.get("url").and_then(Value::as_str).unwrap_or_default().to_owned();
+            Ok(PageSource { address, html: html.to_owned() })
+        })
+    }
+
+    /// The words the user chose on the page, empty when nothing is chosen.
+    pub fn selection(&mut self, cx: &mut Context<Self>) -> Task<Result<String, String>> {
+        let answer = self.run(SELECTION, cx);
+        cx.spawn(async move |_, _| {
+            let value = answer.await?;
+            Ok(value.get("text").and_then(Value::as_str).unwrap_or_default().to_owned())
+        })
+    }
+
     fn evaluate(&self, script: &str) {
         if let Ok(host) = &self.host {
             host.borrow().native().evaluate(script);
@@ -227,6 +348,8 @@ fn approved_address(text: &str) -> Option<String> {
     normalize_address(text).filter(|address| allows_navigation(address))
 }
 
+#[cfg(test)]
+mod article_tests;
 #[cfg(test)]
 mod web_view_tests;
 #[cfg(test)]

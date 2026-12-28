@@ -20,6 +20,8 @@ gpui = { workspace = true, features = ["test-support"] }
 image = { version = "0.25.10", default-features = false }
 
 [dependencies]
+# The matching of the ad blocking rules (MPL-2.0). Without `single-thread`: the proxy asks from its own threads.
+adblock = { version = "0.13.11", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
 async-channel = "2"
 olivin-ui.workspace = true
 olivin-widgets.workspace = true
@@ -29,7 +31,7 @@ url = "2.5.9"
 
 # The native web view. On Linux the crate has none: see `docs/contracts.md`, "Stage 6".
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
-wry = { version = "0.53.3", package = "lb-wry" }
+wry = { version = "0.53.3", package = "lb-wry", features = ["mac-proxy"] }
 
 # The picture of a page that something lies over.
 [target.'cfg(target_os = "macos")'.dependencies]

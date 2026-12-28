@@ -349,6 +349,7 @@ fn native_messages_update_state_and_emit_events(cx: &mut TestAppContext) {
                 WebViewEvent::Address(address) => assert_eq!(page.address(), address),
                 WebViewEvent::Title(title) => assert_eq!(page.title(), Some(title.as_str())),
                 WebViewEvent::Loading(loading) => assert_eq!(page.loading(), *loading),
+                _ => {}
             }
             events.borrow_mut().push(format!("{event:?}"));
         })
@@ -488,4 +489,38 @@ fn run_gives_the_value_or_why_there_is_none(cx: &mut TestAppContext) {
         cx.add_window_view(|_, _| WebView::with_native(String::new(), Err("No native page".to_owned())));
     let task = cx.update(|_, cx| stand_in.update(cx, |page, cx| page.run("script()", cx)));
     assert_eq!(cx.executor().block_test(task), Err("No native page".to_owned()));
+}
+
+#[gpui::test]
+fn the_source_of_a_page_is_its_address_and_html(cx: &mut TestAppContext) {
+    let calls = Calls::default();
+    let answers = Answers::default();
+    let native = Fake(calls.clone(), Rc::default(), answers.clone());
+    let (page, cx) = cx.add_window_view(|_, cx| {
+        WebView::with_native(
+            "https://example.com/".to_owned(),
+            Ok((Box::new(native), listen(async_channel::unbounded().1, cx))),
+        )
+    });
+    let answer = |json: &str| answers.borrow_mut().remove(0).try_send(json.to_owned()).unwrap();
+    let source = |cx: &mut VisualTestContext| cx.update(|_, cx| page.update(cx, |page, cx| page.source(cx)));
+    let selection = |cx: &mut VisualTestContext| cx.update(|_, cx| page.update(cx, |page, cx| page.selection(cx)));
+
+    let task = source(cx);
+    answer(r#"{"url":"https://example.com/","html":"<html><body>Hi</body></html>"}"#);
+    let read = cx.executor().block_test(task).unwrap();
+    assert_eq!(read.html, "<html><body>Hi</body></html>");
+    assert_eq!(read.address, "https://example.com/");
+
+    let task = source(cx);
+    answer(r#"{"url":"https://example.com/"}"#);
+    assert_eq!(cx.executor().block_test(task).err(), Some("The page gave no HTML.".to_owned()));
+
+    let task = selection(cx);
+    answer(r#"{"url":"https://example.com/","text":"two words"}"#);
+    assert_eq!(cx.executor().block_test(task).unwrap(), "two words");
+
+    let task = selection(cx);
+    answer(r#"{"url":"https://example.com/"}"#);
+    assert_eq!(cx.executor().block_test(task).unwrap(), "");
 }

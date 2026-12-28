@@ -491,6 +491,14 @@ impl Root {
             workspace.update(cx, |workspace, cx| workspace.save_all(cx));
         }
     }
+
+    /// Forgets the pages the web viewer has shown, when the app ends and the setting says so.
+    pub(crate) fn forget_web_history(&mut self, cx: &mut Context<Self>) {
+        if let Phase::Workspace(workspace) = &self.phase {
+            let workspace = workspace.clone();
+            workspace.update(cx, |workspace, cx| workspace.clear_web_history_at_end(cx));
+        }
+    }
 }
 
 #[cfg(test)]

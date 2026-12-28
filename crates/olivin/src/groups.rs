@@ -1115,7 +1115,7 @@ impl Workspace {
             TabKind::Canvas(view) => Some(view.clone().into_any_element()),
             TabKind::Base(base) => Some(self.base_document(base, cx)),
             TabKind::Graph(view) => Some(self.graph_document(view, cx)),
-            TabKind::Web(web) => Some(web.page.clone().into_any_element()),
+            TabKind::Web(web) => Some(self.web_document(web, cx)),
             TabKind::Widget(tab) => Some(self.widget_document(tab, cx)),
             TabKind::Terminal(view) => Some(super::terminal_tab::document(view, cx)),
             TabKind::Agent(view) => Some(self.agent_tab_document(view, cx)),

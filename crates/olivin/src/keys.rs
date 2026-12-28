@@ -135,6 +135,23 @@ pub(crate) fn menus() -> Vec<Menu> {
                 "git:open-settings",
             ],
         ),
+        menu(
+            "Web viewer",
+            &[
+                "web-viewer:open",
+                "",
+                "web-viewer:reader",
+                "web-viewer:save-page",
+                "web-viewer:save-selection",
+                "",
+                "web-viewer:back",
+                "web-viewer:forward",
+                "web-viewer:reload",
+                "web-viewer:history",
+                "",
+                "web-viewer:open-in-browser",
+            ],
+        ),
         menu("Window", &["app:new-window", "", "window:minimize", "window:zoom"]),
     ]
 }
@@ -249,6 +266,13 @@ pub(crate) fn save_everything(cx: &mut App) {
                 root.stop_agent_server(cx);
             })
             .ok();
+        }
+    });
+    // The history is written while the app still is; "Clear history when the app ends" then deletes it, file and all.
+    crate::web_history::flush(cx);
+    ROOTS.with_borrow(|roots| {
+        for (_, root) in roots {
+            root.update(cx, |root, cx| root.forget_web_history(cx)).ok();
         }
     });
 }

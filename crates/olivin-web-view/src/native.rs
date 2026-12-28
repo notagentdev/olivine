@@ -8,10 +8,14 @@ use async_channel::Sender;
 use gpui::{Bounds, Context, Pixels, Window};
 use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::http::{HeaderValue, Response, header::CONTENT_TYPE};
-use wry::{BackgroundThrottlingPolicy, NewWindowResponse, PageLoadEvent, Rect, WebViewBuilder};
+use wry::{
+    BackgroundThrottlingPolicy, NewWindowResponse, PageLoadEvent, ProxyConfig, ProxyEndpoint, Rect, WebViewBuilder,
+};
 
 use crate::events::{NativeMessage, forward, listen};
-use crate::{BLANK, Native, NativeView, WebView, WebViewEvent, WidgetFrame, allows_navigation};
+use crate::{
+    BLANK, Cookie, CookieReader, Native, NativeView, WebView, WebViewEvent, WidgetFrame, adblock, allows_navigation,
+};
 
 /// The scheme the shell of a widget is served from: its address must be one the message handler can read.
 const SCHEME: &str = "olivine-widget";
@@ -22,6 +26,12 @@ const SHELL: &str = "http://olivine-widget.shell/";
 const SHELL: &str = "olivine-widget://shell/";
 /// The address of the widget's frame inside the shell.
 const FRAME: &str = "about:srcdoc";
+
+/// Sends the connections of `builder` through the proxy of the app, when one runs.
+fn through_proxy(builder: WebViewBuilder<'static>, port: Option<u16>) -> WebViewBuilder<'static> {
+    let Some(port) = port else { return builder };
+    builder.with_proxy_config(ProxyConfig::Http(ProxyEndpoint { host: "127.0.0.1".into(), port: port.to_string() }))
+}
 
 /// What every native view starts as: hidden, without the keyboard, without downloads.
 fn hidden() -> WebViewBuilder<'static> {
@@ -39,7 +49,30 @@ pub(crate) fn build(address: &str, window: &Window, cx: &mut Context<WebView>) -
     let popup = send.clone();
     let started = Cell::new(false);
     let initial_blank = Cell::new(address.is_empty());
-    let view = hidden()
+    let blocker = adblock::blocker(cx);
+    let port = blocker.as_ref().and_then(|blocker| blocker.proxy_port());
+    let mut builder = through_proxy(hidden(), port);
+    if blocker.is_some() {
+        let guard = send.clone();
+        builder = builder.with_initialization_script(adblock::SCRIPT).with_ipc_handler(move |request| {
+            let page = request.uri().to_string();
+            let _ = guard.try_send(NativeMessage::Guard { page, message: request.into_body() });
+        });
+    }
+    let download = send.clone();
+    let downloaded = send.clone();
+    let view = builder
+        .with_download_started_handler(move |address, path| {
+            // Only the page has what a `blob:` or `data:` address names, so the web view writes that itself.
+            let web = address.starts_with("http://") || address.starts_with("https://");
+            let event = WebViewEvent::Download { address, path: path.clone(), by_view: !web };
+            let _ = download.try_send(NativeMessage::Event(event));
+            !web
+        })
+        .with_download_completed_handler(move |address, _, success| {
+            let event = WebViewEvent::DownloadDone { address, success };
+            let _ = downloaded.try_send(NativeMessage::Event(event));
+        })
         .with_navigation_handler(|address| allows_navigation(&address))
         .with_new_window_req_handler(move |address, _| {
             if allows_navigation(&address) {
@@ -79,7 +112,7 @@ pub(crate) fn build(address: &str, window: &Window, cx: &mut Context<WebView>) -
         .with_url(if address.is_empty() { BLANK } else { address })
         .build_as_child(window)
         .map_err(|error| format!("Cannot open the native web view: {error}"))?;
-    Ok((Box::new(Child { view, frames: Rc::default() }), listen(receive, cx)))
+    Ok((Box::new(Child { view: Rc::new(view), frames: Rc::default() }), listen(receive, cx)))
 }
 
 /// The native view of a widget: the shell, loaded once, and a message handler that hears the shell only.
@@ -88,7 +121,10 @@ pub(crate) fn build_widget(window: &mut Window, cx: &mut Context<WidgetFrame>) -
     let loaded = Cell::new(false);
     let frames: Rc<Cell<u32>> = Rc::default();
     let allowed = frames.clone();
-    let view = hidden()
+    // On Windows the views of one folder must be started alike, so a widget takes the proxy too.
+    let port =
+        if cfg!(target_os = "windows") { adblock::blocker(cx).and_then(|blocker| blocker.proxy_port()) } else { None };
+    let view = through_proxy(hidden(), port)
         // A widget that runs in the background is a hidden view: its timers must go on.
         .with_background_throttling(BackgroundThrottlingPolicy::Disabled)
         .with_custom_protocol(SCHEME.to_owned(), |_, _| {
@@ -119,11 +155,11 @@ pub(crate) fn build_widget(window: &mut Window, cx: &mut Context<WidgetFrame>) -
             frame.receive(message, cx);
         }
     });
-    Ok((Box::new(Child { view, frames }), events))
+    Ok((Box::new(Child { view: Rc::new(view), frames }), events))
 }
 
 struct Child {
-    view: wry::WebView,
+    view: Rc<wry::WebView>,
     /// How many frames the shell of a widget may still load.
     frames: Rc<Cell<u32>>,
 }
@@ -175,6 +211,25 @@ impl NativeView for Child {
 
     fn evaluate(&self, script: &str) {
         let _ = self.view.evaluate_script(script);
+    }
+
+    fn cookie_reader(&self, address: &str) -> CookieReader {
+        let address = address.to_owned();
+        let view = self.view.clone();
+        Box::new(move || {
+            let cookies = view.cookies_for_url(&address).unwrap_or_default();
+            cookies
+                .iter()
+                .map(|cookie| Cookie {
+                    name: cookie.name().to_owned(),
+                    value: cookie.value().to_owned(),
+                    // The native API normalizes domains. Treat an ambiguous scope as host-only.
+                    domain: cookie.domain().unwrap_or_default().to_owned(),
+                    path: cookie.path().unwrap_or("/").to_owned(),
+                    secure: cookie.secure().unwrap_or_default(),
+                })
+                .collect()
+        })
     }
 
     fn run(&self, script: &str, answer: Sender<String>) {

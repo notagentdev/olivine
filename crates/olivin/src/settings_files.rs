@@ -213,6 +213,79 @@ impl SettingsView {
                 ),
             ),
             Item::row(
+                "web-history",
+                "Keep history",
+                "The pages the web viewer shows, by day, in the data folder of the app and not in the vault.",
+                self.switch("settings-web-history", self.web_history, |this, _, cx| this.toggle_web_history(cx), cx),
+            ),
+            Item::row(
+                "web-history-at-end",
+                "Clear history when the app ends",
+                "Forget every page of the web viewer when Olivine quits.",
+                self.switch(
+                    "settings-web-history-at-end",
+                    self.web_history_clear_end,
+                    |this, _, cx| this.toggle_web_history_at_end(cx),
+                    cx,
+                ),
+            ),
+            Item::row(
+                "web-save-folder",
+                "Save pages to",
+                "The vault folder of a page saved from the web viewer. Empty: the root of the vault.",
+                self.field(FieldId::WebSaveFolder, window, cx),
+            ),
+            Item::row(
+                "web-save-pictures",
+                "Save pictures too",
+                "Save the pictures of a page into the attachment folder of the vault.",
+                self.switch(
+                    "settings-web-save-pictures",
+                    self.web_save_pictures,
+                    |this, _, cx| this.toggle_web_save_pictures(cx),
+                    cx,
+                ),
+            ),
+            Item::row(
+                "web-adblock",
+                "Block ads and trackers",
+                crate::web_adblock::limit(cx).unwrap_or(
+                    "Requests are stopped before they leave and ads are hidden, by EasyList and EasyPrivacy.",
+                ),
+                self.switch("settings-web-adblock", self.web_adblock, |this, _, cx| this.toggle_web_adblock(cx), cx),
+            ),
+            Item::row(
+                "web-adblock-status",
+                "Filter lists",
+                "Each is loaded again when it says it expires.",
+                self.button(
+                    "settings-web-adblock-update",
+                    if crate::web_adblock::loading(cx) { "Loading…" } else { "Update now" },
+                    false,
+                    |_, _, cx| cx.emit(SettingsEvent::WebAdblockUpdate),
+                    cx,
+                ),
+            ),
+            Item::Custom(self.web_adblock_lists(cx)),
+            Item::row(
+                "web-adblock-lists",
+                "More filter lists",
+                "One address per line.",
+                self.field(FieldId::AdblockLists, window, cx).h(px(100.)).overflow_hidden(),
+            ),
+            Item::row(
+                "web-adblock-rules",
+                "Own filter rules",
+                "One rule per line, in the syntax of Adblock Plus.",
+                self.field(FieldId::AdblockRules, window, cx).h(px(100.)).overflow_hidden(),
+            ),
+            Item::row(
+                "web-adblock-allowed",
+                "Allow ads on",
+                "One host per line.",
+                self.field(FieldId::AdblockAllowed, window, cx).h(px(100.)).overflow_hidden(),
+            ),
+            Item::row(
                 "pdf-adapt-to-theme",
                 "Adapt PDFs to the theme",
                 "Darken the pages of PDFs in the dark theme.",
@@ -379,6 +452,23 @@ impl SettingsView {
                         },
                         cx,
                     )),
+            );
+        }
+        list.into_any_element()
+    }
+
+    /// Each filter list and what became of it.
+    fn web_adblock_lists(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = theme(cx).clone();
+        let mut list =
+            named(div(), "settings-web-adblock-status").flex().flex_col().gap_1().px(px(12.)).text_size(FONT_UI_SMALL);
+        for status in crate::web_adblock::statuses(cx) {
+            list = list.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(div().flex_1().min_w(px(0.)).truncate().text_color(colors.text).child(status.address))
+                    .child(div().flex_none().text_color(colors.text_muted).child(status.said)),
             );
         }
         list.into_any_element()

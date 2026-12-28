@@ -112,6 +112,16 @@ pub(crate) enum SettingsEvent {
     InterfaceFont(String),
     TextFont(String),
     MonospaceFont(String),
+    WebSaveFolder(String),
+    WebAdblock(bool),
+    WebAdblockLists(String),
+    WebAdblockRules(String),
+    WebAdblockAllowed(String),
+    /// Load every filter list now.
+    WebAdblockUpdate,
+    WebHistory(bool),
+    WebHistoryAtEnd(bool),
+    WebSavePictures(bool),
     TerminalShell(String),
     TerminalFontSize(u8),
     AllFileTypes(bool),
@@ -146,6 +156,14 @@ pub(crate) struct Initial {
     pub page_preview: bool,
     pub load_web_pictures: bool,
     pub web_viewer_links: bool,
+    pub web_history: bool,
+    pub web_history_clear_end: bool,
+    pub web_save_pictures: bool,
+    pub web_save_folder: String,
+    pub web_adblock: bool,
+    pub web_adblock_lists: String,
+    pub web_adblock_rules: String,
+    pub web_adblock_allowed: String,
     pub confirm_delete: bool,
     pub tab_header: bool,
     pub ribbon: bool,
@@ -266,6 +284,10 @@ pub(crate) enum FieldId {
     MonospaceFont,
     TerminalShell,
     TerminalFontSize,
+    WebSaveFolder,
+    AdblockLists,
+    AdblockRules,
+    AdblockAllowed,
     DailyFormat,
     DailyFolder,
     DailyTemplate,
@@ -286,7 +308,7 @@ pub(crate) enum FieldId {
     Search,
 }
 
-const FIELDS: [FieldId; 26] = [
+const FIELDS: [FieldId; 30] = [
     FieldId::Downranked,
     FieldId::NewFolder,
     FieldId::AttachFolder,
@@ -297,6 +319,10 @@ const FIELDS: [FieldId; 26] = [
     FieldId::MonospaceFont,
     FieldId::TerminalShell,
     FieldId::TerminalFontSize,
+    FieldId::WebSaveFolder,
+    FieldId::AdblockLists,
+    FieldId::AdblockRules,
+    FieldId::AdblockAllowed,
     FieldId::DailyFormat,
     FieldId::DailyFolder,
     FieldId::DailyTemplate,
@@ -328,6 +354,10 @@ impl FieldId {
             Self::MonospaceFont => ("monospace-font", "Default"),
             Self::TerminalShell => ("terminal-shell", "User's shell"),
             Self::TerminalFontSize => ("terminal-font-size", "13"),
+            Self::WebSaveFolder => ("web-save-folder", "Folder, e.g. Clips"),
+            Self::AdblockLists => ("web-adblock-lists", ""),
+            Self::AdblockRules => ("web-adblock-rules", ""),
+            Self::AdblockAllowed => ("web-adblock-allowed", ""),
             Self::DailyFormat => ("daily-format", "YYYY-MM-DD"),
             Self::DailyFolder => ("daily-folder", "Vault folder"),
             Self::DailyTemplate => ("daily-template", "No template"),
@@ -351,6 +381,11 @@ impl FieldId {
 
     fn is_saved(self) -> bool {
         !matches!(self, Self::Filter | Self::Search)
+    }
+
+    /// Whether the field holds one entry a line.
+    fn is_lines(self) -> bool {
+        matches!(self, Self::Downranked | Self::AdblockLists | Self::AdblockRules | Self::AdblockAllowed)
     }
 
     /// Whether the text is a date format, and so has a line under it with today in it.
@@ -423,6 +458,10 @@ fn text_of(id: FieldId, config: &VaultConfig) -> String {
         | FieldId::Filter
         | FieldId::TerminalShell
         | FieldId::TerminalFontSize
+        | FieldId::WebSaveFolder
+        | FieldId::AdblockLists
+        | FieldId::AdblockRules
+        | FieldId::AdblockAllowed
         | FieldId::Weight(_)
         | FieldId::Downranked
         | FieldId::Search => String::new(),
@@ -476,6 +515,10 @@ fn apply(id: FieldId, text: &str, config: &mut VaultConfig) -> bool {
         | FieldId::Filter
         | FieldId::TerminalShell
         | FieldId::TerminalFontSize
+        | FieldId::WebSaveFolder
+        | FieldId::AdblockLists
+        | FieldId::AdblockRules
+        | FieldId::AdblockAllowed
         | FieldId::Weight(_)
         | FieldId::Downranked
         | FieldId::Search => true,
@@ -538,6 +581,10 @@ pub(crate) struct SettingsView {
     page_preview: bool,
     load_web_pictures: bool,
     web_viewer_links: bool,
+    web_history: bool,
+    web_history_clear_end: bool,
+    web_save_pictures: bool,
+    web_adblock: bool,
     confirm_delete: bool,
     tab_header: bool,
     ribbon: bool,
@@ -609,12 +656,16 @@ impl SettingsView {
                 FieldId::TextFont => initial.text_font.clone(),
                 FieldId::MonospaceFont => initial.monospace_font.clone(),
                 FieldId::TerminalShell => initial.terminal_shell.clone(),
+                FieldId::WebSaveFolder => initial.web_save_folder.clone(),
+                FieldId::AdblockLists => initial.web_adblock_lists.clone(),
+                FieldId::AdblockRules => initial.web_adblock_rules.clone(),
+                FieldId::AdblockAllowed => initial.web_adblock_allowed.clone(),
                 FieldId::TerminalFontSize => initial.terminal_font_size.to_string(),
                 FieldId::GitRemote => initial.git_origin.clone(),
                 _ => text_of(id, &initial.config),
             };
             let editor = cx.new(|cx| {
-                if id == FieldId::Downranked {
+                if id.is_lines() {
                     let mut editor = Editor::new(text, cx);
                     editor.set_mode(Mode::Source, cx);
                     editor
@@ -653,6 +704,10 @@ impl SettingsView {
             page_preview: initial.page_preview,
             load_web_pictures: initial.load_web_pictures,
             web_viewer_links: initial.web_viewer_links,
+            web_history: initial.web_history,
+            web_history_clear_end: initial.web_history_clear_end,
+            web_save_pictures: initial.web_save_pictures,
+            web_adblock: initial.web_adblock,
             confirm_delete: initial.confirm_delete,
             tab_header: initial.tab_header,
             ribbon: initial.ribbon,
@@ -811,6 +866,10 @@ impl SettingsView {
             FieldId::TextFont => Some(SettingsEvent::TextFont),
             FieldId::MonospaceFont => Some(SettingsEvent::MonospaceFont),
             FieldId::TerminalShell => Some(SettingsEvent::TerminalShell),
+            FieldId::WebSaveFolder => Some(SettingsEvent::WebSaveFolder),
+            FieldId::AdblockLists => Some(SettingsEvent::WebAdblockLists),
+            FieldId::AdblockRules => Some(SettingsEvent::WebAdblockRules),
+            FieldId::AdblockAllowed => Some(SettingsEvent::WebAdblockAllowed),
             _ => None,
         };
         if let Some(event) = text_event {
@@ -1022,6 +1081,30 @@ impl SettingsView {
     fn toggle_web_viewer_links(&mut self, cx: &mut Context<Self>) {
         self.web_viewer_links = !self.web_viewer_links;
         cx.emit(SettingsEvent::WebViewerLinks(self.web_viewer_links));
+        cx.notify();
+    }
+
+    fn toggle_web_history(&mut self, cx: &mut Context<Self>) {
+        self.web_history = !self.web_history;
+        cx.emit(SettingsEvent::WebHistory(self.web_history));
+        cx.notify();
+    }
+
+    fn toggle_web_history_at_end(&mut self, cx: &mut Context<Self>) {
+        self.web_history_clear_end = !self.web_history_clear_end;
+        cx.emit(SettingsEvent::WebHistoryAtEnd(self.web_history_clear_end));
+        cx.notify();
+    }
+
+    fn toggle_web_save_pictures(&mut self, cx: &mut Context<Self>) {
+        self.web_save_pictures = !self.web_save_pictures;
+        cx.emit(SettingsEvent::WebSavePictures(self.web_save_pictures));
+        cx.notify();
+    }
+
+    fn toggle_web_adblock(&mut self, cx: &mut Context<Self>) {
+        self.web_adblock = !self.web_adblock;
+        cx.emit(SettingsEvent::WebAdblock(self.web_adblock));
         cx.notify();
     }
 

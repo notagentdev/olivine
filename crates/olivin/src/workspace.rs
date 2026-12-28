@@ -120,13 +120,21 @@ mod unique;
 mod unlinked;
 #[path = "vim_host.rs"]
 mod vim_host;
+#[path = "web_downloads.rs"]
+mod web_downloads;
+#[path = "web_history_view.rs"]
+mod web_history_view;
 #[path = "web_pictures.rs"]
 pub(crate) mod web_pictures;
+#[path = "web_save.rs"]
+pub(crate) mod web_save;
 #[path = "web_tab.rs"]
 mod web_tab;
 #[cfg(test)]
 #[path = "web_tab_tests.rs"]
 mod web_tab_tests;
+#[path = "web_viewer.rs"]
+mod web_viewer;
 #[path = "whiteboard_files.rs"]
 mod whiteboard_files;
 #[path = "widget_agent.rs"]
@@ -621,6 +629,9 @@ pub struct Workspace {
     /// The settings file as this window last read or wrote it: a save writes only what differs.
     settings_base: serde_json::Value,
     web_pictures: web_pictures::Shown,
+    /// The history dialog, while it is on screen.
+    web_history_view: Option<Entity<web_history_view::WebHistoryView>>,
+    web: web_viewer::Extras,
     /// The last error or warning. While there is none the note count is shown.
     status: Option<String>,
     pub(crate) startup_pending: Option<(std::time::Instant, std::time::Instant, std::time::Instant)>,
@@ -898,6 +909,8 @@ impl Workspace {
             settings: None,
             settings_base: serde_json::Value::Null,
             web_pictures: web_pictures::Shown::default(),
+            web_history_view: None,
+            web: web_viewer::Extras::default(),
             status,
             startup_pending: None,
             startup_time: None,
@@ -2095,6 +2108,7 @@ impl Workspace {
         }
         self.refresh_terminal_fonts(cx);
         self.set_web_pictures_enabled(load_web_pictures, cx);
+        self.reload_web_history(cx);
         self.show_mentions(cx);
         for feature in settings::Feature::ALL {
             self.feature_settings_changed(feature, cx);
@@ -2936,6 +2950,7 @@ impl Workspace {
         let delete_file = self.delete_file.take();
         let close_question = self.close_question.take();
         let about = self.about.take();
+        let web_history = self.web_history_view.take();
         let board_picker = self.board_picker.take();
         let git_dialog = self.git.dialog().is_some();
         self.close_git_dialog(window, cx);
@@ -2949,6 +2964,7 @@ impl Workspace {
             && delete_file.is_none()
             && close_question.is_none()
             && about.is_none()
+            && web_history.is_none()
             && board_picker.is_none()
             && !git_dialog
         {
@@ -3067,6 +3083,14 @@ impl Workspace {
             page_preview,
             load_web_pictures: self.web_pictures_enabled(),
             web_viewer_links: self.web_links_enabled(),
+            web_history: self.history_kept(),
+            web_history_clear_end: self.web_setting(|settings| settings.web_history_clear_end, false),
+            web_save_pictures: self.web_setting(|settings| settings.web_save_pictures, false),
+            web_save_folder: self.web_setting(|settings| settings.web_save_folder.clone(), String::new()),
+            web_adblock: self.web_setting(|settings| settings.web_adblock, true),
+            web_adblock_lists: self.web_setting(|settings| settings.web_adblock_lists.clone(), String::new()),
+            web_adblock_rules: self.web_setting(|settings| settings.web_adblock_rules.clone(), String::new()),
+            web_adblock_allowed: self.web_setting(|settings| settings.web_adblock_allowed.clone(), String::new()),
             confirm_delete,
             tab_header,
             ribbon,
@@ -3172,6 +3196,52 @@ impl Workspace {
                     settings.web_viewer_links = *on;
                 }
             }
+            SettingsEvent::WebHistory(on) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.web_history = *on;
+                }
+                self.reload_web_history(cx);
+            }
+            SettingsEvent::WebHistoryAtEnd(on) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.web_history_clear_end = *on;
+                }
+            }
+            SettingsEvent::WebSavePictures(on) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.web_save_pictures = *on;
+                }
+            }
+            SettingsEvent::WebSaveFolder(folder) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.web_save_folder.clone_from(folder);
+                }
+            }
+            SettingsEvent::WebAdblock(on) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.web_adblock = *on;
+                }
+                self.apply_web_adblock(false, cx);
+            }
+            SettingsEvent::WebAdblockLists(lists) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.web_adblock_lists.clone_from(lists);
+                }
+                self.apply_web_adblock(false, cx);
+            }
+            SettingsEvent::WebAdblockRules(rules) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.web_adblock_rules.clone_from(rules);
+                }
+                self.apply_web_adblock(false, cx);
+            }
+            SettingsEvent::WebAdblockAllowed(hosts) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.web_adblock_allowed.clone_from(hosts);
+                }
+                self.apply_web_adblock(false, cx);
+            }
+            SettingsEvent::WebAdblockUpdate => self.apply_web_adblock(true, cx),
             SettingsEvent::ConfirmDelete(on) => {
                 if let Some((_, settings)) = &mut self.settings {
                     settings.confirm_delete = *on;
@@ -4337,6 +4407,7 @@ impl Workspace {
             .or_else(|| self.board_picker.clone().map(IntoElement::into_any_element))
             .or_else(|| self.delete_file.clone().map(IntoElement::into_any_element))
             .or_else(|| self.close_question.clone().map(IntoElement::into_any_element))
+            .or_else(|| self.web_history_view.clone().map(IntoElement::into_any_element))
             .or_else(|| self.git.modal())
             .or_else(|| self.toolbar_dialog(cx));
         let widths = self.layout_groups(window);
@@ -4400,6 +4471,7 @@ impl Workspace {
                 && self.close_question.is_none()
                 && !self.git.modal_open()
                 && self.about.is_none()
+                && self.web_history_view.is_none()
                 && self.toolbar.dialog.is_none()
                 && self.board_picker.is_none(),
             |this| this.key_context(keys::CONTEXT),

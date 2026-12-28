@@ -6,6 +6,11 @@ use crate::{WebView, WebViewEvent, allows_navigation};
 pub(crate) enum NativeMessage {
     Event(WebViewEvent),
     Open(String),
+    /// What the script of the page at `page` asks.
+    Guard {
+        page: String,
+        message: String,
+    },
 }
 
 /// The callbacks know only about the channel. The task runs updates on the gpui thread.
@@ -38,13 +43,23 @@ impl WebView {
                 }
                 return;
             }
+            NativeMessage::Guard { page, message } => return self.guard(&page, &message, cx),
         };
         match &event {
-            WebViewEvent::Address(address) if allows_navigation(address) => self.address.clone_from(address),
+            WebViewEvent::Address(address) if allows_navigation(address) => {
+                self.address.clone_from(address);
+                self.show_page(cx);
+            }
             WebViewEvent::Title(title) if !self.address.is_empty() && self.title() != Some(title) => {
                 self.title = Some(title.clone());
             }
-            WebViewEvent::Loading(loading) if *loading != self.loading => self.loading = *loading,
+            WebViewEvent::Loading(loading) if *loading != self.loading => {
+                self.loading = *loading;
+                if self.loading {
+                    self.stopped.clear();
+                }
+            }
+            WebViewEvent::Download { .. } | WebViewEvent::DownloadDone { .. } => {}
             _ => return,
         }
         cx.emit(event);

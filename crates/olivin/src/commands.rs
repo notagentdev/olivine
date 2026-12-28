@@ -65,6 +65,10 @@ commands! {
     WebViewerFocusAddress, "web-viewer:focus-address", "Web viewer: Focus address", None;
     WebViewerCopyAddress, "web-viewer:copy-address", "Web viewer: Copy address", None;
     WebViewerOpenInBrowser, "web-viewer:open-in-browser", "Web viewer: Open in default browser", None;
+    WebViewerReader, "web-viewer:reader", "Web viewer: Reader view", None;
+    WebViewerSavePage, "web-viewer:save-page", "Web viewer: Save page to vault", None;
+    WebViewerSaveSelection, "web-viewer:save-selection", "Web viewer: Save selection to vault", None;
+    WebViewerHistory, "web-viewer:history", "Web viewer: History", None;
     OpenQuickly, "switcher:open", "Open quick switcher", Some("secondary-o");
     Search, "global-search:open", "Search in all files", Some("secondary-shift-f");
     RenameFile, "file:rename", "Rename file", Some("f2");

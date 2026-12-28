@@ -1132,6 +1132,14 @@ impl Workspace {
             "page_preview" => SettingsEvent::PagePreview(next.page_preview),
             "load_web_pictures" => SettingsEvent::LoadWebPictures(next.load_web_pictures),
             "web_viewer_links" => SettingsEvent::WebViewerLinks(next.web_viewer_links),
+            "web_history" => SettingsEvent::WebHistory(next.web_history),
+            "web_history_clear_end" => SettingsEvent::WebHistoryAtEnd(next.web_history_clear_end),
+            "web_save_pictures" => SettingsEvent::WebSavePictures(next.web_save_pictures),
+            "web_save_folder" => SettingsEvent::WebSaveFolder(next.web_save_folder.clone()),
+            "web_adblock" => SettingsEvent::WebAdblock(next.web_adblock),
+            "web_adblock_lists" => SettingsEvent::WebAdblockLists(next.web_adblock_lists.clone()),
+            "web_adblock_rules" => SettingsEvent::WebAdblockRules(next.web_adblock_rules.clone()),
+            "web_adblock_allowed" => SettingsEvent::WebAdblockAllowed(next.web_adblock_allowed.clone()),
             "hotkeys" => SettingsEvent::Hotkeys(next.hotkeys),
             "readable_line_length"
             | "line_numbers"
