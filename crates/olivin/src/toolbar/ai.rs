@@ -2,6 +2,9 @@
 //!
 //! The requests are plain data so the assistant can be tested without a
 //! network: only [`complete`](super::assistant) touches `reqwest`.
+mod model_list;
+pub(crate) mod model_request;
+
 use olivin_core::VaultPath;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

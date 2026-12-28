@@ -669,3 +669,32 @@ fn dragging_the_prompt_header_stops_on_release_outside_it(cx: &mut TestAppContex
     click_on(cx, "assistant-cancel");
     assert_eq!(prompt_of(&setup, cx), "");
 }
+
+#[gpui::test]
+fn discovery_uses_the_saved_service_and_only_saves_the_chosen_model(cx: &mut TestAppContext) {
+    let config = configured(true, false);
+    let (setup, cx) = setup_from(cx, &[], &[], Some(json!({"editing_toolbar":config})));
+    let view = open_settings(cx, &setup);
+    view.update(cx, |view, _| view.model_choices_for_test(vec!["first".into(), "next".into()]));
+    section(cx, "editing-toolbar");
+    toolbar_click(cx, "AI");
+    toolbar_click(cx, "ai-models");
+    assert!(!view.read_with(cx, |v, _| v.has_model_choices_for_test()));
+    toolbar_click(cx, "ai-consent");
+    toolbar_click(cx, "ai-models");
+    assert_eq!(saved(&setup)["editing_toolbar"]["ai"]["model"], "small");
+    toolbar_click(cx, "ai-model-1");
+    assert_eq!(saved(&setup)["editing_toolbar"]["ai"]["model"], "next");
+    assert!(!view.read_with(cx, |v, _| v.has_model_choices_for_test()));
+    toolbar_click(cx, "ai-models");
+    assert!(view.read_with(cx, |v, _| v.has_model_choices_for_test()));
+    bounds(cx, "settings-toolbar-ai-model-0");
+    toolbar_click(cx, "ai-format-Ollama");
+    assert!(!view.read_with(cx, |v, _| v.has_model_choices_for_test()));
+    toolbar_input(cx, "Endpoint", "http://localhost:11434");
+    toolbar_click(cx, "ai-models");
+    assert!(!view.read_with(cx, |v, _| v.has_model_choices_for_test()));
+}
+
+#[path = "assistant_selection_tests.rs"]
+mod selection_tests;

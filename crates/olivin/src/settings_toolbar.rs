@@ -37,7 +37,25 @@ impl Render for DragLabel {
     }
 }
 
+#[derive(Default)]
+struct ModelList {
+    version: u64,
+    busy: bool,
+    names: Vec<String>,
+    #[cfg(test)]
+    offline: Option<Vec<String>>,
+}
+
+impl ModelList {
+    fn reset(&mut self) {
+        self.version = self.version.wrapping_add(1);
+        self.busy = false;
+        self.names.clear();
+    }
+}
+
 pub(super) struct Page {
+    models: ModelList,
     config: Config,
     page: &'static str,
     target: &'static str,
@@ -87,6 +105,7 @@ impl Page {
         .collect();
         Self {
             config,
+            models: ModelList::default(),
             page: "General",
             target: "Top",
             fields,
@@ -348,6 +367,10 @@ impl SettingsView {
                 let old = this.toolbar.config.clone();
                 this.toolbar.message.clear();
                 change(&mut this.toolbar, cx);
+                let ai = &this.toolbar.config.ai;
+                if !ai.on() || old.ai.format != ai.format || old.ai.endpoint != ai.endpoint {
+                    this.toolbar.models.reset();
+                }
                 if old != this.toolbar.config {
                     this.toolbar_save(cx);
                 }
@@ -658,6 +681,112 @@ impl SettingsView {
         }
         body
     }
+    #[cfg(test)]
+    pub(crate) fn model_choices_for_test(&mut self, names: Vec<String>) {
+        self.toolbar.models.offline = Some(names);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_model_choices_for_test(&self) -> bool {
+        !self.toolbar.models.names.is_empty()
+    }
+
+    fn discover_models(page: &mut Page, cx: &mut Context<Self>) {
+        if page.models.busy {
+            return;
+        }
+        let ai = &page.config.ai;
+        if !ai.on() {
+            page.message = "Enable the writing assistant and consent before contacting the service.".into();
+            return;
+        }
+        let endpoint = ai.endpoint.trim().to_owned();
+        let typed = page.value("Endpoint", cx);
+        if !typed.trim().is_empty() && typed.trim() != endpoint {
+            page.message = "Save the endpoint before looking up its models.".into();
+            return;
+        }
+        let Some(format) = toolbar::ai::Format::of(&ai.format) else {
+            page.message = "Choose a service format first.".into();
+            return;
+        };
+        if let Err(error) = toolbar::ai::endpoint_url(&endpoint) {
+            page.message = error;
+            return;
+        }
+        page.models.reset();
+        page.models.busy = true;
+        let version = page.models.version;
+        #[cfg(test)]
+        let offline = page.models.offline.clone();
+        let work = cx.background_spawn(async move {
+            #[cfg(test)]
+            if let Some(names) = offline {
+                return Ok(names);
+            }
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|_| "Could not start the model lookup.".to_owned())?;
+            runtime.block_on(toolbar::ai::model_request::discover(format, endpoint))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            this.update(cx, |this, cx| {
+                let page = &mut this.toolbar;
+                if version != page.models.version {
+                    return;
+                }
+                page.models.busy = false;
+                match result {
+                    Ok(names) if names.is_empty() => page.message = "The service listed no models.".into(),
+                    Ok(names) => page.models.names = names,
+                    Err(error) => page.message = error,
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn model_choices(&self, cx: &mut Context<Self>) -> Div {
+        let list = &self.toolbar.models;
+        let mut choices = div().flex().flex_col().gap_1().child(button_group(vec![self.toolbar_button(
+            "ai-models",
+            if list.busy { "Looking up models…" } else { "List models" },
+            false,
+            Self::discover_models,
+            cx,
+        )]));
+        if !list.names.is_empty() {
+            let mut rows = div().id("ai-model-results").max_h(px(144.)).overflow_y_scroll();
+            for (index, model) in list.names.iter().enumerate() {
+                let value = model.clone();
+                let version = list.version;
+                rows = rows.child(
+                    self.toolbar_button(
+                        &format!("ai-model-{index}"),
+                        model.clone(),
+                        *model == self.toolbar.config.ai.model,
+                        move |page, cx| {
+                            if page.models.version == version && page.config.ai.on() {
+                                page.set("Model", &value, cx);
+                                page.config.ai.model = value.clone();
+                                page.models.reset();
+                                page.message = "Model saved".into();
+                            }
+                        },
+                        cx,
+                    )
+                    .truncate(),
+                );
+            }
+            choices = choices.child(rows);
+        }
+        choices
+    }
+
     fn toolbar_ai(&self, cx: &mut Context<Self>) -> Div {
         let ai = &self.toolbar.config.ai;
         let endpoint = if ai.endpoint.trim().is_empty() { "not set".to_owned() } else { ai.endpoint.trim().to_owned() };
@@ -710,6 +839,7 @@ impl SettingsView {
             .child(format!("Temperature: {}", ai.temperature))
             .child(self.toolbar_field("Endpoint", "Endpoint", cx))
             .child(self.toolbar_field("Model", "Model", cx))
+            .child(self.model_choices(cx))
             .child(self.toolbar_field("Temperature", "Temperature", cx))
             .child(button_group(vec![self.toolbar_button(
                 "ai-service",

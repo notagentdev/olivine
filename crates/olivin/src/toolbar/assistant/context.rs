@@ -20,10 +20,12 @@ pub(crate) struct Parts {
     pub context: bool,
     /// The front matter of the note.
     pub properties: bool,
+    /// Whether the selection is shown for inspection.
+    pub selection_preview: bool,
 }
 impl Default for Parts {
     fn default() -> Self {
-        Self { context: true, properties: true }
+        Self { context: true, properties: true, selection_preview: false }
     }
 }
 
@@ -114,6 +116,23 @@ pub(super) fn panel(dialog: &Dialog, cx: &mut Context<Workspace>) -> AnyElement 
         )
         .into_any_element(),
     ];
+    // The selection itself always leaves, but its preview can be inspected or hidden.
+    if dialog.send.selection_preview {
+        parts.push(
+            row("assistant-selection-preview-hide", "Hide selection preview", false, cx, |this, _, cx| {
+                this.assistant_selection_preview(false, cx)
+            })
+            .into_any_element(),
+        );
+        parts.push(named(block(&preview(&dialog.snapshot.selected)), "assistant-selection-preview").into_any_element());
+    } else {
+        parts.push(
+            row("assistant-selection-preview-show", "Show selection preview", false, cx, |this, _, cx| {
+                this.assistant_selection_preview(true, cx)
+            })
+            .into_any_element(),
+        );
+    }
     // The text of the note around the selection.
     if dialog.send.context {
         parts.push(
@@ -158,6 +177,12 @@ pub(super) fn panel(dialog: &Dialog, cx: &mut Context<Workspace>) -> AnyElement 
 }
 
 impl Workspace {
+    /// Show or hide the selection preview without changing what leaves the computer.
+    pub(crate) fn assistant_selection_preview(&mut self, show: bool, cx: &mut Context<Self>) {
+        let Some(dialog) = self.toolbar.assistant.dialog.as_mut() else { return };
+        dialog.send.selection_preview = show;
+        cx.notify();
+    }
     /// Send the text around the selection, or keep it on the computer.
     pub(crate) fn assistant_send_context(&mut self, send: bool, cx: &mut Context<Self>) {
         let Some(dialog) = self.toolbar.assistant.dialog.as_mut() else { return };
