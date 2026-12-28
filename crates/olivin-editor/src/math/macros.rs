@@ -2,6 +2,7 @@
 //! `\DeclareMathOperator` hold from where they stand to the end of the note. Rules:
 //! <https://docs.mathjax.org/en/latest/input/tex/macros.html>.
 
+mod ams_operators;
 mod colon_relations;
 mod mathtools;
 mod physics;
@@ -176,7 +177,10 @@ impl Macros {
                         continue;
                     }
                     // Explicit definitions take precedence over the built-in symbol names.
-                    match symbols::replacement(name).or_else(|| colon_relations::replacement(name)) {
+                    match symbols::replacement(name)
+                        .or_else(|| colon_relations::replacement(name))
+                        .or_else(|| ams_operators::replacement(name))
+                    {
                         Some(symbol) => out.push_str(symbol),
                         None => out.push_str(rest.get(..len).unwrap_or_default()),
                     }
