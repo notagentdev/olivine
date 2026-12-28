@@ -226,6 +226,30 @@ fn without_a_deny_rule_the_refusal_names_the_rule_that_would_open_it() {
 }
 
 #[test]
+fn downloads_require_an_explicit_matching_page_rule() {
+    let page = Some("https://example.com/a");
+    assert!(check_rule("web.downloads(https://example.com/**)").is_ok());
+    assert!(check_rule("web.downloads()").is_err());
+    for broad in ["*", "web.*", "@control", "@read", "web.downloads"] {
+        let p = profile(&[broad], &[], &[], Otherwise::Ask);
+        assert_eq!(p.decide("web.downloads", page), Decision::Deny, "{broad}");
+    }
+    let p = profile(&["web.downloads(https://example.com/**)"], &[], &[], Otherwise::Ask);
+    assert_eq!(p.decide("web.downloads", page), Decision::Allow);
+    assert_eq!(p.decide("web.downloads", Some("https://other.example/a")), Decision::Deny);
+    assert_eq!(p.decide("web.downloads", None), Decision::Deny);
+    let p = profile(
+        &["web.downloads(https://example.com/**)"],
+        &[],
+        &["web.*(https://example.com/private/**)"],
+        Otherwise::Deny,
+    );
+    assert_eq!(p.decide("web.downloads", Some("https://example.com/private/a")), Decision::Deny);
+    let p = profile(&[], &["web.downloads(https://example.com/**)"], &[], Otherwise::Deny);
+    assert_eq!(p.decide("web.downloads", page), Decision::Ask);
+}
+
+#[test]
 fn an_allow_rule_does_not_open_what_a_deny_rule_closes() {
     let p = profile(&["files.*"], &[], &["files.read(Private/**)"], Otherwise::Ask);
 

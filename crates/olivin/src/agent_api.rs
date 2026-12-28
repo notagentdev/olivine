@@ -286,6 +286,7 @@ impl Workspace {
             "workspace.open" => self.api_workspace_open(call, window, cx),
             "editor.insert" => self.api_editor_insert(call, cx),
             "web.open" => self.api_web_open(call, window, cx),
+            "web.downloads" => self.api_web_downloads(call, cx),
             "widgets.errors" => self.api_widgets_errors(call),
             "settings.get" => self.api_settings_get(cx),
             "settings.set" => self.api_settings_set(call, window, cx),

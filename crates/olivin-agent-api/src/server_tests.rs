@@ -519,7 +519,7 @@ fn built_in_methods_and_event_filtering_and_queuing() {
     let mut client = h.connect();
 
     let list = client.call("app.methods", Map::new()).unwrap();
-    assert_eq!(list.as_array().unwrap().len(), 78);
+    assert_eq!(list.as_array().unwrap().len(), 79);
 
     // Unknown event kind refused.
     assert!(matches!(
@@ -588,7 +588,7 @@ fn changed_agents_file_takes_effect_without_restart() {
     agents.save_to(&h.agents_file).unwrap();
 
     let list = client.call("app.methods", Map::new()).unwrap();
-    assert_eq!(list.as_array().unwrap().len(), 78);
+    assert_eq!(list.as_array().unwrap().len(), 79);
 
     agents.profiles.clear();
     agents.save_to(&h.agents_file).unwrap();
@@ -894,6 +894,32 @@ fn ask_always_for_wildcard_resource_only_allows_that_exact_resource() {
     ));
 
     host.join().unwrap();
+}
+
+#[test]
+fn downloads_local_and_server_enforce_the_same_page_rule() {
+    let page = "https://example.com/a";
+    let h = Harness::new(&["*"], &[], &[], Otherwise::Ask);
+    let mut client = h.connect();
+    let args = || params(&[("url", json!(page))]);
+    let profile = Agents::load_from(&h.agents_file).profiles.remove(0);
+    assert_eq!(local_call(&profile, "web.downloads", args()).unwrap_err().code, ErrorCode::PermissionDenied);
+    assert!(matches!(
+        client.call("web.downloads", args()),
+        Err(ClientError::Api(ApiError { code: ErrorCode::PermissionDenied, .. }))
+    ));
+    // Existing wildcard permissions still authorize unrelated web methods.
+    assert!(local_call(&profile, "web.snapshot", args()).is_ok());
+
+    let scoped = Profile { allow: vec!["web.downloads(https://example.com/**)".into()], ..profile.clone() };
+    let (call, answered) = local_call(&scoped, "web.downloads", args()).unwrap();
+    assert_eq!(call.text("url"), Some(page));
+    call.reply(Ok(json!([])));
+    assert_eq!(answered.take(), Some(Ok(json!([]))));
+    let other = params(&[("url", json!("https://other.example/a"))]);
+    assert_eq!(local_call(&scoped, "web.downloads", other).unwrap_err().code, ErrorCode::PermissionDenied);
+    let denied = Profile { deny: vec!["web.*".into()], ..scoped };
+    assert_eq!(local_call(&denied, "web.downloads", args()).unwrap_err().code, ErrorCode::PermissionDenied);
 }
 
 #[test]

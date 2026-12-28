@@ -5,6 +5,14 @@ use tempfile::tempdir;
 use crate::{Agents, Otherwise, Profile, new_token};
 
 #[test]
+fn starter_profile_does_not_grant_download_visibility() {
+    let agents = Agents::starter().unwrap();
+    let profile = agents.profiles.first().unwrap();
+    assert_eq!(profile.decide("web.downloads", Some("https://example.com/a")), crate::Decision::Deny);
+    assert_eq!(profile.decide("web.snapshot", Some("https://example.com/a")), crate::Decision::Ask);
+}
+
+#[test]
 fn missing_and_broken_files_return_disabled_empty_agents() {
     let dir = tempdir().unwrap();
     let missing = dir.path().join("does-not-exist.json");

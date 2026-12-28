@@ -42,6 +42,8 @@ pub(crate) struct Download {
     pub path: PathBuf,
     /// The address, when the web view itself writes the file: a `blob:` or `data:` address, which only the page has.
     pub by_view: Option<String>,
+    /// Page identity and exact address at the time the transfer was offered.
+    pub origin: Option<(gpui::EntityId, String)>,
     shared: Arc<Shared>,
 }
 
@@ -61,7 +63,7 @@ impl Download {
             stop: AtomicBool::new(false),
             state: Mutex::new(state),
         };
-        Self { name, path, by_view, shared: Arc::new(shared) }
+        Self { name, path, by_view, origin: None, shared: Arc::new(shared) }
     }
 
     /// A file the web view writes to `path`.
@@ -105,6 +107,11 @@ impl Download {
             let _ = fs::remove_file(&download.path);
         }
         download
+    }
+
+    /// Progress held in memory; unlike the UI progress this never probes the filesystem.
+    pub(crate) fn reported_bytes(&self) -> u64 {
+        self.shared.done.load(Ordering::SeqCst)
     }
 
     pub(crate) fn state(&self) -> State {

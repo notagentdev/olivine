@@ -335,6 +335,12 @@ const METHODS: &[Method] = &[
         params: &[param("url", ParamKind::Text, true, Some(Resource::Url), "URL to open")],
     },
     Method {
+        name: "web.downloads",
+        access: Access::Control,
+        summary: "List download statuses for an open page",
+        params: &[PAGE],
+    },
+    Method {
         name: "web.snapshot",
         access: Access::Control,
         summary: "Read a web page as an outline with element refs",

@@ -20,6 +20,34 @@ use super::*;
 use crate::settings_view::SettingsEvent;
 use crate::{web_adblock, web_history};
 
+/// Return only in-memory, non-sensitive fields for downloads of one page at one address.
+fn page_download_rows(downloads: &[Download], page: gpui::EntityId, address: &str) -> serde_json::Value {
+    let rows: Vec<_> = downloads
+        .iter()
+        .rev()
+        .filter(|download| download.origin.as_ref().is_some_and(|(id, shown)| *id == page && shown == address))
+        .take(100)
+        .map(|download| {
+            let state = match download.state() {
+                State::Running => "running",
+                State::Done => "finished",
+                State::Stopped => "stopped",
+                State::Failed(_) => "failed",
+            };
+            let name = std::path::Path::new(&download.name)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            serde_json::json!({"name": name, "state": state, "bytes": download.reported_bytes()})
+        })
+        .collect();
+    serde_json::json!({"downloads": rows})
+}
+
+#[cfg(test)]
+#[path = "web_viewer_tests.rs"]
+mod web_viewer_tests;
+
 /// What the reader view says of a page that is not an article.
 const NO_ARTICLE: &str = "This page has no article to read.";
 /// What saving says when the vault has no free name left for the page.
@@ -247,8 +275,11 @@ impl Workspace {
         by_view: bool,
         cx: &mut Context<Self>,
     ) {
+        let origin = (page.entity_id(), page.read(cx).address().to_owned());
         if by_view {
-            self.web.downloads.push(Download::watched(address.to_owned(), path.to_path_buf()));
+            let mut download = Download::watched(address.to_owned(), path.to_path_buf());
+            download.origin = Some(origin);
+            self.web.downloads.push(download);
             self.watch_downloads(cx);
             return;
         }
@@ -267,12 +298,26 @@ impl Workspace {
             // Outside any update: the system may run its own loop while it answers.
             let request = web_downloads::Request { address, page: shown, agent, cookies: cookies() };
             this.update(cx, |this, cx| {
-                this.web.downloads.push(Download::start(request, &folder, &name));
+                let mut download = Download::start(request, &folder, &name);
+                download.origin = Some(origin);
+                this.web.downloads.push(download);
                 this.watch_downloads(cx);
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Privacy-limited download status for the current page and exact shown address.
+    pub(super) fn page_downloads(&self, page: &Entity<WebView>, cx: &gpui::App) -> serde_json::Value {
+        let attached = self
+            .tabs
+            .iter()
+            .any(|tab| tab.detached.is_none() && matches!(&tab.kind, TabKind::Web(web) if &web.page == page));
+        if !attached {
+            return serde_json::json!({"downloads": []});
+        }
+        page_download_rows(&self.web.downloads, page.entity_id(), page.read(cx).address())
     }
 
     pub(super) fn download_done(&mut self, address: &str, success: bool, cx: &mut Context<Self>) {

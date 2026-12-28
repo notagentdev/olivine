@@ -23,9 +23,9 @@ const WAIT_POLL: Duration = Duration::from_millis(100);
 const CLOSED: &str = "the tab of the page was closed";
 const NO_ANSWER: &str = "the page gave no answer in 10 seconds";
 
-/// The methods answered here, later than the call: every `web.*` but `web.open`.
+/// The web methods answered after their page script finishes.
 pub(in super::super) fn answers_later(method: &str) -> bool {
-    method.starts_with("web.") && method != "web.open"
+    method.starts_with("web.") && !matches!(method, "web.open" | "web.downloads")
 }
 
 enum Job {
@@ -65,6 +65,18 @@ fn web_address<'a>(tab: &'a Tab, cx: &'a App) -> Option<&'a str> {
 }
 
 impl Workspace {
+    pub(in super::super) fn api_web_downloads(&self, call: &Call, cx: &App) -> Result<Value, ApiError> {
+        if !self.web_links_enabled() {
+            return Err(failed("web pages in the app are off (the setting web_viewer_links)"));
+        }
+        let url = text(call, "url")?;
+        let page = &self.web_page(url, cx, false)?.page;
+        if page.read(cx).address() != url {
+            return Err(ApiError::new(ErrorCode::NotFound, "the page has navigated away"));
+        }
+        Ok(self.page_downloads(page, cx))
+    }
+
     /// Starts the script of a web call and answers the call when it is done, after 10 seconds at most.
     pub(in super::super) fn handle_web_call(&mut self, call: Call, cx: &mut Context<Self>) {
         let (page, job) = match self.start_web_call(&call, cx) {
@@ -93,7 +105,7 @@ impl Workspace {
             return Err(failed("web pages in the app are off (the setting web_viewer_links)"));
         }
         let url = text(call, "url")?;
-        let tab = self.web_page(url, cx)?;
+        let tab = self.web_page(url, cx, true)?;
         let target = |name: &str| -> Result<RefEntry, ApiError> {
             let id = text(call, name)?;
             tab.refs.resolve(id, url).cloned().ok_or_else(|| {
@@ -137,15 +149,17 @@ impl Workspace {
         Ok((tab.page.downgrade(), job))
     }
 
-    /// The web tab at `url`, the active one first; else the active tab when it is a web tab.
-    fn web_page(&self, url: &str, cx: &App) -> Result<&WebTab, ApiError> {
+    /// Script calls can fall back to the active tab because the script checks its live URL.
+    fn web_page(&self, url: &str, cx: &App, allow_active: bool) -> Result<&WebTab, ApiError> {
         let at_url = |index: &usize| self.tabs.get(*index).and_then(|tab| web_address(tab, cx)) == Some(url);
         let index = self
             .active
             .filter(at_url)
             .or_else(|| (0..self.tabs.len()).find(at_url))
             .or_else(|| {
-                self.active.filter(|index| self.tabs.get(*index).and_then(|tab| web_address(tab, cx)).is_some())
+                self.active.filter(|index| {
+                    allow_active && self.tabs.get(*index).and_then(|tab| web_address(tab, cx)).is_some()
+                })
             })
             .ok_or_else(|| ApiError::new(ErrorCode::NotFound, format!("no web tab is at {url}")))?;
         match self.tabs.get(index).map(|tab| &tab.kind) {

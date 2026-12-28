@@ -38,6 +38,12 @@ impl Profile {
         if self.denied_by_rule(method, resource) {
             return Decision::Deny;
         }
+        // Existing broad permissions must not silently acquire download visibility.
+        if method == "web.downloads"
+            && !self.allow.iter().chain(&self.ask).any(|rule| explicit_download_rule_matches(rule, resource))
+        {
+            return Decision::Deny;
+        }
         if self.ask.iter().any(|rule| rule_matches(rule, method, resource)) {
             return Decision::Ask;
         }
@@ -155,6 +161,13 @@ fn parse_rule(rule: &str) -> Result<ParsedRule<'_>, String> {
     };
 
     Ok(ParsedRule { methods, glob })
+}
+
+fn explicit_download_rule_matches(rule: &str, resource: Option<&str>) -> bool {
+    let Ok(parsed) = parse_rule(rule) else { return false };
+    matches!(parsed.methods, MethodMatcher::Exact("web.downloads"))
+        && parsed.glob.is_some()
+        && rule_matches(rule, "web.downloads", resource)
 }
 
 fn rule_matches(rule: &str, method: &str, resource: Option<&str>) -> bool {

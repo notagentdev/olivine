@@ -123,6 +123,35 @@ fn code(result: Result<Value, ApiError>) -> ErrorCode {
 }
 
 #[gpui::test]
+fn downloads_are_synchronous_site_scoped_and_do_not_run_scripts(cx: &mut TestAppContext) {
+    let (_fixture, ws, cx) = setup(cx, true);
+    let (scripts, _) = page(cx, &ws);
+    let site = profile(&["web.downloads(https://example.com/**)"]);
+    let params = args(&[("url", json!(URL))]);
+    let expected = json!({"downloads": []});
+    let answered = send(cx, &ws, &site, "web.downloads", params.clone());
+    assert_eq!(answered.take().unwrap().unwrap(), expected);
+    assert!(scripts.borrow().is_empty());
+
+    let other = args(&[("url", json!("https://other.example/"))]);
+    assert_eq!(local_call(&site, "web.downloads", other).unwrap_err().code, ErrorCode::PermissionDenied);
+    assert_eq!(local_call(&profile(&["*"]), "web.downloads", params).unwrap_err().code, ErrorCode::PermissionDenied);
+
+    let missing = "https://example.com/not-open";
+    let answered = send(cx, &ws, &site, "web.downloads", args(&[("url", json!(missing))]));
+    assert_eq!(answered.take().unwrap().unwrap_err().code, ErrorCode::NotFound);
+    assert!(scripts.borrow().is_empty());
+}
+
+#[gpui::test]
+fn downloads_respect_the_web_viewer_setting(cx: &mut TestAppContext) {
+    let (_fixture, ws, cx) = setup(cx, false);
+    let site = profile(&["web.downloads(https://example.com/**)"]);
+    let answered = send(cx, &ws, &site, "web.downloads", args(&[("url", json!(URL))]));
+    assert_eq!(answered.take().unwrap().unwrap_err().code, ErrorCode::Failed);
+}
+
+#[gpui::test]
 fn calls_reach_the_page_and_its_refs(cx: &mut TestAppContext) {
     let (_fixture, ws, cx) = setup(cx, true);
     let (scripts, replies) = page(cx, &ws);

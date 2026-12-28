@@ -3,9 +3,23 @@ use std::collections::HashSet;
 use crate::{Decision, EVENT_KINDS, ParamKind, method, methods};
 
 #[test]
+fn downloads_has_only_the_required_page_url() {
+    use crate::methods::{Access, Resource};
+
+    let entry = method("web.downloads").unwrap();
+    assert_eq!(entry.access, Access::Control);
+    assert_eq!(entry.params.len(), 1);
+    let page = entry.params.first().unwrap();
+    assert_eq!(page.name, "url");
+    assert_eq!(page.kind, ParamKind::Text);
+    assert!(page.required);
+    assert_eq!(page.resource, Some(Resource::Url));
+}
+
+#[test]
 fn method_list_matches_contract_invariants() {
     let all = methods();
-    assert_eq!(all.len(), 78);
+    assert_eq!(all.len(), 79);
 
     let mut seen = HashSet::new();
     for entry in all {

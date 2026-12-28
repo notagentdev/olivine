@@ -21,6 +21,20 @@ use crate::{Surroundings, run};
 
 pub(super) type Reply = Arc<dyn Fn(&Call) -> Result<Value, ApiError> + Send + Sync>;
 
+#[test]
+fn downloads_uses_the_registry_to_parse_only_a_page_url() {
+    let args = vec!["web.downloads".to_string(), "url=https://example.com/a?x=1".to_string()];
+    let parsed = crate::parse(&args, &mut io::empty());
+    let Ok((_, crate::Request::Call { method, params })) = parsed else { panic!("expected a method call") };
+    assert_eq!(method.name, "web.downloads");
+    assert_eq!(params, json!({"url": "https://example.com/a?x=1"}).as_object().unwrap().clone());
+    assert!(crate::parse(&["web.downloads".into()], &mut io::empty()).is_err());
+    assert!(
+        crate::parse(&["web.downloads".into(), "url=https://example.com".into(), "path=x".into()], &mut io::empty())
+            .is_err()
+    );
+}
+
 /// Answers every call with the params it was given.
 fn echo(call: &Call) -> Result<Value, ApiError> {
     let mut out = Map::new();
@@ -267,7 +281,7 @@ fn methods_prints_the_list_that_needs_no_app() {
     assert_eq!(outcome.code, 0);
     let lines: Vec<&str> = outcome.stdout.lines().collect();
     assert_eq!(lines.len(), methods().len());
-    assert_eq!(lines.len(), 78);
+    assert_eq!(lines.len(), 79);
     for entry in methods() {
         let line = lines.iter().find(|line| line.starts_with(entry.name)).unwrap();
         assert!(line.contains(entry.summary), "summary missing in {line}");
