@@ -7,6 +7,38 @@
 /// TeX keeps upright Greek separate from ordinary math letters.
 pub(super) fn replacement(name: &str) -> Option<&'static str> {
     Some(match name {
+        "backprime" => "‵",
+        "Bbbk" => "𝕜",
+        "beth" => "ℶ",
+        "bigstar" => "★",
+        "blacklozenge" => "⧫",
+        "blacksquare" => "■",
+        "blacktriangle" => "▴",
+        "blacktriangledown" => "▾",
+        "Box" | "square" => "□",
+        "checkmark" => "✓",
+        "circledS" => "Ⓢ",
+        "complement" => "∁",
+        "daleth" => "ℸ",
+        "diagdown" => "╲",
+        "diagup" => "╱",
+        "Diamond" => "◇",
+        "digamma" => "ϝ",
+        "eth" => "ð",
+        "Finv" => "Ⅎ",
+        "Game" => "⅁",
+        "gimel" => "ℷ",
+        "hslash" => "ℏ",
+        "lozenge" => "◊",
+        "maltese" => "✠",
+        "measuredangle" => "∡",
+        "mho" => "℧",
+        "nexists" => "∄",
+        "sphericalangle" => "∢",
+        "triangledown" => "▿",
+        "varkappa" => "ϰ",
+        "varnothing" => "∅",
+        "vartriangle" => "▵",
         "Doteq" => "≑",
         "doublecap" => "⋒",
         "doublecup" => "⋓",
@@ -261,6 +293,57 @@ mod tests {
                     Ok(_) => errors.push(format!("{source} has no visible glyph")),
                     Err(error) => errors.push(format!("{source} failed with {error}")),
                 }
+            }
+        }
+        assert!(errors.is_empty(), "{}", errors.join("\n"));
+    }
+
+    #[test]
+    fn ams_symbols_reach_the_renderer_from_a_note() {
+        let mut errors = Vec::new();
+        for name in [
+            "backprime",
+            "Bbbk",
+            "beth",
+            "bigstar",
+            "blacklozenge",
+            "blacksquare",
+            "blacktriangle",
+            "blacktriangledown",
+            "Box",
+            "checkmark",
+            "circledS",
+            "complement",
+            "daleth",
+            "diagdown",
+            "diagup",
+            "Diamond",
+            "digamma",
+            "eth",
+            "Finv",
+            "Game",
+            "gimel",
+            "hslash",
+            "lozenge",
+            "maltese",
+            "measuredangle",
+            "mho",
+            "nexists",
+            "sphericalangle",
+            "square",
+            "triangledown",
+            "varkappa",
+            "varnothing",
+            "vartriangle",
+        ] {
+            let note = format!("$$\n\\{name}\n$$");
+            let resolved = pass::run(&olivin_markdown::syntax(&note), &note);
+            let formula = resolved.first().expect("display math");
+            assert!(formula.source.contains(replacement(name).unwrap()), "{name}");
+            match typeset(&Recipe { source: formula.source.clone(), display: true }) {
+                Ok(rendered) if rendered.width > 0. && rendered.svg.contains("path") => {}
+                Ok(_) => errors.push(format!("{name} has no visible glyph")),
+                Err(reason) => errors.push(format!("{name} failed with {reason}")),
             }
         }
         assert!(errors.is_empty(), "{}", errors.join("\n"));
