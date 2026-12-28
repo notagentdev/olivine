@@ -4,7 +4,7 @@
 //! result back from the workspace: the note of the dock is one of the tabs, so the tests check that the tab and its
 //! save path go on while the dock shows it.
 
-use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
+use gpui::{Entity, Focusable, TestAppContext, VisualTestContext, px, size};
 use olivin_editor::Editor;
 
 use crate::root::Launch;
@@ -121,7 +121,7 @@ fn the_note_of_the_dock_saves_along_the_usual_path_of_a_tab(cx: &mut TestAppCont
 #[gpui::test]
 fn a_click_in_the_dock_gives_the_keyboard_to_its_note(cx: &mut TestAppContext) {
     let fixture = fixture();
-    let (ws, cx) = open(cx, &fixture, &["a", "b"]);
+    let (_ws, cx) = open(cx, &fixture, &["a", "b"]);
     dock(cx);
 
     click(cx, "dock-note-body");

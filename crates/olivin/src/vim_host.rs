@@ -52,13 +52,15 @@ impl Workspace {
                 }
             }
             VimHost::Edit(None) => {
-                let group = self.tabs.get(index).map(|tab| tab.group).unwrap_or_default();
-                self.new_tab(group, window, cx);
+                if let Some(tab) = self.tabs.get(index) {
+                    self.new_tab(tab.group, window, cx);
+                }
             }
             VimHost::Edit(Some(name)) => self.vim_open(name, path.as_ref(), window, cx),
             VimHost::Buffer { forward } => self.step_tab(*forward, window, cx),
             VimHost::Split { vertical } => {
-                let direction = if *vertical { super::groups::Direction::Right } else { super::groups::Direction::Down };
+                let direction =
+                    if *vertical { super::groups::Direction::Right } else { super::groups::Direction::Down };
                 self.move_active_to_group(direction, true, window, cx);
             }
             VimHost::Read(name) => {

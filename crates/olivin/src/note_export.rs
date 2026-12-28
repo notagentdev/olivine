@@ -210,7 +210,6 @@ fn write_export(path: &Path, source: &str, title: &str, options: &PdfExportOptio
 }
 
 fn print_colors(cx: &gpui::App) -> pdf::PdfColors {
-    use gpui::BorrowAppContext as _;
     let enabled = cx
         .try_global::<crate::snippets::Snippets>()
         .into_iter()
