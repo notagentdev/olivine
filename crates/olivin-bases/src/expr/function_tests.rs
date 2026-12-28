@@ -154,11 +154,18 @@ fn regex_replacements_expand_context_optional_groups_and_literal_dollars() {
 }
 
 #[test]
-fn regex_limits_reject_oversized_patterns_and_expansions() {
-    use super::{regex::RegexValue, value::MAX_BYTES};
-    assert_eq!(RegexValue::compile(&"x".repeat(4097), "").unwrap_err(), "regular expression is too large");
+fn long_patterns_and_large_replacements_work() {
+    use super::regex::RegexValue;
+    // A pattern past the old 4096-byte cap compiles and matches.
+    let long = "x".repeat(5_000);
+    let re = RegexValue::compile(&long, "").unwrap();
+    assert_eq!(re.replace(&long, "-").unwrap(), "-");
+    // A replacement past the old one megabyte cap is allowed.
     let re = RegexValue::compile("x", "g").unwrap();
-    assert_eq!(re.replace("xx", &"a".repeat(MAX_BYTES / 2 + 1)).unwrap_err(), "text result is too large");
+    let large = "a".repeat(1_200_000);
+    assert_eq!(re.replace("xx", &large).unwrap(), format!("{large}{large}"));
+    // A pattern that cannot compile is still an error, and `$?` stays literal.
+    assert!(RegexValue::compile("(", "").is_err());
     assert_eq!(re.replace("x", "$?").unwrap(), "$?");
 }
 

@@ -3,7 +3,6 @@ use std::sync::Arc;
 use fancy_regex::{Captures, Regex, RegexBuilder};
 
 use super::Value;
-use super::value::MAX_BYTES;
 
 #[derive(Clone, Debug)]
 pub struct RegexValue {
@@ -14,9 +13,6 @@ pub struct RegexValue {
 
 impl RegexValue {
     pub(super) fn compile(pattern: &str, flags: &str) -> Result<Self, String> {
-        if pattern.len() > 4096 {
-            return Err("regular expression is too large".into());
-        }
         let mut seen = String::new();
         for flag in flags.chars() {
             if !"dgimsuy".contains(flag) || seen.contains(flag) {
@@ -65,7 +61,6 @@ impl RegexValue {
 
     pub(super) fn split(&self, text: &str, limit: usize) -> Result<Vec<Value>, String> {
         let mut parts = Vec::new();
-        let mut bytes = MAX_BYTES;
         if limit == 0 || (text.is_empty() && self.matches(text)?) {
             return Ok(parts);
         }
@@ -76,26 +71,25 @@ impl RegexValue {
             if found.start() == found.end() && (found.start() == end || found.start() == text.len()) {
                 continue;
             }
-            parts.push(split_part(segment(text, end, found.start()), &mut bytes)?);
+            parts.push(split_part(segment(text, end, found.start())));
             for i in 1..captures.len() {
                 if parts.len() >= limit {
                     break;
                 }
-                parts.push(captures.get(i).map_or(Ok(Value::Null), |found| split_part(found.as_str(), &mut bytes))?);
+                parts.push(captures.get(i).map_or(Value::Null, |found| split_part(found.as_str())));
             }
             if parts.len() == limit {
                 return Ok(parts);
             }
             end = found.end();
         }
-        parts.push(split_part(segment(text, end, text.len()), &mut bytes)?);
+        parts.push(split_part(segment(text, end, text.len())));
         Ok(parts)
     }
 }
 
-fn split_part(text: &str, bytes: &mut usize) -> Result<Value, String> {
-    *bytes = bytes.checked_sub(text.len()).ok_or_else(|| "split result is too large".to_owned())?;
-    Ok(Value::Text(text.into()))
+fn split_part(text: &str) -> Value {
+    Value::Text(text.into())
 }
 
 fn segment(text: &str, start: usize, end: usize) -> &str {
@@ -145,10 +139,11 @@ fn replacement(
     push(out, template)
 }
 
+/// Append to a text that grows while a formula produces it. The growth is
+/// fallible, so a formula that would build more text than the machine can hold
+/// reports an error instead of aborting the process.
 pub(super) fn push(out: &mut String, text: &str) -> Result<(), String> {
-    if out.len() + text.len() > MAX_BYTES {
-        return Err("text result is too large".into());
-    }
+    out.try_reserve(text.len()).map_err(|_| "text result is too large".to_owned())?;
     out.push_str(text);
     Ok(())
 }

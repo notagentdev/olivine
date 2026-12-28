@@ -10,10 +10,12 @@ use olivin_vault::format;
 use super::eval::{Eval, ResultValue};
 use super::{DateValue, Duration, Expr, Value};
 
-pub(super) fn call(eval: &mut Eval<'_>, name: &str, args: &[Expr]) -> ResultValue {
+/// Check the name and the number of arguments before any of them is read, so
+/// that a call which cannot work costs nothing.
+pub(super) fn check(name: &str, count: usize) -> Result<(), String> {
     arity(
         name,
-        args.len(),
+        count,
         match name {
             "if" => (2, 3),
             "link" => (1, 2),
@@ -22,7 +24,17 @@ pub(super) fn call(eval: &mut Eval<'_>, name: &str, args: &[Expr]) -> ResultValu
             "escapeHTML" | "date" | "duration" | "file" | "html" | "image" | "icon" | "list" | "number" => (1, 1),
             _ => return Err(format!("unknown function: {name}")),
         },
-    )?;
+    )
+}
+
+/// `if` reads its branches only as far as it needs them, so its arguments are
+/// evaluated by the plain recursive path.
+pub(super) fn lazy(name: &str) -> bool {
+    name == "if"
+}
+
+pub(super) fn call(eval: &mut Eval<'_>, name: &str, args: &[Expr]) -> ResultValue {
+    check(name, args.len())?;
     if name == "if" {
         let mut args = args.iter();
         let condition = eval.value(next(&mut args)?)?;
@@ -34,6 +46,11 @@ pub(super) fn call(eval: &mut Eval<'_>, name: &str, args: &[Expr]) -> ResultValu
         };
     }
     let args = eager(eval, args)?;
+    call_values(eval, name, args)
+}
+
+/// Apply a call whose arguments are already values.
+pub(super) fn call_values(eval: &Eval<'_>, name: &str, args: Vec<Value>) -> ResultValue {
     let mut args = args.into_iter();
     let scope = eval.scope;
     match name {
@@ -235,14 +252,7 @@ fn number_method(number: f64, name: &str, args: &[Value]) -> ResultValue {
 }
 
 fn eager(eval: &mut Eval<'_>, args: &[Expr]) -> Result<Vec<Value>, String> {
-    let (mut items, mut bytes) = (super::value::MAX_ITEMS, super::value::MAX_BYTES);
-    args.iter()
-        .map(|arg| {
-            let value = eval.value(arg)?;
-            value.check(&mut items, &mut bytes, 0)?;
-            Ok(value)
-        })
-        .collect()
+    args.iter().map(|arg| eval.value(arg)).collect()
 }
 
 fn next<T>(args: &mut impl Iterator<Item = T>) -> Result<T, String> {

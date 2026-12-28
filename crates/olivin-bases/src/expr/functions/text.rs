@@ -1,6 +1,5 @@
 use super::super::eval::ResultValue;
 use super::super::regex::push;
-use super::super::value::{MAX_BYTES, MAX_ITEMS};
 use super::{Value, arity, as_number, as_text, next, slice_range, unknown};
 
 pub(super) fn method(text: &str, name: &str, args: &[Value]) -> ResultValue {
@@ -44,10 +43,17 @@ pub(super) fn method(text: &str, name: &str, args: &[Value]) -> ResultValue {
             if text.is_empty() {
                 return Ok(Value::Text(String::new()));
             }
-            if count > (MAX_BYTES / text.len()) as f64 {
-                return Err("text result is too large".into());
+            // A count beyond the address space saturates, so the product is the
+            // only place that can overflow; a reservation that cannot be met
+            // is an ordinary error rather than an aborted process.
+            let times = count as usize;
+            let size = text.len().checked_mul(times).ok_or_else(|| "text result is too large".to_owned())?;
+            let mut out = String::new();
+            out.try_reserve_exact(size).map_err(|_| "text result is too large".to_owned())?;
+            for _ in 0..times {
+                out.push_str(text);
             }
-            Ok(Value::Text(text.repeat(count as usize)))
+            Ok(Value::Text(out))
         }
         "reverse" => Ok(Value::Text(text.chars().rev().collect())),
         "slice" => {
@@ -92,9 +98,9 @@ fn replace(text: &str, pattern: &str, replacement: &str) -> Result<String, Strin
 fn split(text: &str, args: &[Value]) -> ResultValue {
     let mut args = args.iter();
     let separator = next(&mut args)?;
-    let limit = args.next().map_or(Ok(MAX_ITEMS), |n| {
-        Ok::<usize, String>(as_number(n)?.trunc().rem_euclid(4_294_967_296.0).min(MAX_ITEMS as f64) as usize)
-    })?;
+    let limit = args
+        .next()
+        .map_or(Ok(usize::MAX), |n| Ok::<usize, String>(as_number(n)?.trunc().rem_euclid(4_294_967_296.0) as usize))?;
     let items = match separator {
         Value::Regex(regex) => regex.split(text, limit)?,
         sep => {

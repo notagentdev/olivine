@@ -39,9 +39,6 @@ pub enum Value {
     Error(String),
 }
 
-pub(super) const MAX_BYTES: usize = 1_000_000;
-pub(super) const MAX_ITEMS: usize = 100_000;
-
 impl Value {
     pub fn list(items: impl IntoIterator<Item = Value>) -> Self {
         Self::List(items.into_iter().collect())
@@ -162,47 +159,6 @@ impl Value {
             Self::Link(link) => (&link.target, link.heading.as_deref(), false),
             _ => ("", None, false),
         }
-    }
-
-    pub(super) fn check(&self, items: &mut usize, bytes: &mut usize, depth: usize) -> Result<(), String> {
-        if depth == super::parser::MAX_DEPTH || *items == 0 {
-            return Err("value is too large or deeply nested".into());
-        }
-        *items -= 1;
-        let use_bytes = |bytes: &mut usize, used| {
-            *bytes = bytes.checked_sub(used).ok_or_else(|| "value is too large".to_owned())?;
-            Ok::<(), String>(())
-        };
-        match self {
-            Self::List(items_list) => {
-                for item in items_list.iter() {
-                    item.check(items, bytes, depth + 1)?;
-                }
-            }
-            Self::Object(entries) => {
-                for (key, value) in entries.iter() {
-                    use_bytes(bytes, key.len())?;
-                    value.check(items, bytes, depth + 1)?;
-                }
-            }
-            Self::Link(link) => {
-                use_bytes(bytes, link.target.len())?;
-                use_bytes(bytes, link.heading.as_ref().map_or(0, String::len))?;
-                if let Some(value) = &link.display {
-                    value.check(items, bytes, depth + 1)?;
-                }
-            }
-            Self::Url(url) => {
-                use_bytes(bytes, url.address.len())?;
-                if let Some(value) = &url.display {
-                    value.check(items, bytes, depth + 1)?;
-                }
-            }
-            Self::Text(text) | Self::Html(text) | Self::Image(text) | Self::Icon(text) => use_bytes(bytes, text.len())?,
-            Self::Error(message) => return Err(message.clone()),
-            _ => {}
-        }
-        Ok(())
     }
 }
 

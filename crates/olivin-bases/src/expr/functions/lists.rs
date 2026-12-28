@@ -1,6 +1,5 @@
 use super::super::eval::{Eval, ResultValue};
 use super::super::regex::push;
-use super::super::value::{MAX_BYTES, MAX_ITEMS};
 use super::{Expr, Value, arity, as_text, eager, finite, next, slice_range, unknown};
 
 pub(super) fn method(eval: &mut Eval<'_>, items: &[Value], name: &str, args: &[Expr]) -> ResultValue {
@@ -88,11 +87,9 @@ fn transform(eval: &mut Eval<'_>, items: &[Value], name: &str, args: &[Expr]) ->
         return Ok(acc);
     }
     let mut output = Vec::new();
-    let (mut items_left, mut bytes_left) = (MAX_ITEMS - 1, MAX_BYTES);
     for (index, item) in items.iter().enumerate() {
         let value = eval.iterate(expression, item, index, None)?;
         if name == "map" {
-            value.check(&mut items_left, &mut bytes_left, 1)?;
             output.push(value);
         } else if value.truthy() {
             output.push(item.clone());

@@ -229,25 +229,67 @@ fn equality_never_coerces_unlike_values_with_matching_display_text() {
 }
 
 #[test]
-fn oversized_properties_are_cell_errors_without_affecting_other_columns() {
+fn a_property_beyond_the_old_size_limit_reads_like_any_other() {
     let mut vault = Fixture::new();
-    vault.0[0].properties.push(("huge".into(), Text("a".repeat(super::value::MAX_BYTES + 1))));
+    let huge = "a".repeat(1_200_000);
+    vault.0[0].properties.push(("huge".into(), Text(huge.clone())));
     let scope = vault.scope();
     let invalid = BTreeMap::new();
     let mut row = super::eval::Eval::for_row(&scope, &invalid);
-    assert_eq!(row.property(("note", "huge")), Value::Error("value is too large".into()));
+    assert_eq!(row.property(("note", "huge")), Value::Text(huge));
     assert_eq!(row.property(("note", "price")), Value::Number(12.5));
 }
 
 #[test]
-fn nested_formulas_share_the_evaluation_depth_limit() {
+fn one_flat_chain_beyond_the_old_limits_parses_evaluates_and_frees_without_recursing() {
+    // 600 000 terms are more than a million steps of work, and one left spine:
+    // parsing, evaluating and freeing it must all stay flat.
+    let source = format!("1{}", " + 1".repeat(600_000));
+    let vault = Fixture::new();
+    let expr = parse(&source).unwrap();
+    assert_eq!(expr.eval(&vault.scope()), Value::Number(600_001.0));
+}
+
+#[test]
+fn chains_longer_than_the_old_depth_limit_work_inside_a_formula() {
     let vault = Fixture::new();
     let mut scope = vault.scope();
-    let prefix = "1 + ".repeat(34);
-    let formulas = BTreeMap::from([("total".into(), parse(&format!("{prefix}1")).unwrap())]);
+    let body = format!("1{}", " + 1".repeat(199));
+    let formulas = BTreeMap::from([("total".into(), parse(&body).unwrap())]);
     scope.formulas = Some(&formulas);
-    let source = format!("formula.total{}", " + 1".repeat(34));
-    assert_eq!(eval(&scope, &source), Value::Error("expression exceeds evaluation limits".into()));
+    eq(&scope, "formula.total + 1", Value::Number(201.0));
+}
+
+#[test]
+fn text_and_lists_beyond_the_old_size_limits_hold() {
+    let vault = Fixture::new();
+    let scope = vault.scope();
+    eq(&scope, "'ab'.repeat(600000).length", Value::Number(1_200_000.0));
+    eq(&scope, "'a'.repeat(150000).split('').length", Value::Number(150_000.0));
+    eq(&scope, "'a'.repeat(120000).split('').map(value.length).length", Value::Number(120_000.0));
+}
+
+#[test]
+fn nesting_beyond_the_old_limit_is_read() {
+    let vault = Fixture::new();
+    let scope = vault.scope();
+    let deeply = format!("{}1{}", "(".repeat(5_000), ")".repeat(5_000));
+    eq(&scope, &deeply, Value::Number(1.0));
+    // Function arguments nested well past the old 64 levels.
+    let calls = format!("{}1{}", "number(".repeat(400), ")".repeat(400));
+    eq(&scope, &calls, Value::Number(1.0));
+    // A list nested the same way keeps its shape and is not cut short.
+    let lists = format!("{}1{}", "[".repeat(1_000), "]".repeat(1_000));
+    let value = parse(&lists).unwrap().eval(&scope);
+    assert!(!matches!(value, Value::Error(_)), "nested lists stay a value: {value:?}");
+    let mut depth = 0;
+    let mut current = &value;
+    while let Value::List(items) = current {
+        let Some(item) = items.first() else { break };
+        depth += 1;
+        current = item;
+    }
+    assert_eq!(depth, 1_000);
 }
 
 #[test]
