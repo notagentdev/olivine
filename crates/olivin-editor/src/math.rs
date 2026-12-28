@@ -942,6 +942,20 @@ mod tests {
     }
 
     #[test]
+    fn labelled_arrows_and_declared_pairs_reach_the_typesetter() {
+        for source in [
+            r"\xrightarrow[b]{a}",
+            r"\DeclarePairedDelimiter{\abs}{(}{)}\abs*{x}",
+            r"\abs{x}",
+            r"\newcommand{\nextstep}{\xrightarrow{go}}a\nextstep b",
+        ] {
+            let formula = resolved(&format!("$$\n{source}\n$$"));
+            assert!(!formula.source.starts_with(pass::ERROR), "{}", formula.source);
+            assert!(typeset(&Recipe { source: formula.source.clone(), display: true }).is_ok(), "{}", formula.source);
+        }
+    }
+
+    #[test]
     fn a_formula_of_20_kilobytes_with_a_macro_typesets() {
         let text = format!("$$\n\\newcommand{{\\x}}{{x}}{}x\n$$", r"\x + ".repeat(4_200));
         assert!(text.len() > 20 * 1024);

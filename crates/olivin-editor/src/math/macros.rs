@@ -2,6 +2,7 @@
 //! `\DeclareMathOperator` hold from where they stand to the end of the note. Rules:
 //! <https://docs.mathjax.org/en/latest/input/tex/macros.html>.
 
+mod mathtools;
 mod physics;
 mod symbols;
 
@@ -185,6 +186,16 @@ impl Macros {
             at = start + len + used;
         }
         out.push_str(work.get(at..).unwrap_or_default());
+        // A declared pair can override a physics command such as \abs.
+        let out = if out.contains(r"\DeclarePaired")
+            || out.contains(r"\x")
+            || out.contains(r"\lparen")
+            || out.contains(r"\rparen")
+        {
+            mathtools::expand(&out)?
+        } else {
+            out
+        };
         physics::expand(&out)
     }
 
