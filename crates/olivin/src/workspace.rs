@@ -4626,7 +4626,7 @@ impl Workspace {
             .or_else(|| self.git.modal())
             .or_else(|| self.pdf_export_dialog(cx))
             .or_else(|| self.toolbar_dialog(cx))
-            .or_else(|| self.assistant_dialog(cx));
+            .or_else(|| self.assistant_dialog(window, cx));
         let widths = self.layout_groups(window);
         let (header, ribbon, centre) = (
             self.header(&widths, window, cx),

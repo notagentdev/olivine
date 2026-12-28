@@ -18,6 +18,7 @@ mod board_tests;
 pub(crate) mod canvas;
 pub(crate) mod context;
 mod mentions;
+mod move_panel;
 mod properties;
 mod property_dialog;
 
@@ -67,6 +68,7 @@ pub(crate) struct Dialog {
     /// Which parts of the request besides the selection the user keeps sending.
     pub send: context::Parts,
     mentions: mentions::Mentions,
+    position: move_panel::Position,
     _mention_keys: gpui::Subscription,
     /// The answer as text, for the clipboard and for the note.
     pub text: String,
@@ -165,6 +167,7 @@ impl Workspace {
             canvas: None,
             send: context::Parts::default(),
             mentions: mentions::Mentions::default(),
+            position: move_panel::Position::default(),
             _mention_keys: keys,
             text: String::new(),
             status,
@@ -538,7 +541,7 @@ impl Workspace {
         cx.notify();
     }
     /// The dialog of the assistant, drawn over the document.
-    pub(in crate::workspace) fn assistant_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(in crate::workspace) fn assistant_dialog(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if let Some(panel) = self.assistant_properties_panel(cx) {
             return Some(panel);
         }
@@ -709,20 +712,21 @@ impl Workspace {
                 "assistant-permission",
             )
         });
+        let offset = dialog.position.offset(window);
         let panel = named(
             div()
                 .flex()
                 .flex_col()
                 .gap_2()
                 .p_4()
-                .w(px(560.))
+                .w(px(560.).min(window.viewport_size().width))
+                .max_h((window.viewport_size().height - px(MODAL_TOP) - offset.y).max(px(48.)))
                 .bg(colors.surface)
                 .rounded(RADIUS_M)
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
+                    named(div().flex().flex_none().items_center().gap_2(), "assistant-grip")
+                        .cursor(gpui::CursorStyle::OpenHand)
+                        .on_mouse_down(MouseButton::Left, cx.listener(Self::grab_prompt))
                         .child(div().flex_1().text_size(FONT_UI_SMALL).text_color(colors.text).child(title))
                         .child(named(
                             div().text_size(FONT_UI_SMALLER).text_color(colors.text_faint).child(dialog.note.clone()),
@@ -741,12 +745,13 @@ impl Workspace {
                 .child(buttons),
             "assistant",
         )
+        .overflow_y_scroll()
         // The multi-line editor binds Enter before raw key listeners see it.
         .capture_action(cx.listener(|this, _: &olivin_editor::Enter, window, cx| {
             cx.stop_propagation();
             this.assistant_send(window, cx);
         }));
-        Some(panel.into_any_element())
+        Some(div().relative().left(offset.x).top(offset.y).child(panel).child(self.watch_prompt(cx)).into_any_element())
     }
 }
 

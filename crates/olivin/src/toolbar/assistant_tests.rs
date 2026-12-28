@@ -564,3 +564,34 @@ fn mention_keys_and_clicks_edit_the_prompt_without_sending(cx: &mut TestAppConte
     assert_eq!(prompt_of(&setup, cx), "Review @context @selection @properties ");
     assert!(asked(&offline).is_empty());
 }
+
+#[gpui::test]
+fn dragging_the_prompt_header_stops_on_release_outside_it(cx: &mut TestAppContext) {
+    use gpui::MouseButton;
+    let (setup, offline, cx) = open(cx, "one two", configured(true, true), Vec::new());
+    press(cx, "secondary-a");
+    press(cx, "secondary-shift-space");
+    let prompt = prompt_of(&setup, cx);
+    let initial = bounds(cx, "assistant").origin;
+    let grip = bounds(cx, "assistant-grip").center();
+    let delta = point(px(90.), px(-36.));
+    cx.simulate_mouse_down(grip, MouseButton::Left, Modifiers::default());
+    repaint(cx);
+    cx.simulate_mouse_move(grip + delta, Some(MouseButton::Left), Modifiers::default());
+    repaint(cx);
+    assert_eq!(bounds(cx, "assistant").origin, initial + delta);
+    let outside = point(px(5.), px(4.));
+    cx.simulate_mouse_move(outside, Some(MouseButton::Left), Modifiers::default());
+    repaint(cx);
+    cx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::default());
+    repaint(cx);
+    let moved = bounds(cx, "assistant").origin;
+    assert!(moved.x >= px(0.) && moved.y >= px(0.), "{moved:?}");
+    cx.simulate_mouse_move(grip, None, Modifiers::default());
+    repaint(cx);
+    assert_eq!(bounds(cx, "assistant").origin, moved);
+    assert_eq!(prompt_of(&setup, cx), prompt);
+    assert!(asked(&offline).is_empty());
+    click_on(cx, "assistant-cancel");
+    assert_eq!(prompt_of(&setup, cx), "");
+}
