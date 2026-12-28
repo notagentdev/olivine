@@ -128,6 +128,22 @@ fn palette_rows(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<Ve
 }
 
 #[gpui::test]
+fn property_generation_uses_the_reasoning_model_with_default_fallback(cx: &mut TestAppContext) {
+    let mut config = configured(true);
+    config.ai.routing.reasoning_model = Some("reasoning".into());
+    let replies = vec![Ok(r#"{"properties":{"topic":"Garden"}}"#.into()); 2];
+    let (setup, cx) = opened(cx, &[("a.md", NOTE)], &["a.md"], config, replies);
+    open_dialog(cx, &setup.workspace);
+    set_names(cx, &setup.workspace, "topic");
+    click(cx, "assistant-properties-send");
+    repaint(cx);
+    setup.workspace.update(cx, |workspace, _| workspace.toolbar.config.ai.routing.reasoning_model = None);
+    click(cx, "assistant-properties-send");
+    repaint(cx);
+    assert_eq!(setup.offline.lock().expect("the fake service").models, vec!["reasoning", "small"]);
+}
+
+#[gpui::test]
 fn the_command_opens_the_dialog_with_the_names_of_the_notes_beside_it(cx: &mut TestAppContext) {
     let (setup, cx) = opened(cx, &[("a.md", NOTE), ("b.md", NEIGHBOUR)], &["a.md"], configured(true), Vec::new());
 

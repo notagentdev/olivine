@@ -114,6 +114,24 @@ fn click_on(cx: &mut VisualTestContext, id: &str) {
 }
 
 #[gpui::test]
+fn board_generation_uses_the_reasoning_model_with_default_fallback(cx: &mut TestAppContext) {
+    let mut config = configured(true);
+    config.ai.routing.reasoning_model = Some("reasoning".into());
+    let (setup, cx) = opened(
+        cx,
+        &[("board.canvas", BOARD)],
+        &["board.canvas"],
+        config,
+        vec![Ok("idea".into()), Ok("another idea".into())],
+    );
+    ask(cx, &setup.workspace, true);
+    click_on(cx, "assistant-board-send");
+    setup.workspace.update(cx, |workspace, _| workspace.toolbar.config.ai.routing.reasoning_model = None);
+    click_on(cx, "assistant-board-send");
+    assert_eq!(setup.offline.lock().expect("the fake service").models, vec!["reasoning", "small"]);
+}
+
+#[gpui::test]
 fn the_answer_about_a_board_becomes_a_card(cx: &mut TestAppContext) {
     let (setup, cx) = opened(
         cx,

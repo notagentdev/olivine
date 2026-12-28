@@ -93,6 +93,10 @@ fn the_built_in_prompts_keep_the_first_one_and_example_every_placeholder() {
         assert!(all.contains(placeholder), "no example shows {placeholder}");
     }
     assert!(prompts.iter().all(|prompt| !prompt.trim().is_empty()), "an example has no prompt");
+    assert_eq!(
+        templates.iter().find(|t| t.name == "Tasks").unwrap().prompt,
+        "Turn {{selection}} into Markdown checkboxes. Keep stated deadlines. Use `📅 {{date}}` for tasks due today."
+    );
 }
 
 #[test]
@@ -106,6 +110,117 @@ fn saved_prompts_come_back_exactly_as_they_were_saved() {
     let loaded = Config::parse(saved.clone()).expect("the settings load again");
     assert_eq!(json!(loaded), saved);
     assert_eq!(loaded.ai.templates, config.ai.templates, "the saved prompts are not rewritten from the defaults");
+}
+
+#[test]
+fn old_settings_without_routing_keep_the_disabled_assistant_and_add_no_credentials() {
+    let mut data = json!(Config::default());
+    let ai = data["ai"].as_object_mut().unwrap();
+    assert!(ai.remove("routing").is_some());
+
+    let loaded = Config::parse(data.clone()).expect("pre-routing settings remain valid");
+    assert!(!loaded.ai.enabled);
+    assert!(!loaded.ai.consent);
+    assert!(loaded.ai.endpoint.is_empty());
+    assert!(loaded.ai.model.is_empty());
+    assert_eq!(loaded.ai.routing, super::ai::routing::Preference::default());
+
+    let ai = data["ai"].as_object().unwrap();
+    for forbidden in ["key", "api_key", "token", "secret", "credential"] {
+        assert!(!ai.contains_key(forbidden), "old settings unexpectedly contain {forbidden}");
+    }
+}
+
+#[test]
+fn rewrite_settings_are_opt_in_and_default_to_one_character() {
+    let ai = Ai::default();
+    assert!(!ai.rewrite_enabled);
+    assert_eq!(ai.rewrite_min_length, 1);
+}
+
+#[test]
+fn old_settings_without_rewrite_settings_keep_their_routing_and_remain_valid() {
+    let mut data = json!(Config::default());
+    let ai = data["ai"].as_object_mut().unwrap();
+    assert!(ai.remove("rewrite_enabled").is_some());
+    assert!(ai.remove("rewrite_min_length").is_some());
+    let routing = ai["routing"].clone();
+
+    let loaded = Config::parse(data).expect("pre-rewrite settings remain valid");
+    assert!(!loaded.ai.rewrite_enabled);
+    assert_eq!(loaded.ai.rewrite_min_length, 1);
+    assert_eq!(json!(loaded.ai.routing), routing);
+}
+
+#[test]
+fn rewrite_minimum_must_be_at_least_one_character() {
+    let mut data = json!(Config::default());
+    data["ai"]["rewrite_min_length"] = json!(0);
+    assert!(Config::parse(data).is_none());
+}
+
+#[test]
+fn importing_old_settings_preserves_disabled_state_and_consent() {
+    let mut data = json!(Config::default());
+    let ai = data["ai"].as_object_mut().unwrap();
+    ai.insert("enabled".to_owned(), json!(false));
+    ai.insert("consent".to_owned(), json!(true));
+    assert!(ai.remove("routing").is_some());
+
+    let loaded = Config::parse(data.clone()).expect("pre-routing settings remain valid");
+    assert!(!loaded.ai.enabled);
+    assert!(loaded.ai.consent);
+    assert_eq!(loaded.ai.routing, super::ai::routing::Preference::default());
+}
+
+#[test]
+fn prior_layout_without_new_ai_fields_imports_unchanged() {
+    let mut data = json!(Config::default());
+    let old_layout = data["layout"].clone();
+    let ai = data["ai"].as_object_mut().unwrap();
+    ai.remove("routing");
+    ai.remove("rewrite_enabled");
+    ai.remove("rewrite_min_length");
+    let loaded = Config::parse(data).unwrap();
+    assert_eq!(json!(loaded.layout), old_layout);
+    assert!(!loaded.ai.on());
+    assert_eq!(loaded.ai.routing.model_for_command("ai:improve", "fallback"), "fallback");
+}
+
+#[test]
+fn routing_import_rejects_malformed_or_credential_fields() {
+    for (field, value) in [
+        ("fast_model", json!(123)),
+        ("reasoning_model", json!(["model"])),
+        ("api_key", json!("secret")),
+        ("endpoint", json!("https://example.com")),
+    ] {
+        let mut data = json!(Config::default());
+        data["ai"]["enabled"] = json!(true);
+        data["ai"]["consent"] = json!(true);
+        data["ai"]["routing"][field] = value;
+        assert!(Config::parse(data).is_none(), "{field}");
+    }
+}
+
+#[test]
+fn route_validation_matches_the_provider_and_blank_routes_fall_back() {
+    let mut data = json!(Config::default());
+    data["ai"]["format"] = json!("Gemini");
+    data["ai"]["routing"]["fast_model"] = json!(" gemini-2.0-flash ");
+    data["ai"]["routing"]["reasoning_model"] = json!("  ");
+    let loaded = Config::parse(data.clone()).unwrap();
+    assert_eq!(loaded.ai.routing.model_for_command("ai:improve", "fallback").trim(), "gemini-2.0-flash");
+    assert_eq!(loaded.ai.routing.model_for_command("ai:explain", "fallback"), "fallback");
+    let exported = json!(loaded);
+    assert_eq!(exported["ai"]["routing"].as_object().unwrap().len(), 2);
+
+    data["ai"]["routing"]["fast_model"] = json!("bad/model");
+    assert!(Config::parse(data.clone()).is_none());
+    for format in ["OpenAI", "Ollama"] {
+        data["ai"]["format"] = json!(format);
+        assert!(Config::parse(data.clone()).is_some(), "{format} supports model paths");
+    }
 }
 
 #[test]

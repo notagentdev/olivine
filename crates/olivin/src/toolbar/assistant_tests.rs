@@ -60,6 +60,11 @@ fn asked(offline: &Arc<Mutex<Offline>>) -> Vec<String> {
     offline.lock().expect("the fake service").asks.clone()
 }
 
+/// The models the fake service was asked to use.
+fn models(offline: &Arc<Mutex<Offline>>) -> Vec<String> {
+    offline.lock().expect("the fake service").models.clone()
+}
+
 /// The status line of the dialog of the assistant.
 fn status_of(setup: &Setup, cx: &mut VisualTestContext) -> String {
     status(cx, &setup.workspace).unwrap_or_default()
@@ -82,6 +87,85 @@ fn ready(setup: &Setup, cx: &mut VisualTestContext) -> bool {
 /// The prompt of the dialog, as the user reads it.
 fn prompt_of(setup: &Setup, cx: &mut VisualTestContext) -> String {
     cx.update(|_, app| setup.workspace.read(app).assistant_prompt_for_test(app)).unwrap_or_default()
+}
+
+#[gpui::test]
+fn assistant_commands_use_their_configured_routing_models(cx: &mut TestAppContext) {
+    let mut config = configured(true, true);
+    config.ai.routing.fast_model = Some("fast-model".to_owned());
+    config.ai.routing.reasoning_model = Some("reasoning-model".to_owned());
+    config.layout = vec![crate::workspace::toolbar::Button::new("ai:improve", olivin_ui::IconName::Wand)];
+    let (_setup, offline, cx) = open(cx, "one two", config, vec![Ok("FAST".to_owned())]);
+    press(cx, "secondary-a");
+    click_on(cx, "toolbar-top-0");
+    click_on(cx, "assistant-send");
+    assert_eq!(models(&offline), vec!["fast-model"]);
+}
+
+#[gpui::test]
+fn an_assistant_command_without_a_route_uses_the_default_model(cx: &mut TestAppContext) {
+    let mut config = configured(true, true);
+    config.ai.routing.reasoning_model = Some("reasoning-model".to_owned());
+    config.layout = vec![crate::workspace::toolbar::Button::new("ai:correct", olivin_ui::IconName::Wand)];
+    let (_setup, offline, cx) = open(cx, "one two", config, vec![Ok("DEFAULT".to_owned())]);
+    press(cx, "secondary-a");
+    click_on(cx, "toolbar-top-0");
+    click_on(cx, "assistant-send");
+
+    assert_eq!(models(&offline), vec!["small"]);
+}
+
+#[gpui::test]
+fn a_reasoning_toolbar_command_uses_the_reasoning_model(cx: &mut TestAppContext) {
+    let mut config = configured(true, true);
+    config.ai.routing.reasoning_model = Some("reasoning-model".to_owned());
+    config.layout = vec![crate::workspace::toolbar::Button::new("ai:to-list", olivin_ui::IconName::Wand)];
+    let (_setup, offline, cx) = open(cx, "one two", config, vec![Ok("LIST".to_owned())]);
+    press(cx, "secondary-a");
+    click_on(cx, "toolbar-top-0");
+    click_on(cx, "assistant-send");
+    assert_eq!(models(&offline), vec!["reasoning-model"]);
+}
+
+#[gpui::test]
+fn a_manual_prompt_uses_the_default_model(cx: &mut TestAppContext) {
+    let mut config = configured(true, true);
+    config.ai.routing.fast_model = Some("fast-model".to_owned());
+    config.ai.routing.reasoning_model = Some("reasoning-model".to_owned());
+    let (_setup, offline, cx) = open(cx, "one two", config, vec![Ok("MANUAL".to_owned())]);
+    press(cx, "secondary-a");
+    press(cx, "secondary-shift-space");
+    click_on(cx, "assistant-prompt");
+    press(cx, "secondary-a");
+    cx.simulate_input("Write this another way");
+    repaint(cx);
+    click_on(cx, "assistant-send");
+
+    assert_eq!(models(&offline), vec!["small"]);
+}
+
+fn manual_improve_ignores_automatic_rewrite_threshold(cx: &mut TestAppContext, rewrite_enabled: bool) {
+    let mut config = configured(true, true);
+    config.ai.rewrite_enabled = rewrite_enabled;
+    config.ai.rewrite_min_length = 100;
+    let (_setup, offline, cx) = open(cx, "short", config, vec![Ok("better".to_owned())]);
+    press(cx, "secondary-a");
+    assert!(asked(&offline).is_empty(), "selection alone never sends a request");
+    press(cx, "secondary-shift-space");
+    bounds(cx, "assistant");
+    assert!(asked(&offline).is_empty(), "opening the manual command does not send");
+    click_on(cx, "assistant-send");
+    assert_eq!(asked(&offline).len(), 1);
+}
+
+#[gpui::test]
+fn manual_improve_works_when_automatic_rewrite_is_off(cx: &mut TestAppContext) {
+    manual_improve_ignores_automatic_rewrite_threshold(cx, false);
+}
+
+#[gpui::test]
+fn manual_improve_works_below_the_automatic_threshold(cx: &mut TestAppContext) {
+    manual_improve_ignores_automatic_rewrite_threshold(cx, true);
 }
 
 #[gpui::test]

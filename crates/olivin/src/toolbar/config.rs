@@ -34,9 +34,17 @@ pub struct Ai {
     pub consent: bool,
     #[serde(default)]
     pub inline_after_pause: bool,
+    /// Whether rewrite actions may be offered automatically for a selection.
+    #[serde(default)]
+    pub rewrite_enabled: bool,
+    /// The minimum number of characters in a selection eligible for rewriting.
+    #[serde(default = "default_rewrite_min_length")]
+    pub rewrite_min_length: usize,
     pub format: String,
     pub endpoint: String,
     pub model: String,
+    #[serde(default)]
+    pub routing: super::ai::routing::Preference,
     pub temperature: f32,
     pub selection_menu: bool,
     pub recent: Vec<String>,
@@ -59,9 +67,12 @@ impl Default for Ai {
             enabled: false,
             consent: false,
             inline_after_pause: false,
+            rewrite_enabled: false,
+            rewrite_min_length: default_rewrite_min_length(),
             format: "OpenAI".into(),
             endpoint: String::new(),
             model: String::new(),
+            routing: super::ai::routing::Preference::default(),
             temperature: 0.2,
             selection_menu: true,
             recent: Vec::new(),
@@ -110,6 +121,9 @@ fn examples() -> Vec<Template> {
             "Start a callout with `> [!note] {{title}}`. Quote the first paragraph of {{selection}} below it.",
         ),
     ]
+}
+fn default_rewrite_min_length() -> usize {
+    1
 }
 impl Ai {
     /// True only when the user turned the assistant on and agreed to the request.
@@ -270,6 +284,12 @@ impl Config {
             || !self.ai.temperature.is_finite()
             || !(0.0..=2.0).contains(&self.ai.temperature)
             || !(self.ai.endpoint.trim().is_empty() || super::ai::endpoint_url(self.ai.endpoint.trim()).is_ok())
+            || self.ai.rewrite_min_length == 0
+            || (super::ai::Format::of(&self.ai.format) == Some(super::ai::Format::Gemini)
+                && [&self.ai.routing.fast_model, &self.ai.routing.reasoning_model]
+                    .into_iter()
+                    .flatten()
+                    .any(|model| !model.trim().is_empty() && super::ai::model_segment(model.trim()).is_err()))
             || self.ai.templates.iter().any(|t| t.name.trim().is_empty())
         {
             return false;
@@ -281,7 +301,11 @@ impl Config {
         let leaf = |b: &Button| {
             symbol(&b.icon).is_some()
                 && b.menu.is_none()
-                && (b.id == "divider" || ids.contains(&b.id) || commands::find(&b.id).is_some() || builtin(&b.id))
+                && (b.id == "divider"
+                    || ids.contains(&b.id)
+                    || commands::find(&b.id).is_some()
+                    || super::ai::action_of_id(&b.id).is_some()
+                    || builtin(&b.id))
         };
         let layout = |list: &Vec<Button>| {
             list.iter().all(|b| {

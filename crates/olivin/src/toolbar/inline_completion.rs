@@ -173,6 +173,9 @@ impl Workspace {
         let asked = Asked { view: view.downgrade(), at: cursor, digest: digest(&text), service: config.clone() };
         self.toolbar.inline.asked = Some(asked);
         let user = prompt(&path, &context);
+        let mut request = config.clone();
+        let model = request.routing.model_for(ai::routing::Task::Completion, &request.model).to_owned();
+        request.model = model;
         let transport = self.toolbar.assistant.transport.clone();
         let work = cx.background_spawn(async move {
             let runtime = tokio::runtime::Builder::new_current_thread()
@@ -180,7 +183,7 @@ impl Workspace {
                 .build()
                 .map_err(|_| "The assistant could not start a request".to_owned())?;
             let key = ai::read_key(&endpoint);
-            runtime.block_on(assistant::complete(transport, config, key, user, INSTRUCTION))
+            runtime.block_on(assistant::complete(transport, request, key, user, INSTRUCTION))
         });
         cx.spawn(async move |this, cx| {
             let answer = work.await;

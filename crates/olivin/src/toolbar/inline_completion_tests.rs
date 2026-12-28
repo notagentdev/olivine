@@ -72,6 +72,11 @@ fn asked(offline: &Arc<Mutex<Offline>>) -> Vec<String> {
     offline.lock().expect("the fake service").asks.clone()
 }
 
+/// The models the fake service was asked to use.
+fn models(offline: &Arc<Mutex<Offline>>) -> Vec<String> {
+    offline.lock().expect("the fake service").models.clone()
+}
+
 #[gpui::test]
 fn the_command_asks_for_the_text_after_the_caret_and_offers_it(cx: &mut TestAppContext) {
     let (setup, _fixture, offline, cx) = open(cx, "The garden has ", true, vec![Ok("a shed.".to_owned())]);
@@ -117,6 +122,45 @@ fn typing_asks_once_after_the_pause(cx: &mut TestAppContext) {
 
     advance(cx, 1);
     assert_eq!(asked(&offline).len(), 1, "one pause, one request");
+}
+
+#[gpui::test]
+fn an_inline_suggestion_uses_the_configured_fast_model(cx: &mut TestAppContext) {
+    let (setup, _fixture, offline, cx) = open(cx, "The garden has ", true, vec![Ok("a shed.".to_owned())]);
+    setup.update(cx, |workspace, _| workspace.toolbar.config.ai.routing.fast_model = Some("fast-model".to_owned()));
+    setup.update(cx, |workspace, cx| workspace.inline_now(cx));
+    repaint(cx);
+
+    assert_eq!(models(&offline), vec!["fast-model"]);
+}
+
+#[gpui::test]
+fn an_inline_suggestion_without_a_fast_model_uses_the_default_model(cx: &mut TestAppContext) {
+    let (setup, _fixture, offline, cx) = open(cx, "The garden has ", true, vec![Ok("a shed.".to_owned())]);
+    setup.update(cx, |workspace, cx| workspace.inline_now(cx));
+    repaint(cx);
+
+    assert_eq!(models(&offline), vec!["small"]);
+}
+
+#[gpui::test]
+fn a_blank_fast_model_falls_back_to_the_default_model(cx: &mut TestAppContext) {
+    let (setup, _fixture, offline, cx) = open(cx, "The garden has ", true, vec![Ok("a shed.".to_owned())]);
+    setup.update(cx, |workspace, _| workspace.toolbar.config.ai.routing.fast_model = Some("  ".to_owned()));
+    setup.update(cx, |workspace, cx| workspace.inline_now(cx));
+    repaint(cx);
+
+    assert_eq!(models(&offline), vec!["small"]);
+}
+
+#[gpui::test]
+fn inline_suggestions_after_a_pause_stay_disabled_until_the_user_opts_in(cx: &mut TestAppContext) {
+    let (setup, _fixture, offline, cx) = open(cx, "The garden has ", true, vec![Ok("a shed.".to_owned())]);
+    setup.update(cx, |workspace, _| workspace.toolbar.config.ai.inline_after_pause = false);
+    setup.update(cx, |workspace, cx| workspace.inline_typed(cx));
+    advance(cx, 1_000);
+
+    assert!(asked(&offline).is_empty());
 }
 
 #[gpui::test]

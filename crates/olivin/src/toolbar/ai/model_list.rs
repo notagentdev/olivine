@@ -40,7 +40,7 @@ pub(crate) fn model_names(format: super::Format, reply: &Value) -> Result<Vec<St
             _ => name,
         };
         if name.len() > 256
-            || !name.split('/').all(|part| super::model_segment(part).is_ok())
+            || !name.split('/').all(|part| super::model_segment(part).is_ok_and(|validated| validated == part))
             || (format == super::Format::Gemini && name.contains('/'))
         {
             continue;
@@ -101,6 +101,47 @@ mod tests {
 
         let ollama = json!({"models": [{"name": "llama3.1"}, {"name": "llama3.1:latest"}]});
         assert_eq!(model_names(super::super::Format::Ollama, &ollama).unwrap(), ["llama3.1", "llama3.1:latest"]);
+    }
+
+    #[test]
+    fn discovered_names_are_normalized_and_accepted_by_the_provider() {
+        use super::super::{Format, request};
+
+        let cases = [
+            (
+                Format::OpenAi,
+                json!({"data": [{"id": " org/model "}, {"id": "org/model"}, {"id": "org/ model"}]}),
+                "org/model",
+            ),
+            (
+                Format::Ollama,
+                json!({"models": [{"name": " local:latest "}, {"name": "local:latest"}, {"name": "org/ model"}]}),
+                "local:latest",
+            ),
+            (
+                Format::Gemini,
+                json!({"models": [
+                    {"name": " models/gemini-1 ", "supportedGenerationMethods": ["generateContent"]},
+                    {"name": "gemini-1", "supportedGenerationMethods": ["generateContent"]},
+                    {"name": "models/ gemini-2", "supportedGenerationMethods": ["generateContent"]},
+                    {"name": "models/embeddings", "supportedGenerationMethods": ["embedContent"]}
+                ]}),
+                "gemini-1",
+            ),
+        ];
+        for (format, reply, expected) in cases {
+            let names = model_names(format, &reply).unwrap();
+            assert_eq!(names, [expected]);
+            let request =
+                request(format, "https://example.com", &names[0], 0.5, Some("fake-key"), "system", "user").unwrap();
+            if format == Format::Gemini {
+                assert!(request.url.ends_with("/v1beta/models/gemini-1:generateContent"));
+                assert_eq!(request.key_header.as_ref().map(|(_, key)| key.as_str()), Some("fake-key"));
+                assert!(!request.url.contains("fake-key"));
+            } else {
+                assert_eq!(request.body["model"], expected);
+            }
+        }
     }
 
     #[test]

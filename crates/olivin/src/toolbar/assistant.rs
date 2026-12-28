@@ -36,6 +36,7 @@ pub(crate) enum Transport {
 pub(crate) struct Offline {
     pub replies: VecDeque<Result<String, String>>,
     pub asks: Vec<String>,
+    pub models: Vec<String>,
 }
 #[derive(Default)]
 pub(crate) struct Assistant {
@@ -191,7 +192,7 @@ impl Workspace {
         if self.toolbar.assistant.busy || self.toolbar.assistant.dialog.is_none() {
             return;
         }
-        let config = self.toolbar.config.ai.clone();
+        let mut config = self.toolbar.config.ai.clone();
         if !config.on() {
             let status = if config.enabled {
                 "Agree to send the selection to the service first".to_owned()
@@ -213,6 +214,11 @@ impl Workspace {
         let Some(dialog) = self.toolbar.assistant.dialog.as_ref() else { return };
         let typed = dialog.prompt.read(cx).text().trim().to_owned();
         let instruction = if typed.is_empty() { ai::instruction(dialog.action).to_owned() } else { typed };
+        let direct_command = instruction == ai::instruction(dialog.action);
+        if direct_command {
+            let command_id = format!("ai:{}", dialog.action);
+            config.model = config.routing.model_for_command(&command_id, &config.model).to_owned();
+        }
         // The parts the user took out are not in the request at all, not hidden in it.
         let ask = context::ask(instruction.clone(), dialog, dialog.send);
         ai::remember(&mut self.toolbar.config.ai.recent, &instruction);
@@ -785,6 +791,7 @@ pub(super) async fn complete(
         Transport::Offline(state) => {
             let Ok(mut state) = state.lock() else { return Err("The prepared service is unavailable".to_owned()) };
             state.asks.push(user);
+            state.models.push(config.model.clone());
             match state.replies.pop_front() {
                 Some(reply) => reply,
                 None => Err("No answer was prepared for this request".to_owned()),
@@ -849,7 +856,11 @@ impl Workspace {
         &mut self,
         replies: Vec<Result<String, String>>,
     ) -> std::sync::Arc<std::sync::Mutex<Offline>> {
-        let offline = std::sync::Arc::new(std::sync::Mutex::new(Offline { replies: replies.into(), asks: Vec::new() }));
+        let offline = std::sync::Arc::new(std::sync::Mutex::new(Offline {
+            replies: replies.into(),
+            asks: Vec::new(),
+            models: Vec::new(),
+        }));
         self.toolbar.assistant.transport = Transport::Offline(offline.clone());
         offline
     }

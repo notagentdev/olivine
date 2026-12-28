@@ -128,6 +128,8 @@ impl Workspace {
             user
         };
         self.save_settings(cx);
+        let mut config = config;
+        config.model = config.routing.model_for(ai::routing::Task::Reasoning, &config.model).to_owned();
         let transport = self.toolbar.assistant.transport.clone();
         self.toolbar.assistant.generation = self.toolbar.assistant.generation.wrapping_add(1);
         let generation = self.toolbar.assistant.generation;

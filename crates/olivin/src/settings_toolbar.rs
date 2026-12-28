@@ -37,20 +37,96 @@ impl Render for DragLabel {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ModelTarget {
+    Default,
+    Fast,
+    Reasoning,
+}
+
 struct ModelList {
     version: u64,
     busy: bool,
     names: Vec<String>,
+    selected: usize,
+    target: ModelTarget,
+    focus: gpui::FocusHandle,
     #[cfg(test)]
     offline: Option<Vec<String>>,
 }
 
 impl ModelList {
+    fn new(cx: &mut Context<SettingsView>) -> Self {
+        Self {
+            version: 0,
+            busy: false,
+            names: Vec::new(),
+            selected: 0,
+            target: ModelTarget::Default,
+            focus: cx.focus_handle().tab_stop(true),
+            #[cfg(test)]
+            offline: None,
+        }
+    }
+
     fn reset(&mut self) {
         self.version = self.version.wrapping_add(1);
         self.busy = false;
         self.names.clear();
+        self.selected = 0;
+    }
+}
+
+fn valid_service_models(config: &Config) -> bool {
+    config.valid()
+        && (toolbar::ai::Format::of(&config.ai.format) != Some(toolbar::ai::Format::Gemini)
+            || config.ai.model.trim().is_empty()
+            || toolbar::ai::model_segment(config.ai.model.trim()).is_ok())
+}
+
+impl Page {
+    fn choose_model(&mut self, value: String, cx: &mut Context<SettingsView>) {
+        let mut candidate = self.config.clone();
+        match self.models.target {
+            ModelTarget::Default => candidate.ai.model = value.clone(),
+            ModelTarget::Fast => candidate.ai.routing.fast_model = Some(value.clone()),
+            ModelTarget::Reasoning => candidate.ai.routing.reasoning_model = Some(value.clone()),
+        }
+        if !valid_service_models(&candidate) {
+            self.message = "The model is not valid for this service format.".into();
+            return;
+        }
+        match self.models.target {
+            ModelTarget::Default => {
+                self.set("Model", &value, cx);
+                self.config.ai.model = value;
+            }
+            ModelTarget::Fast => {
+                self.set("Fast model", &value, cx);
+                self.config.ai.routing.fast_model = Some(value);
+            }
+            ModelTarget::Reasoning => {
+                self.set("Reasoning model", &value, cx);
+                self.config.ai.routing.reasoning_model = Some(value);
+            }
+        }
+        self.models.reset();
+        self.message = "Model saved".into();
+    }
+
+    fn finish_model_lookup(&mut self, version: u64, result: Result<Vec<String>, String>) {
+        if version != self.models.version {
+            return;
+        }
+        self.models.busy = false;
+        match result {
+            Ok(names) if names.is_empty() => self.message = "The service listed no models.".into(),
+            Ok(names) => {
+                self.models.names = names;
+                self.models.selected = 0;
+            }
+            Err(error) => self.message = error,
+        }
     }
 }
 
@@ -72,7 +148,12 @@ pub(super) struct Page {
 }
 impl Page {
     pub(super) fn new(config: Config, cx: &mut Context<SettingsView>) -> Self {
-        let fields = [
+        let routing = config.ai.routing.clone();
+        let initial_model = config.ai.model.clone();
+        let initial_endpoint = config.ai.endpoint.clone();
+        let initial_temperature = config.ai.temperature.to_string();
+        let initial_rewrite_min_length = config.ai.rewrite_min_length.to_string();
+        let fields: BTreeMap<&'static str, Entity<Editor>> = [
             "Search",
             "Name",
             "Icon",
@@ -89,7 +170,10 @@ impl Page {
             "Colour",
             "Endpoint",
             "Model",
+            "Fast model",
+            "Reasoning model",
             "Temperature",
+            "Minimum selection length",
             "Key",
             "Template name",
             "Template prompt",
@@ -103,9 +187,21 @@ impl Page {
             (name, editor)
         })
         .collect();
+        for (name, value) in [
+            ("Endpoint", initial_endpoint),
+            ("Model", initial_model),
+            ("Fast model", routing.fast_model.unwrap_or_default()),
+            ("Reasoning model", routing.reasoning_model.unwrap_or_default()),
+            ("Temperature", initial_temperature),
+            ("Minimum selection length", initial_rewrite_min_length),
+        ] {
+            if let Some(editor) = fields.get(name) {
+                editor.update(cx, |editor, cx| editor.set_text(value, cx));
+            }
+        }
         Self {
             config,
-            models: ModelList::default(),
+            models: ModelList::new(cx),
             page: "General",
             target: "Top",
             fields,
@@ -687,8 +783,35 @@ impl SettingsView {
     }
 
     #[cfg(test)]
+    pub(crate) fn pending_model_lookup_for_test(&mut self) -> u64 {
+        self.toolbar.models.reset();
+        self.toolbar.models.busy = true;
+        self.toolbar.models.version
+    }
+
+    #[cfg(test)]
+    pub(crate) fn finish_model_lookup_for_test(&mut self, version: u64) {
+        self.toolbar.finish_model_lookup(version, Ok(vec!["stale-model".into()]));
+    }
+
+    #[cfg(test)]
     pub(crate) fn has_model_choices_for_test(&self) -> bool {
         !self.toolbar.models.names.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn model_list_focus_for_test(&self) -> gpui::FocusHandle {
+        self.toolbar.models.focus.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn selected_model_for_test(&self) -> Option<&str> {
+        self.toolbar.models.names.get(self.toolbar.models.selected).map(String::as_str)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn toolbar_value_for_test(&self, key: &str, app: &gpui::App) -> String {
+        self.toolbar.value(key, app)
     }
 
     fn discover_models(page: &mut Page, cx: &mut Context<Self>) {
@@ -733,16 +856,7 @@ impl SettingsView {
         cx.spawn(async move |this, cx| {
             let result = work.await;
             this.update(cx, |this, cx| {
-                let page = &mut this.toolbar;
-                if version != page.models.version {
-                    return;
-                }
-                page.models.busy = false;
-                match result {
-                    Ok(names) if names.is_empty() => page.message = "The service listed no models.".into(),
-                    Ok(names) => page.models.names = names,
-                    Err(error) => page.message = error,
-                }
+                this.toolbar.finish_model_lookup(version, result);
                 cx.notify();
             })
             .ok();
@@ -750,31 +864,104 @@ impl SettingsView {
         .detach();
     }
 
+    fn model_list_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.toolbar.models.names.is_empty() {
+            return;
+        }
+        match key {
+            "tab" => {
+                window.focus(&self.focus);
+            }
+            "up" => {
+                self.toolbar.models.selected = self.toolbar.models.selected.saturating_sub(1);
+            }
+            "down" => {
+                self.toolbar.models.selected =
+                    (self.toolbar.models.selected + 1).min(self.toolbar.models.names.len() - 1);
+            }
+            "enter" => {
+                if let Some(value) = self.toolbar.models.names.get(self.toolbar.models.selected).cloned()
+                    && self.toolbar.config.ai.on()
+                {
+                    let before = self.toolbar.config.clone();
+                    self.toolbar.choose_model(value, cx);
+                    if before != self.toolbar.config {
+                        self.toolbar_save(cx);
+                    }
+                }
+            }
+            "escape" => {
+                self.toolbar.models.reset();
+                self.toolbar.message = "Model list closed.".into();
+            }
+            _ => return,
+        }
+        if self.toolbar.models.names.is_empty() {
+            window.focus(&self.focus);
+        }
+        cx.stop_propagation();
+        window.prevent_default();
+        cx.notify();
+    }
+
     fn model_choices(&self, cx: &mut Context<Self>) -> Div {
         let list = &self.toolbar.models;
-        let mut choices = div().flex().flex_col().gap_1().child(button_group(vec![self.toolbar_button(
-            "ai-models",
-            if list.busy { "Looking up models…" } else { "List models" },
-            false,
-            Self::discover_models,
-            cx,
-        )]));
+        let mut choices = div().flex().flex_col().gap_1().child(button_group(vec![
+            self.toolbar_button(
+                "ai-models",
+                if list.busy { "Looking up models…" } else { "List models" },
+                false,
+                Self::discover_models,
+                cx,
+            ),
+            self.toolbar_button(
+                "ai-model-target-default",
+                "Default",
+                list.target == ModelTarget::Default,
+                |page, _| page.models.target = ModelTarget::Default,
+                cx,
+            ),
+            self.toolbar_button(
+                "ai-model-target-fast",
+                "Fast",
+                list.target == ModelTarget::Fast,
+                |page, _| page.models.target = ModelTarget::Fast,
+                cx,
+            ),
+            self.toolbar_button(
+                "ai-model-target-reasoning",
+                "Reasoning",
+                list.target == ModelTarget::Reasoning,
+                |page, _| page.models.target = ModelTarget::Reasoning,
+                cx,
+            ),
+        ]));
         if !list.names.is_empty() {
-            let mut rows = div().id("ai-model-results").max_h(px(144.)).overflow_y_scroll();
+            let mut rows = div()
+                .id("ai-model-results")
+                .max_h(px(144.))
+                .overflow_y_scroll()
+                .track_focus(&list.focus)
+                .on_action(cx.listener(|view, _: &CommitField, window, cx| view.model_list_key("enter", window, cx)))
+                .on_action(
+                    cx.listener(|view, _: &EscapeSettings, window, cx| view.model_list_key("escape", window, cx)),
+                )
+                .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                    view.model_list_key(event.keystroke.key.as_str(), window, cx)
+                }));
             for (index, model) in list.names.iter().enumerate() {
                 let value = model.clone();
                 let version = list.version;
+                let target = list.target;
                 rows = rows.child(
                     self.toolbar_button(
                         &format!("ai-model-{index}"),
                         model.clone(),
-                        *model == self.toolbar.config.ai.model,
+                        index == list.selected || *model == self.toolbar.config.ai.model,
                         move |page, cx| {
                             if page.models.version == version && page.config.ai.on() {
-                                page.set("Model", &value, cx);
-                                page.config.ai.model = value.clone();
-                                page.models.reset();
-                                page.message = "Model saved".into();
+                                page.models.target = target;
+                                page.choose_model(value.clone(), cx);
                             }
                         },
                         cx,
@@ -819,6 +1006,33 @@ impl SettingsView {
                 |p, _| p.config.ai.inline_after_pause = !p.config.ai.inline_after_pause,
                 cx,
             )]))
+            .child(button_group(vec![self.toolbar_button(
+                "ai-rewrite-enabled",
+                "Show rewrite actions on selected text (off by default)",
+                ai.rewrite_enabled,
+                |p, _| p.config.ai.rewrite_enabled = !p.config.ai.rewrite_enabled,
+                cx,
+            )]))
+            .child("Rewrite actions only send text when clicked. Minimum selection length is measured in characters (1–100000).")
+            .child(self.toolbar_field("Minimum selection length", "Minimum selection length", cx))
+            .child(button_group(vec![self.toolbar_button(
+                "ai-rewrite-min-save",
+                "Save minimum selection length",
+                false,
+                |p, cx| {
+                    let value = p.value("Minimum selection length", cx);
+                    let value = value.trim();
+                    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                        p.message = "The minimum selection length must be a whole number".into();
+                        return;
+                    }
+                    let length = value.parse::<usize>().unwrap_or(100_000).clamp(1, 100_000);
+                    p.config.ai.rewrite_min_length = length;
+                    p.set("Minimum selection length", &length.to_string(), cx);
+                    p.message = "The minimum selection length is saved".into();
+                },
+                cx,
+            )]))
             .child("Service")
             .child(button_group(
                 toolbar::ai::FORMATS
@@ -828,7 +1042,15 @@ impl SettingsView {
                             &format!("ai-format-{name}"),
                             name,
                             name.eq_ignore_ascii_case(&ai.format),
-                            move |p, _| p.config.ai.format = name.to_owned(),
+                            move |p, _| {
+                                let mut candidate = p.config.clone();
+                                candidate.ai.format = name.to_owned();
+                                if valid_service_models(&candidate) {
+                                    p.config = candidate;
+                                } else {
+                                    p.message = "The saved model is not valid for this service format.".into();
+                                }
+                            },
                             cx,
                         )
                     })
@@ -839,6 +1061,9 @@ impl SettingsView {
             .child(format!("Temperature: {}", ai.temperature))
             .child(self.toolbar_field("Endpoint", "Endpoint", cx))
             .child(self.toolbar_field("Model", "Model", cx))
+            .child(self.toolbar_field("Fast model", "Fast model", cx))
+            .child(self.toolbar_field("Reasoning model", "Reasoning model", cx))
+            .child("Fast and reasoning models are optional. Leave either empty to use the default model above.")
             .child(self.model_choices(cx))
             .child(self.toolbar_field("Temperature", "Temperature", cx))
             .child(button_group(vec![self.toolbar_button(
@@ -848,6 +1073,8 @@ impl SettingsView {
                 |p, cx| {
                     let endpoint = p.value("Endpoint", cx).trim().to_owned();
                     let model = p.value("Model", cx).trim().to_owned();
+                    let fast_model = p.value("Fast model", cx).trim().to_owned();
+                    let reasoning_model = p.value("Reasoning model", cx).trim().to_owned();
                     let temperature = p.value("Temperature", cx).trim().to_owned();
                     let temperature = if temperature.is_empty() {
                         0.2
@@ -869,9 +1096,17 @@ impl SettingsView {
                         p.message = error;
                         return;
                     }
-                    p.config.ai.endpoint = endpoint;
-                    p.config.ai.model = model;
-                    p.config.ai.temperature = temperature;
+                    let mut candidate = p.config.clone();
+                    candidate.ai.endpoint = endpoint;
+                    candidate.ai.model = model;
+                    candidate.ai.routing.fast_model = (!fast_model.is_empty()).then_some(fast_model);
+                    candidate.ai.routing.reasoning_model = (!reasoning_model.is_empty()).then_some(reasoning_model);
+                    candidate.ai.temperature = temperature;
+                    if !valid_service_models(&candidate) {
+                        p.message = "The model is not valid for this service format.".into();
+                        return;
+                    }
+                    p.config = candidate;
                     p.message = "The service is saved".into();
                 },
                 cx,
@@ -880,6 +1115,7 @@ impl SettingsView {
             .child(self.toolbar_field("Key", "Key", cx))
             .child(button_group(vec![
                 self.toolbar_button("ai-key", "Save the key", false, |p, cx| {
+                    p.models.reset();
                     let endpoint = p.config.ai.endpoint.trim().to_owned();
                     if endpoint.is_empty() {
                         p.message = "Save the endpoint of the service first".into();
@@ -892,6 +1128,7 @@ impl SettingsView {
                     }
                 }, cx),
                 self.toolbar_button("ai-key-clear", "Forget the key", false, |p, _| {
+                    p.models.reset();
                     let endpoint = p.config.ai.endpoint.trim().to_owned();
                     if endpoint.is_empty() {
                         p.message = "Save the endpoint of the service first".into();

@@ -1,4 +1,5 @@
 use super::super::{base_menus::row, note_menu::menu_surface};
+use super::rewrite_gate::allows_automatic_rewrite;
 use super::*;
 use gpui::{anchored, deferred, point};
 use olivin_ui::{icon, tooltip};
@@ -97,6 +98,12 @@ impl Workspace {
         let selected = !editor.selection().is_empty();
         let focused = editor.focus_handle(cx).is_focused(window);
         let bounds = editor.selection_bounds();
+        let rewrite = config.enabled
+            && config.following.enabled
+            && focused
+            && selected
+            && self.toolbar_editor().as_ref() == Some(view)
+            && editor.text().get(editor.selection()).is_some_and(|text| allows_automatic_rewrite(&config.ai, text));
         pane = pane.on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -110,7 +117,7 @@ impl Workspace {
                 let context = if selected { range } else { line(editor.text(), range.start) };
                 let mut items = context_tools(editor.text().get(context).unwrap_or_default(), selected);
                 items.push(Button::new("toolbar:link", IconName::Link));
-                if this.toolbar.config.ai.selection_menu {
+                if this.toolbar.config.ai.enabled && this.toolbar.config.ai.selection_menu {
                     items.push(super::ai::menu());
                 }
                 items.extend(super::super::drawn::menu_items(editor));
@@ -169,13 +176,12 @@ impl Workspace {
                 let y =
                     if y >= h + 4. { y - h - 4. } else { y + bounds.map_or(22., |b| f32::from(b.size.height)) + 4. };
                 pos = point(px(x), px(y.clamp(0., (top.map_or(height, |b| f32::from(b.size.height)) - h).max(0.))));
-                pane = pane.child(
-                    div()
-                        .absolute()
-                        .left(pos.x)
-                        .top(pos.y)
-                        .child(self.strip(Strip { group, bar, key: "following", width }, cx)),
-                );
+                let mut floating = div().absolute().left(pos.x).top(pos.y);
+                floating = floating.child(self.strip(Strip { group, bar, key: "following", width }, cx));
+                if rewrite {
+                    floating = floating.child(self.rewrite_strip(group, cx));
+                }
+                pane = pane.child(floating);
             }
             let areas = self.toolbar.areas.clone();
             pane = pane.on_children_prepainted(move |children, _, _| {
@@ -200,6 +206,58 @@ impl Workspace {
             false
         }
     }
+    fn rewrite_strip(&self, group: GroupId, cx: &mut Context<Self>) -> Stateful<Div> {
+        let colors = theme(cx).clone();
+        let actions = [
+            ("improve", "Improve"),
+            ("correct", "Correct"),
+            ("shorten", "Shorten"),
+            ("expand", "Expand"),
+            ("simplify", "Simplify"),
+        ];
+        let mut row =
+            named(div().flex().flex_none().items_center().gap(px(2.)).p(px(2.)).bg(colors.surface), "toolbar-rewrite")
+                .occlude()
+                .rounded(RADIUS_M)
+                .shadow_md();
+        for (name, title) in actions {
+            let id = format!("ai:{name}");
+            row = row.child(
+                named(div(), format!("toolbar-rewrite-{name}"))
+                    .h(px(28.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .rounded(RADIUS_S)
+                    .cursor_pointer()
+                    .tooltip(tooltip(title))
+                    .hover(move |surface| surface.bg(colors.surface_hover))
+                    .text_color(colors.text)
+                    .child(title)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            window.prevent_default();
+                            let eligible = this.toolbar_editor().is_some_and(|view| {
+                                let editor = view.read(cx);
+                                let selection = editor.text().get(editor.selection()).unwrap_or_default();
+                                editor.focus_handle(cx).is_focused(window)
+                                    && !selection.trim().is_empty()
+                                    && allows_automatic_rewrite(&this.toolbar.config.ai, selection)
+                            });
+                            let has_path =
+                                this.active.and_then(|index| this.tabs.get(index)).and_then(|tab| tab.path()).is_some();
+                            if eligible && has_path && this.groups.focused() == group {
+                                this.assistant_action(&id, window, cx);
+                                this.assistant_send(window, cx);
+                            }
+                            cx.stop_propagation();
+                        }),
+                    ),
+            );
+        }
+        row
+    }
     fn strip(&self, strip: Strip<'_>, cx: &mut Context<Self>) -> Stateful<Div> {
         let Strip { group, key, bar, width } = strip;
         let colors = theme(cx).clone();
@@ -207,7 +265,7 @@ impl Workspace {
         let list = config.layout(bar);
         let top = key == "top";
         let (size, cell, cols) = metrics(bar, width);
-        let mut items = list.to_vec();
+        let mut items = visible_buttons(list, config.ai.enabled);
         if top && items.len() > cols {
             let rest = items.split_off(cols.saturating_sub(1));
             items.push(Button::menu("More", IconName::Ellipsis, rest));
@@ -307,7 +365,8 @@ impl Workspace {
         if let Some(page) = ["Appearance", "Layout"].into_iter().find(|name| *name == button.id) {
             self.open_toolbar_settings(page, window, cx);
         } else if let Some(items) = &button.menu {
-            self.toolbar.menu = Some(Menu::new(group, position, items.clone(), None));
+            self.toolbar.menu =
+                Some(Menu::new(group, position, visible_buttons(items, self.toolbar.config.ai.enabled), None));
             cx.notify();
         } else {
             self.toolbar_run(&button.id, window, cx);
@@ -399,7 +458,8 @@ impl Workspace {
                     this.open_toolbar_settings("Colours", window, cx);
                 }));
         } else {
-            for (index, button) in menu.items.iter().cloned().enumerate() {
+            for (index, button) in visible_buttons(&menu.items, self.toolbar.config.ai.enabled).into_iter().enumerate()
+            {
                 if button.id == "divider" {
                     panel = panel.child(div().my_1().h(px(1.)).bg(colors.border));
                     continue;
@@ -436,6 +496,26 @@ impl Workspace {
         Some(deferred(anchored().position(position).snap_to_window().child(panel)).into_any_element())
     }
 }
+fn visible_buttons(buttons: &[Button], ai_enabled: bool) -> Vec<Button> {
+    buttons
+        .iter()
+        .filter_map(|button| {
+            if !ai_enabled && button.id.starts_with("ai:") {
+                return None;
+            }
+            let mut button = button.clone();
+            if let Some(items) = &button.menu {
+                let visible = visible_buttons(items, ai_enabled);
+                if !items.is_empty() && visible.is_empty() {
+                    return None;
+                }
+                button.menu = Some(visible);
+            }
+            Some(button)
+        })
+        .collect()
+}
+
 fn context_tools(text: &str, selected: bool) -> Vec<Button> {
     let mut items = text_tools();
     let mut numbered = false;

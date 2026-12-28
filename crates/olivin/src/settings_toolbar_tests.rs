@@ -7,6 +7,12 @@ pub(super) fn toolbar_input(cx: &mut VisualTestContext, key: &str, value: &str) 
     repaint(cx);
 }
 
+pub(super) fn toolbar_clear(cx: &mut VisualTestContext, key: &str) {
+    toolbar_click(cx, key);
+    press(cx, "secondary-a");
+    press(cx, "backspace");
+}
+
 #[gpui::test]
 fn fixed_offsets_and_following_columns_are_saved_per_position(cx: &mut TestAppContext) {
     let (setup, cx) = setup(cx, &[], &[]);
@@ -146,4 +152,242 @@ fn resetting_font_colours_leaves_custom_backgrounds_intact(cx: &mut TestAppConte
     assert_eq!(saved(&setup)["editing_toolbar"]["backgrounds"][0], "#11335588");
     toolbar_click(cx, "reset-Background");
     assert_ne!(saved(&setup)["editing_toolbar"]["backgrounds"][0], "#11335588");
+}
+
+#[gpui::test]
+fn the_model_list_can_be_navigated_and_chosen_with_the_keyboard(cx: &mut TestAppContext) {
+    let mut config = crate::workspace::toolbar::Config::default();
+    config.ai.enabled = true;
+    config.ai.consent = true;
+    config.ai.endpoint = "https://writing.example.com/v1".into();
+    config.ai.model = "small".into();
+    let (setup, cx) = setup_from(cx, &[], &[], Some(json!({ "editing_toolbar": config })));
+    let view = open_settings(cx, &setup);
+    view.update(cx, |view, _| view.model_choices_for_test(vec!["first".into(), "next".into()]));
+    section(cx, "editing-toolbar");
+    toolbar_click(cx, "AI");
+    toolbar_click(cx, "ai-models");
+    assert!(view.read_with(cx, |view, _| view.has_model_choices_for_test()));
+
+    let focus = view.read_with(cx, |view, _| view.model_list_focus_for_test());
+    cx.update(|window, _| window.focus(&focus));
+    repaint(cx);
+    press(cx, "down");
+    assert_eq!(
+        view.read_with(cx, |view, _| view.selected_model_for_test().map(str::to_owned)).as_deref(),
+        Some("next")
+    );
+    press(cx, "x");
+    assert_eq!(
+        view.read_with(cx, |view, _| view.selected_model_for_test().map(str::to_owned)).as_deref(),
+        Some("next")
+    );
+    assert!(view.read_with(cx, |view, _| view.has_model_choices_for_test()));
+    press(cx, "enter");
+    assert_eq!(saved(&setup)["editing_toolbar"]["ai"]["model"], "next");
+    assert!(!view.read_with(cx, |view, _| view.has_model_choices_for_test()));
+
+    toolbar_click(cx, "ai-models");
+    let focus = view.read_with(cx, |view, _| view.model_list_focus_for_test());
+    cx.update(|window, _| window.focus(&focus));
+    repaint(cx);
+    toolbar_input(cx, "Endpoint", "https://other.example.com/v1");
+    toolbar_input(cx, "Key", "secret");
+    assert_eq!(
+        view.read_with(cx, |view, app| view.toolbar_value_for_test("Endpoint", app)),
+        "https://other.example.com/v1"
+    );
+    assert_eq!(view.read_with(cx, |view, app| view.toolbar_value_for_test("Key", app)), "secret");
+    let focus = view.read_with(cx, |view, _| view.model_list_focus_for_test());
+    cx.update(|window, _| window.focus(&focus));
+    repaint(cx);
+    press(cx, "up");
+    assert_eq!(
+        view.read_with(cx, |view, _| view.selected_model_for_test().map(str::to_owned)).as_deref(),
+        Some("first")
+    );
+    press(cx, "escape");
+    assert!(!view.read_with(cx, |view, _| view.has_model_choices_for_test()));
+    assert_eq!(saved(&setup)["editing_toolbar"]["ai"]["model"], "next");
+    assert_eq!(
+        view.read_with(cx, |view, app| view.toolbar_value_for_test("Endpoint", app)),
+        "https://other.example.com/v1"
+    );
+    assert_eq!(view.read_with(cx, |view, app| view.toolbar_value_for_test("Key", app)), "secret");
+}
+
+#[gpui::test]
+fn stale_model_lookup_is_discarded_after_service_or_consent_changes(cx: &mut TestAppContext) {
+    let mut config = crate::workspace::toolbar::Config::default();
+    config.ai.enabled = true;
+    config.ai.consent = true;
+    config.ai.endpoint = "https://writing.example.com/v1".into();
+    let (setup, cx) = setup_from(cx, &[], &[], Some(json!({ "editing_toolbar": config })));
+    let view = open_settings(cx, &setup);
+    section(cx, "editing-toolbar");
+    toolbar_click(cx, "AI");
+
+    for action in ["ai-format-Ollama", "ai-consent", "ai-enabled"] {
+        let version = view.update(cx, |view, _| view.pending_model_lookup_for_test());
+        toolbar_click(cx, action);
+        view.update(cx, |view, _| view.finish_model_lookup_for_test(version));
+        assert!(!view.read_with(cx, |view, _| view.has_model_choices_for_test()), "{action}");
+        if action != "ai-format-Ollama" {
+            toolbar_click(cx, action);
+        }
+    }
+    let version = view.update(cx, |view, _| view.pending_model_lookup_for_test());
+    toolbar_input(cx, "Endpoint", "https://other.example.com/v1");
+    toolbar_click(cx, "ai-service");
+    view.update(cx, |view, _| view.finish_model_lookup_for_test(version));
+    assert!(!view.read_with(cx, |view, _| view.has_model_choices_for_test()));
+}
+
+#[gpui::test]
+fn invalid_gemini_models_leave_saved_service_unchanged(cx: &mut TestAppContext) {
+    let mut config = crate::workspace::toolbar::Config::default();
+    config.ai.enabled = true;
+    config.ai.consent = true;
+    config.ai.format = "Gemini".into();
+    config.ai.endpoint = "https://writing.example.com/v1".into();
+    config.ai.model = "good-model".into();
+    let (setup, cx) = setup_from(cx, &[], &[], Some(json!({ "editing_toolbar": config })));
+    let view = open_settings(cx, &setup);
+    view.update(cx, |view, _| view.model_choices_for_test(vec!["bad/model".into()]));
+    section(cx, "editing-toolbar");
+    toolbar_click(cx, "AI");
+    let original = saved(&setup)["editing_toolbar"]["ai"].clone();
+
+    toolbar_input(cx, "Fast model", "bad/model");
+    toolbar_click(cx, "ai-service");
+    assert_eq!(saved(&setup)["editing_toolbar"]["ai"], original);
+    toolbar_input(cx, "Fast model", "good-fast");
+    toolbar_click(cx, "ai-service");
+    assert_eq!(saved(&setup)["editing_toolbar"]["ai"]["routing"]["fast_model"], "good-fast");
+
+    toolbar_click(cx, "ai-model-target-reasoning");
+    toolbar_click(cx, "ai-models");
+    toolbar_click(cx, "ai-model-0");
+    assert_eq!(saved(&setup)["editing_toolbar"]["ai"]["routing"]["reasoning_model"], serde_json::Value::Null);
+    assert_eq!(saved(&setup)["editing_toolbar"]["ai"]["routing"]["fast_model"], "good-fast");
+
+    toolbar_click(cx, "ai-format-Ollama");
+    toolbar_input(cx, "Fast model", "vendor/model");
+    toolbar_click(cx, "ai-service");
+    assert_eq!(saved(&setup)["editing_toolbar"]["ai"]["routing"]["fast_model"], "vendor/model");
+    toolbar_click(cx, "ai-format-Gemini");
+    assert_eq!(saved(&setup)["editing_toolbar"]["ai"]["format"], "Ollama");
+}
+
+#[gpui::test]
+fn rewrite_preferences_are_explicit_and_preserve_other_ai_settings(cx: &mut TestAppContext) {
+    let mut config = crate::workspace::toolbar::Config::default();
+    config.ai.enabled = true;
+    config.ai.consent = true;
+    config.ai.model = "saved-model".into();
+    let (setup, cx) =
+        setup_from(cx, &[("a.md", "selected text")], &["a.md"], Some(json!({ "editing_toolbar": config })));
+    let offline = setup.workspace.update(cx, |workspace, _| workspace.assistant_offline_for_test(vec![]));
+    open_settings(cx, &setup);
+    section(cx, "editing-toolbar");
+    toolbar_click(cx, "AI");
+    assert_eq!(saved(&setup)["editing_toolbar"]["ai"]["rewrite_enabled"], false);
+    toolbar_click(cx, "ai-rewrite-enabled");
+    toolbar_input(cx, "Minimum selection length", "24");
+    toolbar_click(cx, "ai-rewrite-min-save");
+    let ai = &saved(&setup)["editing_toolbar"]["ai"];
+    assert_eq!(ai["rewrite_enabled"], true);
+    assert_eq!(ai["rewrite_min_length"], 24);
+    assert_eq!(ai["consent"], true);
+    assert_eq!(ai["model"], "saved-model");
+
+    toolbar_input(cx, "Minimum selection length", "0");
+    toolbar_click(cx, "ai-rewrite-min-save");
+    assert_eq!(saved(&setup)["editing_toolbar"]["ai"]["rewrite_min_length"], 1);
+    toolbar_input(cx, "Minimum selection length", "99999999999999999999999999999999999");
+    toolbar_click(cx, "ai-rewrite-min-save");
+    assert_eq!(saved(&setup)["editing_toolbar"]["ai"]["rewrite_min_length"], 100_000);
+    toolbar_input(cx, "Minimum selection length", "invalid");
+    toolbar_click(cx, "ai-rewrite-min-save");
+    assert_eq!(saved(&setup)["editing_toolbar"]["ai"]["rewrite_min_length"], 100_000);
+    toolbar_click(cx, "ai-rewrite-enabled");
+    assert_eq!(saved(&setup)["editing_toolbar"]["ai"]["rewrite_enabled"], false);
+    assert!(offline.lock().expect("the fake service").asks.is_empty());
+}
+
+#[gpui::test]
+fn routing_models_can_be_configured_and_cleared_without_automatic_discovery(cx: &mut TestAppContext) {
+    let mut config = crate::workspace::toolbar::Config::default();
+    config.ai.enabled = true;
+    config.ai.consent = true;
+    config.ai.endpoint = "https://writing.example.com/v1".into();
+    config.ai.model = "default".into();
+    let (setup, cx) = setup_from(cx, &[], &[], Some(json!({ "editing_toolbar": config })));
+    let view = open_settings(cx, &setup);
+    section(cx, "editing-toolbar");
+    toolbar_click(cx, "AI");
+
+    toolbar_input(cx, "Fast model", "fast-model");
+    toolbar_input(cx, "Reasoning model", "reasoning-model");
+    toolbar_click(cx, "ai-service");
+    let ai = &saved(&setup)["editing_toolbar"]["ai"];
+    assert_eq!(ai["routing"]["fast_model"], "fast-model");
+    assert_eq!(ai["routing"]["reasoning_model"], "reasoning-model");
+    assert_eq!(ai["model"], "default");
+
+    toolbar_clear(cx, "Fast model");
+    toolbar_clear(cx, "Reasoning model");
+    toolbar_click(cx, "ai-service");
+    let ai = &saved(&setup)["editing_toolbar"]["ai"];
+    assert!(ai["routing"]["fast_model"].is_null());
+    assert!(ai["routing"]["reasoning_model"].is_null());
+    assert_eq!(ai["model"], "default");
+    assert!(!view.read_with(cx, |view, _| view.has_model_choices_for_test()));
+}
+
+#[gpui::test]
+fn keyboard_model_selection_can_fill_a_routing_slot(cx: &mut TestAppContext) {
+    let mut config = crate::workspace::toolbar::Config::default();
+    config.ai.enabled = true;
+    config.ai.consent = true;
+    config.ai.endpoint = "https://writing.example.com/v1".into();
+    config.ai.model = "default".into();
+    let (setup, cx) = setup_from(cx, &[], &[], Some(json!({ "editing_toolbar": config })));
+    let view = open_settings(cx, &setup);
+    section(cx, "editing-toolbar");
+    toolbar_click(cx, "AI");
+    toolbar_click(cx, "ai-model-target-fast");
+    view.update(cx, |view, _| view.model_choices_for_test(vec!["first".into(), "fast".into()]));
+    toolbar_click(cx, "ai-models");
+    let focus = view.read_with(cx, |view, _| view.model_list_focus_for_test());
+    cx.update(|window, _| window.focus(&focus));
+    repaint(cx);
+    press(cx, "down");
+    press(cx, "enter");
+
+    let ai = &saved(&setup)["editing_toolbar"]["ai"];
+    assert_eq!(ai["model"], "default");
+    assert_eq!(ai["routing"]["fast_model"], "fast");
+    assert!(ai["routing"]["reasoning_model"].is_null());
+}
+
+#[gpui::test]
+fn an_old_ai_configuration_stays_valid_when_unrelated_settings_change(cx: &mut TestAppContext) {
+    let mut config = crate::workspace::toolbar::Config::default();
+    config.ai.enabled = true;
+    config.ai.consent = true;
+    config.ai.endpoint = "https://writing.example.com/v1".into();
+    config.ai.model = "saved-default".into();
+    let mut initial = json!({ "editing_toolbar": config });
+    let ai = initial["editing_toolbar"]["ai"].as_object_mut().expect("AI settings");
+    ai.remove("routing");
+    let (setup, cx) = setup_from(cx, &[], &[], Some(initial));
+    open_settings(cx, &setup);
+    section(cx, "editing-toolbar");
+    toolbar_click(cx, "independent");
+    assert_eq!(saved(&setup)["editing_toolbar"]["independent"], true);
+    let ai = &saved(&setup)["editing_toolbar"]["ai"];
+    assert_eq!(ai["model"], "saved-default");
+    assert!(ai["routing"]["fast_model"].is_null());
+    assert!(ai["routing"]["reasoning_model"].is_null());
 }

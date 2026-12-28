@@ -6,6 +6,7 @@ mod config;
 mod config_tests;
 mod dialogs;
 mod inline_completion;
+mod rewrite_gate;
 mod surface;
 #[cfg(test)]
 mod tests;
