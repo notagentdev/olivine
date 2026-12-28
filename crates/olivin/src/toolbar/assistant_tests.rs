@@ -533,3 +533,34 @@ fn what_the_request_carries_can_be_taken_out_and_put_back(cx: &mut TestAppContex
     assert!(restored.contains("Its properties:\ntags: alpha"), "{restored}");
     assert!(restored.contains("The selection:\n---"), "{restored}");
 }
+
+#[gpui::test]
+fn mention_keys_and_clicks_edit_the_prompt_without_sending(cx: &mut TestAppContext) {
+    let (setup, offline, cx) = open(cx, "one two", configured(true, true), Vec::new());
+    press(cx, "secondary-a");
+    press(cx, "secondary-shift-space");
+    click_on(cx, "assistant-context-off");
+    click_on(cx, "assistant-prompt");
+    press(cx, "secondary-a");
+    cx.simulate_input("Review @");
+    repaint(cx);
+    bounds(cx, "assistant-mentions");
+    press(cx, "down");
+    press(cx, "tab");
+    assert_eq!(prompt_of(&setup, cx), "Review @context ");
+    bounds(cx, "assistant-context-on");
+    cx.simulate_input("@sel");
+    repaint(cx);
+    press(cx, "enter");
+    assert_eq!(prompt_of(&setup, cx), "Review @context @selection ");
+    assert!(asked(&offline).is_empty());
+    cx.simulate_input("@");
+    repaint(cx);
+    press(cx, "escape");
+    assert_eq!(prompt_of(&setup, cx), "Review @context @selection @");
+    cx.simulate_input("prop");
+    repaint(cx);
+    click_on(cx, "assistant-mention-0");
+    assert_eq!(prompt_of(&setup, cx), "Review @context @selection @properties ");
+    assert!(asked(&offline).is_empty());
+}

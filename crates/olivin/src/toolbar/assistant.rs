@@ -17,6 +17,7 @@ pub(crate) mod board;
 mod board_tests;
 pub(crate) mod canvas;
 pub(crate) mod context;
+mod mentions;
 mod properties;
 mod property_dialog;
 
@@ -65,6 +66,8 @@ pub(crate) struct Dialog {
     pub canvas: Option<canvas::Preview>,
     /// Which parts of the request besides the selection the user keeps sending.
     pub send: context::Parts,
+    mentions: mentions::Mentions,
+    _mention_keys: gpui::Subscription,
     /// The answer as text, for the clipboard and for the note.
     pub text: String,
     pub status: String,
@@ -126,7 +129,28 @@ impl Workspace {
             }
         };
         let prompt = cx.new(|cx| Editor::new(ai::instruction(name).to_owned(), cx));
-        cx.observe(&prompt, |_, _, cx| cx.notify()).detach();
+        cx.observe(&prompt, |this, _, cx| this.assistant_mention_sync(cx)).detach();
+        let owner = window.window_handle();
+        let workspace = cx.weak_entity();
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() == owner
+                && matches!(event.keystroke.key.as_str(), "up" | "down" | "tab" | "enter" | "escape")
+            {
+                workspace
+                    .update(cx, |this, cx| {
+                        let focused = this
+                            .toolbar
+                            .assistant
+                            .dialog
+                            .as_ref()
+                            .is_some_and(|dialog| dialog.prompt.focus_handle(cx).is_focused(window));
+                        if focused {
+                            this.assistant_mention_key(&event.keystroke, window, cx);
+                        }
+                    })
+                    .ok();
+            }
+        });
         window.focus(&prompt.focus_handle(cx));
         self.toolbar.assistant.close();
         // One dialog at a time: the board one belongs to the board it was asked on.
@@ -140,6 +164,8 @@ impl Workspace {
             result: None,
             canvas: None,
             send: context::Parts::default(),
+            mentions: mentions::Mentions::default(),
+            _mention_keys: keys,
             text: String::new(),
             status,
             failed,
@@ -471,6 +497,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // A stopped keystroke still reaches the first capture listener in gpui.
+        // Do not also submit or close the dialog when the chooser has handled it.
+        if self.toolbar.assistant.dialog.is_some() && window.default_prevented() {
+            return true;
+        }
         if self.toolbar.assistant.properties.is_some() {
             return self.assistant_properties_key(event, window, cx);
         }
@@ -699,6 +730,7 @@ impl Workspace {
                         )),
                 )
                 .child(field("assistant-prompt", &dialog.prompt, &colors).flex_none().h(px(56.)))
+                .children(mentions::panel(dialog, cx))
                 .child(history)
                 .child(sending)
                 .children(consent)
