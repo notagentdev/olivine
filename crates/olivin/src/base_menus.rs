@@ -2,6 +2,7 @@
 
 use gpui::{EntityId, KeyDownEvent, Pixels, Point, anchored, deferred};
 use olivin_base_view::BaseMenu;
+use olivin_bases::map::LatLng;
 use olivin_bases::model::{Direction, Sort, View};
 use olivin_ui::icon;
 
@@ -150,6 +151,19 @@ impl Workspace {
             Page::Context(BaseMenu::Summary(property)) | Page::Summaries(property) => {
                 Self::base_summary_rows(menu.owner, base, property, cx)
             }
+            Page::Context(BaseMenu::Place { at, zoom }) => Self::base_place_rows(menu.owner, *at, *zoom, cx),
+            Page::Context(BaseMenu::Marker { path, at }) => {
+                let at = *at;
+                let mut rows = self.base_file_rows(menu.owner, std::slice::from_ref(path), cx);
+                rows.push(
+                    row("base-map-copy", "Copy coordinates", false, cx, move |this, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(at.text()));
+                        this.dismiss_base_menu(cx);
+                    })
+                    .into_any_element(),
+                );
+                rows
+            }
             Page::Header { property, field: editor } => {
                 let (owner, property, editor) = (menu.owner, property.clone(), editor.clone());
                 vec![
@@ -171,11 +185,15 @@ impl Workspace {
                 ]
             }
         };
+        let owner = menu.owner;
         let width = if matches!(menu.page, Page::Context(_) | Page::Summaries(_)) { 250. } else { 260. };
         let panel = named(menu_surface(&colors).w(px(width)).max_h(px(420.)).text_size(FONT_UI_SMALL), "base-menu")
             .track_focus(&menu.focus)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if this.base_undo_key(owner, event, window, cx) {
+                    this.dismiss_base_menu(cx);
+                    cx.stop_propagation();
+                } else if event.keystroke.key == "escape" {
                     this.dismiss_base_menu(cx);
                     cx.stop_propagation();
                 }
@@ -253,6 +271,31 @@ impl Workspace {
             .into_any_element(),
         ]);
         rows
+    }
+
+    fn base_place_rows(owner: EntityId, at: LatLng, zoom: f64, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        [
+            row("base-map-new", "New note here", false, cx, move |this, window, cx| {
+                this.dismiss_base_menu(cx);
+                this.new_note_at(owner, at, window, cx);
+            }),
+            row("base-map-copy", "Copy coordinates", false, cx, move |this, _, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(at.text()));
+                this.dismiss_base_menu(cx);
+            }),
+            row("base-map-center", "Set as centre", false, cx, move |this, _, cx| {
+                this.edit_base_view(owner, |view| view.set_option_text("center", &format!("[{}]", at.text())), cx);
+                this.dismiss_base_menu(cx);
+            }),
+            row("base-map-zoom", "Set as first zoom", false, cx, move |this, _, cx| {
+                let zoom = (zoom * 10.).round() / 10.;
+                this.edit_base_view(owner, |view| view.set_option_number("defaultZoom", zoom), cx);
+                this.dismiss_base_menu(cx);
+            }),
+        ]
+        .into_iter()
+        .map(IntoElement::into_any_element)
+        .collect()
     }
 
     fn base_summary_rows(

@@ -8,6 +8,12 @@ use olivin_bases::query::{self, ViewResult};
 
 use super::*;
 
+#[path = "map_tiles.rs"]
+pub(super) mod map_tiles;
+
+#[path = "base_undo.rs"]
+pub(super) mod base_undo;
+
 pub(super) fn is_base(path: &VaultPath) -> bool {
     path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("base"))
 }
@@ -21,6 +27,7 @@ pub(super) struct BaseTab {
     pub(super) search_open: bool,
     search_timer: Option<Task<()>>,
     query_job: u64,
+    pub(super) history: base_undo::History,
 }
 
 impl BaseTab {
@@ -34,7 +41,17 @@ impl BaseTab {
             }
         })
         .detach();
-        Self { view, file, shown: 0, result: None, search, search_open: false, search_timer: None, query_job: 0 }
+        Self {
+            view,
+            file,
+            shown: 0,
+            result: None,
+            search,
+            search_open: false,
+            search_timer: None,
+            query_job: 0,
+            history: Default::default(),
+        }
     }
 
     pub(super) fn current(&self) -> Option<&View> {
@@ -202,6 +219,10 @@ impl Workspace {
         shown: usize,
         cx: &mut Context<Self>,
     ) {
+        let before = self.base(origin).and_then(BaseTab::yaml);
+        let before = self.base_file_text(path, cx).ok().flatten().or(before);
+        let after = Some(file.to_yaml());
+        self.record_base_change(origin, base_undo::Step::Write { path: path.clone(), before, after }, cx);
         self.replace_base_copies(path, Ok(file));
         if let Some(tab) = self.tabs.get_mut(index) {
             tab.save.changed();
@@ -304,14 +325,24 @@ impl Workspace {
                 olivin_vault::now(),
                 &search,
             );
-            Some((view.clone(), result.clone(), result))
+            let this = records.get(&path);
+            let center = view
+                .option_text("center")
+                .and_then(|text| olivin_bases::map::center(text, &*records, this, olivin_vault::now()));
+            Some((view.clone(), result.clone(), result, center))
         });
         cx.spawn(async move |this, cx| {
-            let Some((view, result, rows)) = task.await else { return };
+            let Some((view, result, rows, center)) = task.await else { return };
             let _ = this.update(cx, |this, cx| {
                 let Some(base) = this.base_mut(id).filter(|base| base.query_job == job) else { return };
                 base.result = Some(result);
-                base.view.update(cx, |base, cx| base.set(view, rows, cx));
+                let consent = this.map_allowed(cx);
+                let Some(base) = this.base_mut(id) else { return };
+                base.view.update(cx, |base, cx| {
+                    base.set_map_consent(consent, cx);
+                    base.set_map_center(center, cx);
+                    base.set(view, rows, cx);
+                });
                 this.sync_web_pictures(cx);
                 cx.notify();
             });
@@ -338,7 +369,18 @@ impl Workspace {
                     )
                     .into_any_element()
             }
-            Ok(_) => base.view.clone().into_any_element(),
+            Ok(_) => {
+                let id = base.view.entity_id();
+                div()
+                    .size_full()
+                    .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                        if this.base_undo_key(id, event, window, cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(base.view.clone())
+                    .into_any_element()
+            }
         }
     }
 }

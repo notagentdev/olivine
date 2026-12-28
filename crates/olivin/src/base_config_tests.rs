@@ -1,5 +1,31 @@
 use super::*;
 
+/// Scrolls the base menu until the row is inside it: a settings page taller than the
+/// menu keeps painting the rows below the fold, but a click down there reaches nothing.
+fn scroll_menu_to(cx: &mut VisualTestContext, key: &str) {
+    for _ in 0..10 {
+        let panel = bounds(cx, "base-menu");
+        let center = bounds(cx, key).center();
+        if panel.contains(&center) {
+            return;
+        }
+        let dy = if center.y < panel.origin.y { 300. } else { -300. };
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: panel.center(),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(dy))),
+            modifiers: gpui::Modifiers::none(),
+            touch_phase: gpui::TouchPhase::Moved,
+        });
+        repaint(cx);
+    }
+}
+
+/// Brings a menu row into sight, then clicks it.
+fn press(cx: &mut VisualTestContext, key: &str) {
+    scroll_menu_to(cx, key);
+    click(cx, key);
+}
+
 #[gpui::test]
 fn list_options_preserve_spaces_around_a_unicode_separator(cx: &mut TestAppContext) {
     let f = Fixture::new(&[("Report.base", "views: [{type: list}]")]);
@@ -49,6 +75,59 @@ fn aspect_ratio_requires_a_positive_finite_number(cx: &mut TestAppContext) {
     replace_text(cx, "base-form-value", "1.5");
     click(cx, "base-form-save");
     assert_eq!(saved_base(&f).views[0].option_number("imageAspectRatio"), Some(1.5));
+}
+
+#[gpui::test]
+fn map_settings_write_and_clear_the_keys_of_the_view(cx: &mut TestAppContext) {
+    let f = Fixture::new(&[("Report.base", "views: [{type: map}]\n"), ("Rome.md", "---\nwhere: 41.9, 12.5\n---\n")]);
+    let (ws, cx) = open(cx, &f, &["Report.base"]);
+    click(cx, "base-toolbar-views");
+    press(cx, "base-option-coordinates");
+    click(cx, "base-pick-note.where");
+    assert_eq!(saved_base(&f).views[0].option_text("coordinates"), Some("note.where"));
+    press(cx, "base-option-coordinates");
+    click(cx, "base-pick-none");
+    assert_eq!(saved_base(&f).views[0].option_text("coordinates"), None);
+
+    press(cx, "base-option-mapHeight");
+    replace_text(cx, "base-form-value", "640");
+    click(cx, "base-form-save");
+    assert_eq!(saved_base(&f).views[0].option_number("mapHeight"), Some(640.));
+
+    press(cx, "base-option-center");
+    replace_text(cx, "base-form-value", "[41.9, 12.5]");
+    click(cx, "base-form-save");
+    assert_eq!(saved_base(&f).views[0].option_text("center"), Some("[41.9, 12.5]"));
+
+    for (key, value, zoom) in [("defaultZoom", "3.5", 3.5), ("minZoom", "2", 2.), ("maxZoom", "18", 18.)] {
+        press(cx, &format!("base-option-{key}"));
+        replace_text(cx, "base-form-value", value);
+        click(cx, "base-form-save");
+        let shown = ws.read_with(cx, |w, _| active_base(w).current().and_then(|view| view.option_number(key)));
+        let file = disk(&f, "Report.base");
+        assert_eq!(
+            BaseFile::parse(&file).unwrap().views[0].option_number(key),
+            Some(zoom),
+            "{key} in the shown view: {shown:?}, status: {:?}\n{file}",
+            crate::ui_tests::status(cx, &ws)
+        );
+    }
+    press(cx, "base-option-defaultZoom");
+    replace_text(cx, "base-form-value", "25");
+    click(cx, "base-form-save");
+    assert_eq!(saved_base(&f).views[0].option_number("defaultZoom"), Some(3.5), "a zoom outside 0 to 24 is refused");
+    assert_eq!(crate::ui_tests::status(cx, &ws).as_deref(), Some("Enter a zoom from 0 to 24"));
+
+    // A refused value keeps the form open: the row list comes back with its button.
+    click(cx, "base-toolbar-views");
+    press(cx, "base-option-mapTiles");
+    replace_text(cx, "base-form-value", "http://t/light/{z}/{x}/{y} http://t/light2/{z}/{x}/{y}");
+    click(cx, "base-form-save");
+    assert_eq!(saved_base(&f).views[0].option_texts("mapTiles").len(), 2);
+    press(cx, "base-option-mapTiles");
+    replace_text(cx, "base-form-value", " ");
+    click(cx, "base-form-save");
+    assert!(saved_base(&f).views[0].option_texts("mapTiles").is_empty());
 }
 
 #[gpui::test]

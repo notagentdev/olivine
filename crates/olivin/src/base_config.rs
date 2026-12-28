@@ -15,6 +15,8 @@ pub(super) enum Pick {
     Sort,
     Group,
     Image,
+    /// One of the three marker properties of a map view, by its key.
+    Marker(&'static str),
 }
 
 #[derive(Clone)]
@@ -23,6 +25,10 @@ pub(super) enum FormKind {
     Limit,
     Text(&'static str),
     Number(&'static str),
+    /// A zoom level of a map, from 0 to 24.
+    Zoom(&'static str),
+    /// Tile addresses, separated by spaces.
+    Tiles(&'static str),
     Formula(Option<String>),
     Group,
 }
@@ -166,7 +172,9 @@ impl Workspace {
         })));
         rows.push(heading("Layout", &colors).into_any_element());
         let kind = view.kind.as_deref().unwrap_or("table");
-        for (id, label) in [("table", "Table"), ("cards", "Cards"), ("list", "List"), ("kanban", "Kanban")] {
+        for (id, label) in
+            [("table", "Table"), ("cards", "Cards"), ("list", "List"), ("kanban", "Kanban"), ("map", "Map")]
+        {
             rows.push(element(row(format!("base-layout-{id}"), label, kind == id, cx, move |this, _, cx| {
                 this.edit_base_view(owner, |view| view.kind = Some(id.into()), cx);
             })));
@@ -206,6 +214,7 @@ impl Workspace {
                     this.base_form(FormKind::Text("separator"), "Separator", separator.clone(), None, cx);
                 })));
             }
+            "map" => map_setting_rows(&mut rows, view, cx),
             "cards" | "kanban" => {
                 let (size, title, default) = if kind == "cards" {
                     ("cardSize", "Card size", 200.)
@@ -433,6 +442,10 @@ impl Workspace {
             })));
         }
         for property in self.base_property_names(base) {
+            // A marker comes from a property of the note or a formula.
+            if matches!(pick, Pick::Marker(_)) && property.starts_with("file.") {
+                continue;
+            }
             rows.push(element(row(
                 format!("base-pick-{property}"),
                 property.clone(),
@@ -462,6 +475,16 @@ impl Workspace {
                     view.group_order = None;
                 }
                 Pick::Image => view.set_option_text("image", property.unwrap_or_default()),
+                Pick::Marker(key) => match property {
+                    // The Maps plugin writes note properties with their namespace.
+                    Some(name)
+                        if !name.contains('.') || !(name.starts_with("note.") || name.starts_with("formula.")) =>
+                    {
+                        view.set_option_text(key, &format!("note.{name}"))
+                    }
+                    Some(name) => view.set_option_text(key, name),
+                    None => view.remove_option(key),
+                },
             },
             cx,
         );
@@ -469,7 +492,7 @@ impl Workspace {
             Page::Toolbar(match pick {
                 Pick::Sort => Bar::Sort,
                 Pick::Group => Bar::Group,
-                Pick::Image => Bar::Views,
+                Pick::Image | Pick::Marker(_) => Bar::Views,
             }),
             cx,
         );
@@ -535,6 +558,31 @@ impl Workspace {
                 self.edit_base_view(owner, |view| view.set_option_number(key, number), cx);
                 Bar::Views
             }
+            FormKind::Zoom(key) => {
+                if text.is_empty() {
+                    self.edit_base_view(owner, |view| view.remove_option(key), cx);
+                } else {
+                    let zoom = text.parse::<f64>().ok().filter(|zoom| (0. ..=24.).contains(zoom));
+                    let Some(zoom) = zoom else { return self.report("Enter a zoom from 0 to 24", cx) };
+                    self.edit_base_view(owner, |view| view.set_option_number(key, zoom), cx);
+                }
+                Bar::Views
+            }
+            FormKind::Tiles(key) => {
+                let tiles: Vec<String> = text.split_whitespace().map(str::to_owned).collect();
+                self.edit_base_view(
+                    owner,
+                    |view| {
+                        if tiles.is_empty() {
+                            view.remove_option(key);
+                        } else {
+                            view.set_option_texts(key, &tiles);
+                        }
+                    },
+                    cx,
+                );
+                Bar::Views
+            }
             FormKind::Formula(old) => {
                 let expression =
                     form.expression.as_ref().map(|editor| editor.read(cx).text().to_owned()).unwrap_or_default();
@@ -598,6 +646,41 @@ fn option_rows(
                 this.edit_base_view(owner, |view| view.set_option_text(key, value), cx);
             },
         )));
+    }
+}
+
+fn map_setting_rows(rows: &mut Vec<AnyElement>, view: &View, cx: &mut Context<Workspace>) {
+    for (key, title) in
+        [("coordinates", "Marker coordinates"), ("markerIcon", "Marker icon"), ("markerColor", "Marker color")]
+    {
+        let value = view.option_text(key).filter(|value| !value.is_empty()).unwrap_or("None");
+        rows.push(element(row(
+            format!("base-option-{key}"),
+            format!("{title}: {value}"),
+            false,
+            cx,
+            move |this, _, cx| this.base_page(Page::Pick(Pick::Marker(key)), cx),
+        )));
+    }
+    rows.push(number_row(view, "mapHeight", "Height in a note", 400., cx));
+    let center = view.option_text("center").unwrap_or_default().to_owned();
+    let label = format!("Center: {}", if center.is_empty() { "None" } else { &center });
+    rows.push(element(row("base-option-center", label, false, cx, move |this, _, cx| {
+        this.base_form(FormKind::Text("center"), "Center coordinates", center.clone(), None, cx);
+    })));
+    for (key, title) in [("defaultZoom", "First zoom"), ("minZoom", "Least zoom"), ("maxZoom", "Greatest zoom")] {
+        let value = view.option_number(key).map_or_else(String::new, |value| value.to_string());
+        let label = format!("{title}: {}", if value.is_empty() { "Default" } else { &value });
+        rows.push(element(row(format!("base-option-{key}"), label, false, cx, move |this, _, cx| {
+            this.base_form(FormKind::Zoom(key), title, value.clone(), None, cx);
+        })));
+    }
+    for (key, title) in [("mapTiles", "Map tiles"), ("mapTilesDark", "Map tiles in dark")] {
+        let value = view.option_texts(key).join(" ");
+        let label = format!("{title}: {}", if value.is_empty() { "Default" } else { &value });
+        rows.push(element(row(format!("base-option-{key}"), label, false, cx, move |this, _, cx| {
+            this.base_form(FormKind::Tiles(key), title, value.clone(), None, cx);
+        })));
     }
 }
 

@@ -135,7 +135,7 @@ impl Workspace {
                         .and_then(|i| this.tabs.get(i))
                         .and_then(Tab::path)
                         .and_then(VaultPath::parent);
-                    this.new_base_note(folder.as_ref(), &[], window, cx);
+                    this.new_base_note(owner, folder.as_ref(), &[], window, cx);
                 })),
             )
         })

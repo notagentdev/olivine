@@ -12,6 +12,7 @@ pub use calendar::{DateValue, Duration};
 pub(crate) use eval::Eval;
 pub use eval::Scope;
 pub use parser::{Expr, ParseError, parse};
+pub(crate) use parser::{Kind as Node, Op};
 pub use regex::RegexValue;
 pub use value::{LinkValue, UrlValue, Value};
 

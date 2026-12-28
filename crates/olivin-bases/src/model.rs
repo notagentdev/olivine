@@ -357,6 +357,25 @@ impl View {
         self.option(key)?.as_bool()
     }
 
+    /// A text or a list of texts, empty ones left out.
+    pub fn option_texts(&self, key: &str) -> Vec<String> {
+        let Some(value) = self.option(key) else { return Vec::new() };
+        let items = match value {
+            YamlOwned::Sequence(items) => items.iter().collect(),
+            value => vec![value],
+        };
+        items.into_iter().filter_map(|item| item.as_str()).filter(|text| !text.is_empty()).map(str::to_owned).collect()
+    }
+
+    /// Removes a key this model does not know.
+    pub fn remove_option(&mut self, key: &str) {
+        self.extra.retain(|(name, _)| name != key);
+    }
+
+    pub fn set_option_texts(&mut self, key: &str, values: &[String]) {
+        self.set_option(key, text_list_node(values));
+    }
+
     pub fn option_numbers(&self, key: &str) -> Option<Vec<(String, f64)>> {
         self.option(key)?
             .as_mapping()?

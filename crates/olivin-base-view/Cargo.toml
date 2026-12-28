@@ -19,3 +19,6 @@ olivin-markdown.workspace = true
 olivin-editor.workspace = true
 olivin-ui.workspace = true
 gpui.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+lucide-icons = "1.96"
+serde_json.workspace = true

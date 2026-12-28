@@ -3,6 +3,8 @@
 mod cards;
 mod kanban;
 mod list;
+mod map;
+mod map_draw;
 mod selection;
 mod table;
 mod values;
@@ -15,6 +17,7 @@ use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
     Pixels, Point, Render, Styled, Window, div, px,
 };
+use olivin_bases::map::LatLng;
 use olivin_bases::model::View;
 use olivin_bases::query::ViewResult;
 use olivin_core::VaultPath;
@@ -22,16 +25,41 @@ use olivin_editor::WebPicture;
 use olivin_markdown::PropertyValue;
 use olivin_ui::{FONT_UI_SMALL, theme};
 
+pub use map::MapCamera;
+
 #[derive(Clone, Debug)]
 pub enum BaseViewEvent {
-    Open { path: VaultPath, new_tab: bool },
-    OpenLink { target: String, from: VaultPath },
+    Open {
+        path: VaultPath,
+        new_tab: bool,
+    },
+    OpenLink {
+        target: String,
+        from: VaultPath,
+    },
     OpenUrl(String),
-    SetProperty { path: VaultPath, key: String, value: Option<PropertyValue> },
-    MoveFile { path: VaultPath, folder: Option<VaultPath> },
-    NewNote { properties: Vec<(String, PropertyValue)>, place: NotePlace },
+    SetProperty {
+        path: VaultPath,
+        key: String,
+        value: Option<PropertyValue>,
+    },
+    MoveFile {
+        path: VaultPath,
+        folder: Option<VaultPath>,
+    },
+    NewNote {
+        properties: Vec<(String, PropertyValue)>,
+        place: NotePlace,
+    },
     ViewChanged(View),
-    Menu { menu: BaseMenu, position: Point<Pixels> },
+    Menu {
+        menu: BaseMenu,
+        position: Point<Pixels>,
+    },
+    /// Addresses a map needs; the host answers with `set_map_resources`.
+    Fetch(Vec<String>),
+    /// The user said yes to loading map tiles.
+    MapConsent,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +73,16 @@ pub enum BaseMenu {
     Column(String),
     Files(Vec<VaultPath>),
     Summary(String),
+    /// A place on a map where no marker is.
+    Place {
+        at: LatLng,
+        zoom: f64,
+    },
+    /// A marker of a map.
+    Marker {
+        path: VaultPath,
+        at: LatLng,
+    },
 }
 
 pub struct BaseView {
@@ -60,6 +98,7 @@ pub struct BaseView {
     cards: cards::Cards,
     list: list::Lines,
     board: kanban::Board,
+    map: map::MapState,
     /// The view is as high as its content: the note around it scrolls.
     fit: bool,
 }
@@ -84,6 +123,7 @@ impl BaseView {
             cards: cards::Cards::default(),
             list: list::Lines::default(),
             board: kanban::Board::default(),
+            map: map::MapState::default(),
             fit: false,
         }
     }
@@ -117,6 +157,7 @@ impl BaseView {
         if !same_view {
             self.cards = cards::Cards::default();
             self.list = list::Lines::default();
+            self.map = map::MapState::default();
         }
         self.shown = result.columns.iter().enumerate().filter_map(|(i, column)| column.shown.then_some(i)).collect();
         self.view = view;
@@ -127,6 +168,11 @@ impl BaseView {
             Some("cards") => self.cards.set(&self.result),
             Some("list") => self.list.set(&self.result),
             Some("kanban") => self.board.reset(&self.result),
+            Some("map") => {
+                let result = self.result.clone();
+                self.map.resources.borrow_mut().retry();
+                self.set_markers(&result);
+            }
             Some("table") | None => self.table.reset(&self.view, &self.result, &self.shown, same_view),
             Some(_) => {}
         }
@@ -155,11 +201,14 @@ impl BaseView {
     }
 
     pub fn extra(view: &View) -> Vec<String> {
-        Self::image_property(view)
-            .filter(|property| !view.order.iter().any(|shown| shown == property))
-            .map(str::to_owned)
-            .into_iter()
-            .collect()
+        let map = (view.kind.as_deref() == Some("map")).then(|| Self::map_columns(view));
+        let mut extra: Vec<String> = Vec::new();
+        for property in Self::image_property(view).into_iter().chain(map.into_iter().flatten()) {
+            if !view.order.iter().chain(&extra).any(|shown| shown == property) {
+                extra.push(property.to_owned());
+            }
+        }
+        extra
     }
 
     fn image_property(view: &View) -> Option<&str> {
@@ -220,6 +269,11 @@ impl Render for BaseView {
                 gpui::Axis::Vertical,
                 state,
             ));
+        }
+        if self.kind() == "map" {
+            return body
+                .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| this.map_key(e, cx)))
+                .child(self.render_map(cx));
         }
         if self.kind() == "kanban" {
             return body

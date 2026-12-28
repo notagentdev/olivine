@@ -54,6 +54,34 @@ fn replacing_a_base_menu_copies_the_path_of_the_first_selected_row(cx: &mut Test
 }
 
 #[gpui::test]
+fn place_menu_copies_coordinates_and_writes_the_camera_of_the_view(cx: &mut TestAppContext) {
+    let f = Fixture::new(&[("Report.base", "views: [{type: map, coordinates: note.where, defaultZoom: 5}]\n")]);
+    let (ws, cx) = open(cx, &f, &["Report.base"]);
+    let view = ws.read_with(cx, |w, _| active_base(w).view.clone());
+    let at = olivin_bases::map::LatLng::new(48.85, 2.35).unwrap();
+    let place =
+        || BaseViewEvent::Menu { menu: BaseMenu::Place { at, zoom: 7.25 }, position: point(px(420.), px(130.)) };
+
+    emit(cx, &view, place());
+    click(cx, "base-map-copy");
+    assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some("48.85, 2.35"));
+
+    emit(cx, &view, place());
+    click(cx, "base-map-center");
+    assert_eq!(saved_base(&f).views[0].option_text("center"), Some("[48.85, 2.35]".into()));
+
+    emit(cx, &view, place());
+    click(cx, "base-map-zoom");
+    assert_eq!(saved_base(&f).views[0].option_number("defaultZoom"), Some(7.3), "a tenth of a zoom");
+
+    emit(cx, &view, place());
+    click(cx, "base-map-new");
+    let note = disk(&f, "Untitled.md");
+    assert!(note.contains("where:"), "the marker property is filled: {note}");
+    assert!(note.contains("48.85") && note.contains("2.35"), "the two parts of the list: {note}");
+}
+
+#[gpui::test]
 fn open_from_file_menu_replaces_the_base_tab(cx: &mut TestAppContext) {
     let f = Fixture::new(&[("Report.base", "views: [{type: table}]"), ("春.md", "hello")]);
     let (ws, cx) = open(cx, &f, &["Report.base"]);

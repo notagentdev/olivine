@@ -7,7 +7,7 @@ use olivin_bases::model::BaseFile;
 use olivin_core::Edit;
 use olivin_editor::{Embed, HostView};
 
-use super::base_tab::{BaseTab, is_base, parse};
+use super::base_tab::{BaseTab, base_undo, is_base, parse};
 use super::*;
 
 /// The height of a view until its content was measured.
@@ -103,7 +103,16 @@ impl HostedBase {
     }
 
     fn answer(&self) -> HostView {
-        let (height, fit) = if self.error().is_some() { (ERROR_HEIGHT, None) } else { (HEIGHT, Some(px(0.))) };
+        let map = self.base.current().filter(|view| view.kind.as_deref() == Some("map"));
+        let (height, fit) = if self.error().is_some() {
+            (ERROR_HEIGHT, None)
+        } else if let Some(view) = map {
+            // A map has no rows to measure: it is as high as the view says, with the toolbar above.
+            let height = view.option_number("mapHeight").unwrap_or(f64::from(HEIGHT)).clamp(100., 2000.) as f32;
+            (height + 36., None)
+        } else {
+            (HEIGHT, Some(px(0.)))
+        };
         HostView { view: self.view.clone().into(), height: px(height), fit }
     }
 
@@ -146,6 +155,11 @@ impl Render for EmbeddedBase {
                 } else {
                     pane.flex()
                         .flex_col()
+                        .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                            if this.base_undo_key(id, event, window, cx) {
+                                cx.stop_propagation();
+                            }
+                        }))
                         .child(Workspace::base_toolbar(&host.base, true, cx))
                         .child(div().flex_1().min_h_0().child(host.base.view.clone()))
                 })
@@ -370,6 +384,9 @@ impl Workspace {
                 }
             };
             let target = Target::File(path.clone());
+            let before = text.as_deref().ok().map(str::to_owned);
+            let step = base_undo::Step::Write { path: path.clone(), before, after: Some(yaml.clone()) };
+            self.record_base_change(id, step, cx);
             self.replace_base_copies(&path, Ok(file));
             self.set_save_base(&target, yaml.as_str());
             self.update_save_state(&target, |save| save.saved(true));
@@ -398,6 +415,7 @@ impl Workspace {
         else {
             return;
         };
+        let before = block.text.clone();
         if host.source != Source::Block(block.text) {
             return;
         }
@@ -405,7 +423,14 @@ impl Workspace {
         let body = yaml.trim_end_matches('\n');
         let text = if block.range.is_empty() { format!("{body}\n") } else { body.to_owned() };
         let edit = Edit { range: block.range, text };
+        let editor = editor.clone();
+        let path = tab.path().cloned();
         if editor.update(cx, |editor, cx| editor.edit(&edit, cx)) {
+            if let Some(path) = path {
+                // Only the block is undone: the rest of the note may change meanwhile.
+                let step = base_undo::Step::Block { path, ordinal, before, after: body.to_owned() };
+                self.record_base_change(id, step, cx);
+            }
             self.show_base_view(id, shown, cx);
         }
     }

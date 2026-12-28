@@ -7,8 +7,8 @@ use super::value::MAX_BYTES;
 
 #[derive(Clone, Debug)]
 pub struct RegexValue {
-    pub(super) pattern: String,
-    pub(super) flags: String,
+    pub(crate) pattern: String,
+    pub(crate) flags: String,
     regex: Arc<Regex>,
 }
 

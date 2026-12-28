@@ -2,6 +2,8 @@
 //! No gpui. Contract: `docs/contracts.md`, "Stage 6: Bases and the web viewer".
 
 pub mod expr;
+pub mod filter;
+pub mod map;
 pub mod model;
 pub mod query;
 

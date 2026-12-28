@@ -9,12 +9,12 @@ pub(super) const MAX_DEPTH: usize = 64;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Expr {
-    pub(super) kind: Kind,
+    pub(crate) kind: Kind,
     depth: usize,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     Literal(Value),
     Name(String),
     List(Vec<Expr>),
@@ -42,7 +42,7 @@ impl Kind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Op {
+pub(crate) enum Op {
     Or,
     And,
     Eq,

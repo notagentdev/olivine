@@ -44,6 +44,7 @@ olivin-pdf-view.workspace = true
 olivin-epub.workspace = true
 olivin-epub-view.workspace = true
 percent-encoding = "2.3"
+flate2 = "1.1"
 gpui.workspace = true
 async-channel = "2"
 base64 = "0.23"

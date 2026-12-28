@@ -14,3 +14,5 @@ olivin-vault.workspace = true
 olivin-markdown.workspace = true
 fancy-regex = "0.16.2"
 saphyr = "0.4.1"
+csscolorparser = "0.7"
+serde_json.workspace = true
