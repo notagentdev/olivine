@@ -292,10 +292,15 @@ fn a_template_and_a_kept_prompt_fill_the_prompt(cx: &mut TestAppContext) {
     cx.simulate_input("Make it shorter");
     repaint(cx);
     press(cx, "enter");
-    assert_eq!(asked(&offline), ["Make it shorter"]);
+    assert_eq!(
+        asked(&offline),
+        [
+            "Instruction: Make it shorter\n\nThe note is a.md\n\nThe note around the selection:\none\n\nThe selection:\none"
+        ]
+    );
     press(cx, "escape");
     press(cx, "secondary-shift-space");
-    bounds(cx, "assistant-recent-0");
+    scroll_settings(cx, "assistant-history", -500.);
     click_on(cx, "assistant-recent-0");
     assert_eq!(prompt_of(&setup, cx), "Make it shorter");
 }

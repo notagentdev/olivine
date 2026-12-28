@@ -234,6 +234,51 @@ fn a_fenced_answer_loses_its_fence_and_its_blanks() {
 fn the_placeholders_of_a_template_are_filled_from_the_selection() {
     assert_eq!(ai::fill("{{selection}} in {{note}}", "a line", "a.md"), "a line in a.md");
     assert_eq!(ai::fill("no placeholders", "a line", "a.md"), "no placeholders");
+    assert_eq!(ai::fill("{{selection}} twice {{selection}}", "s", "a.md"), "s twice s");
+}
+
+#[test]
+fn a_template_names_the_file_of_the_note() {
+    assert_eq!(
+        ai::fill_on("{{title}} of {{note}} on {{date}}", "a line", "folder/a note.md", "2026-01-30"),
+        "a note of folder/a note.md on 2026-01-30"
+    );
+    // The title is the last folder of the path, without a Markdown extension.
+    assert_eq!(ai::fill_on("{{title}}", "s", "b.markdown", "d"), "b");
+    assert_eq!(ai::fill_on("{{title}}", "s", "b.MD", "d"), "b");
+    assert_eq!(ai::fill_on("{{title}}", "s", "plain", "d"), "plain");
+    assert_eq!(ai::fill_on("{{title}}", "s", "", "d"), "");
+    // Blanks inside the braces are not part of the name.
+    assert_eq!(ai::fill_on("{{ selection }}/{{ date }}", "s", "a.md", "2026-01-30"), "s/2026-01-30");
+}
+
+#[test]
+fn the_date_is_the_local_iso_day_and_a_test_names_its_own() {
+    let today = ai::today();
+    assert_eq!(ai::fill("on {{date}}", "s", "a.md"), format!("on {today}"));
+    let parts: Vec<&str> = today.split('-').collect();
+    assert_eq!(parts.iter().map(|part| part.len()).collect::<Vec<_>>(), [4usize, 2, 2], "{today} is not YYYY-MM-DD");
+    assert!(parts.iter().all(|part| part.chars().all(|c| c.is_ascii_digit())), "{today}");
+    // fill_on is the injection point: the answer does not depend on the day it runs.
+    assert_eq!(ai::fill_on("on {{date}}", "s", "a.md", "2026-01-30"), "on 2026-01-30");
+}
+
+#[test]
+fn a_placeholder_the_selection_brings_is_not_filled_again() {
+    // One pass: the values go in as text, whatever placeholders they carry.
+    let selection = "{{date}} and {{title}} and {{note}}";
+    assert_eq!(ai::fill_on("<{{selection}}>", selection, "a.md", "2026-01-30"), format!("<{selection}>"));
+    assert_eq!(ai::fill_on("{{selection}}{{selection}}", "{{note}}", "a.md", "d"), "{{note}}{{note}}");
+    assert_eq!(ai::fill_on("{{note}}", "s", "a {{selection}}.md", "d"), "a {{selection}}.md");
+}
+
+#[test]
+fn a_placeholder_of_another_tool_keeps_its_text() {
+    for template in ["{{broken}}", "{{date:YYYY}}", "{{date:YYYY-MM-DD}}", "{{title:upper}}", "{{note", "{{}}"] {
+        assert_eq!(ai::fill_on(template, "s", "a.md", "2026-01-30"), template);
+    }
+    assert_eq!(ai::fill_on("a {{broken}} {{selection}} b", "s", "a.md", "d"), "a {{broken}} s b");
+    assert_eq!(ai::fill_on("x }} y { z", "s", "a.md", "d"), "x }} y { z");
 }
 
 #[test]

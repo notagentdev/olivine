@@ -78,6 +78,37 @@ fn imported_layout_rejects_missing_or_ambiguous_commands() {
 }
 
 #[test]
+fn the_built_in_prompts_keep_the_first_one_and_example_every_placeholder() {
+    let templates = Ai::default().templates;
+    assert_eq!(templates.first().map(|t| t.name.as_str()), Some("Copy edit"), "the first prompt stays first");
+    let names: Vec<&str> = templates.iter().map(|t| t.name.as_str()).collect();
+    for wanted in
+        ["Copy edit", "Notes", "Explain", "Key points", "Tasks", "Dataview", "Templater", "Mermaid", "YAML", "Callouts"]
+    {
+        assert!(names.contains(&wanted), "{wanted} is missing from {names:?}");
+    }
+    let prompts: Vec<&str> = templates.iter().map(|t| t.prompt.as_str()).collect();
+    let all = prompts.join("\n");
+    for placeholder in ["{{selection}}", "{{note}}", "{{title}}", "{{date}}"] {
+        assert!(all.contains(placeholder), "no example shows {placeholder}");
+    }
+    assert!(prompts.iter().all(|prompt| !prompt.trim().is_empty()), "an example has no prompt");
+}
+
+#[test]
+fn saved_prompts_come_back_exactly_as_they_were_saved() {
+    // A user keeps their own list: no built-in prompt is added, dropped or moved.
+    let config = Config {
+        ai: Ai { templates: vec![Template::new("Mine", "Sum up {{selection}} for {{title}}.")], ..Ai::default() },
+        ..Config::default()
+    };
+    let saved = json!(config);
+    let loaded = Config::parse(saved.clone()).expect("the settings load again");
+    assert_eq!(json!(loaded), saved);
+    assert_eq!(loaded.ai.templates, config.ai.templates, "the saved prompts are not rewritten from the defaults");
+}
+
+#[test]
 fn invalid_colours_or_dimensions_reject_the_entire_import() {
     for (key, value) in
         [("fill", json!("#123")), ("ink", json!("#FFFFFFGG")), ("size", json!(33)), ("columns", json!(0))]

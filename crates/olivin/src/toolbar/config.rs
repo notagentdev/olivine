@@ -65,16 +65,51 @@ impl Default for Ai {
             temperature: 0.2,
             selection_menu: true,
             recent: Vec::new(),
-            templates: vec![
-                Template::new("Copy edit", "Rewrite the selection so a busy reader understands it in one read."),
-                Template::new(
-                    "Notes",
-                    "Turn the selection into notes: a heading, then a bullet list of the decisions it makes.",
-                ),
-                Template::new("Explain", "Explain this passage of {{note}} for someone new to the subject."),
-            ],
+            templates: examples(),
         }
     }
+}
+/// The prompts a new assistant starts from, in the order the settings show them.
+///
+/// The first one belongs to writing, the next ones show what the placeholders
+/// `{{selection}}`, `{{note}}`, `{{title}}` and `{{date}}` are for.
+fn examples() -> Vec<Template> {
+    vec![
+        Template::new("Copy edit", "Rewrite the selection so a busy reader understands it in one read."),
+        Template::new(
+            "Notes",
+            "Turn the selection into notes: a heading, then a bullet list of the decisions it makes.",
+        ),
+        Template::new("Explain", "Explain this passage of {{note}} for someone new to the subject."),
+        Template::new(
+            "Key points",
+            "List the key points of {{selection}} as Markdown bullets in the order they appear in {{title}}.",
+        ),
+        Template::new(
+            "Tasks",
+            "Turn {{selection}} into Markdown checkboxes. Keep stated deadlines. Use `📅 {{date}}` for tasks due today.",
+        ),
+        Template::new(
+            "Dataview",
+            "Write a fenced Dataview query for {{note}}. Show a table of notes in its folder whose `status` differs from `done`.",
+        ),
+        Template::new(
+            "Templater",
+            "Create a Templater template for {{title}}. Use Templater placeholders for the date and file name, then include {{selection}} under its original headings.",
+        ),
+        Template::new(
+            "Mermaid",
+            "Draw {{selection}} as a fenced Mermaid flowchart. Connect each step in the order given in {{title}}.",
+        ),
+        Template::new(
+            "YAML",
+            "Write YAML front matter for {{title}} between two `---` lines. Include `date: {{date}}` and any tags or status given in {{selection}}.",
+        ),
+        Template::new(
+            "Callouts",
+            "Start a callout with `> [!note] {{title}}`. Quote the first paragraph of {{selection}} below it.",
+        ),
+    ]
 }
 impl Ai {
     /// True only when the user turned the assistant on and agreed to the request.

@@ -387,9 +387,55 @@ pub fn clean(reply: &str) -> String {
     body.strip_suffix("```").unwrap_or(body).trim().to_owned()
 }
 
-/// The prompt of a template with the placeholders of the selection filled in.
+/// The date `{{date}}` becomes: today in the local calendar, as `YYYY-MM-DD`.
+pub fn today() -> String {
+    olivin_vault::format(&olivin_vault::now(), "YYYY-MM-DD")
+}
+
+/// The prompt of a template with the placeholders of the selection filled in,
+/// dated today; [`fill_on`] names the day instead.
 pub fn fill(template: &str, selection: &str, note: &str) -> String {
-    template.replace("{{selection}}", selection).replace("{{note}}", note)
+    fill_on(template, selection, note, &today())
+}
+
+/// The same, on `date`: the one place a test can inject the day, so a check of
+/// `{{date}}` does not depend on the day it runs.
+pub fn fill_on(template: &str, selection: &str, note: &str, date: &str) -> String {
+    let path = VaultPath::new(note);
+    let title = path.as_ref().map_or(note, |path| match path.extension() {
+        Some(ext) if ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown") => path.stem(),
+        _ => path.file_name(),
+    });
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some((before, after)) = rest.split_once("{{") {
+        out.push_str(before);
+        let filled = after.split_once("}}").and_then(|(inner, tail)| {
+            let value = match inner.trim() {
+                "selection" => selection,
+                "note" => note,
+                "title" => title,
+                "date" => date,
+                _ => return None,
+            };
+            Some((value, tail))
+        });
+        match filled {
+            // One pass: the value goes in as text, so a placeholder the selection
+            // or the note itself carries is not filled in turn.
+            Some((value, tail)) => {
+                out.push_str(value);
+                rest = tail;
+            }
+            // A placeholder of another tool, or a typo, stays byte for byte.
+            None => {
+                out.push_str("{{");
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Keep `prompt` as the newest of `list`, without repeats and at most ten.

@@ -743,7 +743,8 @@ impl SettingsView {
                 }, cx),
             ]))
             .child("Ask the assistant to test the service from its dialog, or with the command AI: Test the connection.")
-            .child("Templates");
+            .child("Templates")
+            .child("Use {{selection}} for selected text, {{note}} for the path, {{title}} for the file name and {{date}} for today.");
         for (index, template) in ai.templates.iter().enumerate() {
             body = body.child(
                 div()
