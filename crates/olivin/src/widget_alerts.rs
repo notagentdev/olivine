@@ -490,6 +490,7 @@ impl Workspace {
         );
         if told {
             self.report(format!("{}: {}", path.stem(), alert.text), cx);
+            self.notify_widget_alert(path, cx);
         }
         Ok(())
     }

@@ -10,6 +10,7 @@ use olivin_widgets::{Message, Post};
 use serde_json::Value;
 
 use super::super::TabKind;
+use super::super::notifications::Kind;
 use super::*;
 use crate::root::{Launch, Root};
 use crate::ui_tests::{Fixture, active_path, bounds, click, opening, path, repaint, start, status, workspace};
@@ -189,6 +190,20 @@ fn the_list_keeps_every_alert(cx: &mut TestAppContext) {
     assert_eq!(file_widgets(&fixture).len(), 150);
     click(cx, "alerts-toggle");
     assert!(shown(cx, "alerts-row-0"));
+}
+
+#[gpui::test]
+fn a_new_alert_also_reaches_the_system_once_without_its_text(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&files());
+    let (ws, cx) = open(cx, &fixture, "Note.md");
+    let recorder = cx.update(|_, app| ws.update(app, |ws, _| ws.record_notifications_for_test(true, true, true, true)));
+    tell(cx, &ws, BITCOIN, DEFAULT_STATE, alert("Bitcoin is 64,000", None));
+    let notes = recorder.shown();
+    assert_eq!(notes.len(), 1, "one new alert, one notification");
+    assert_eq!(notes[0].title, "Olivine");
+    assert_eq!(notes[0].kind, Kind::Alert);
+    assert_eq!(notes[0].body, "A widget has something to tell you", "never the text of the alert");
+    assert!(!notes[0].body.contains("64,000"), "no private text leaves the app");
 }
 
 #[gpui::test]

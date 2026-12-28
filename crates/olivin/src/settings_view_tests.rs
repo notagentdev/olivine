@@ -524,6 +524,27 @@ fn search_trims_and_ignores_case_and_groups_matching_rows(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn desktop_notifications_default_to_off_and_save_the_category_switches(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[], &[]);
+    open_settings(cx, &setup);
+    for (title, key, expected) in [
+        ("Show system notifications", "enabled", true),
+        ("Task reminders", "reminders", false),
+        ("Widget alerts", "alerts", false),
+        ("Agent questions", "asks", false),
+    ] {
+        type_in(cx, "search", title);
+        click_on(cx, &format!("settings-notifications-{key}"));
+        assert_eq!(saved(&setup)["notifications"][key], expected);
+    }
+    let settings = crate::settings::load_from(&setup.file);
+    assert_eq!(settings.notifications.get("enabled"), Some(&true.into()));
+    assert_eq!(settings.notifications.get("reminders"), Some(&false.into()));
+    assert_eq!(settings.notifications.get("alerts"), Some(&false.into()));
+    assert_eq!(settings.notifications.get("asks"), Some(&false.into()));
+}
+
+#[gpui::test]
 fn search_matches_help_and_its_switch_writes_the_setting(cx: &mut TestAppContext) {
     let (setup, cx) = setup(cx, &[], &[]);
     open_settings(cx, &setup);

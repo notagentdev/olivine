@@ -232,6 +232,9 @@ mod conflict_tests;
 pub(crate) mod file_actions;
 #[path = "folds.rs"]
 mod folds;
+mod notifications;
+#[cfg(test)]
+mod notifications_tests;
 #[path = "panels.rs"]
 mod panels;
 mod passages;
@@ -568,6 +571,8 @@ pub struct Workspace {
     agents: agent_window::Agents,
     widgets: widgets::Widgets,
     alerts: widget_alerts::Alerts,
+    /// What the operating system is told: a reminder, an alert of a widget, a question of an agent.
+    notifications: notifications::Notifications,
     background_widgets: widget_background::Background,
     library: widgets_panel::Library,
     /// Whether the front matter block is hidden in the note editors.
@@ -866,6 +871,7 @@ impl Workspace {
             agents: agent_window::Agents::new(session.vault().root()),
             widgets: widgets::Widgets::default(),
             alerts: widget_alerts::Alerts::default(),
+            notifications: notifications::Notifications::default(),
             background_widgets: widget_background::Background::default(),
             library: widgets_panel::Library::default(),
             slides: None,
@@ -2188,6 +2194,7 @@ impl Workspace {
             settings::Feature::Kanban => self.kanban_settings_changed(cx),
             settings::Feature::Tasks | settings::Feature::TaskNotes => self.tasks_changed(&[], true, cx),
             settings::Feature::Pdf => self.pdf_settings_changed(cx),
+            settings::Feature::Notifications => {}
         }
     }
 

@@ -331,7 +331,13 @@ impl Workspace {
         }
     }
 
-    pub(super) fn announce_reminders(&mut self, delivery: &time::Delivery, now: DateTime<Utc>, cx: &mut Context<Self>) {
+    pub(in crate::workspace) fn announce_reminders(
+        &mut self,
+        delivery: &time::Delivery,
+        now: DateTime<Utc>,
+        cx: &mut Context<Self>,
+    ) {
+        self.notify_reminders(delivery, cx);
         for notice in &delivery.notices {
             let missed = (now - notice.at).num_minutes() >= 1;
             let data = json!({"path": notice.task, "reminder": notice.reminder, "at": notice.at.to_rfc3339(),

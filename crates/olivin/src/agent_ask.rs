@@ -84,6 +84,7 @@ impl Workspace {
             })
             .detach();
             window.focus(&dialog.read(cx).focus);
+            self.notify_agent_ask(&ask, cx);
             self.agent_asks.current = Some((ask, dialog));
         } else {
             self.agent_asks.poll = None;

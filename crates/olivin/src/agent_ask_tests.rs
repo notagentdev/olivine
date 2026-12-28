@@ -11,6 +11,7 @@ use olivin_agent_api::{Agents, ApiError, Client, ClientError, ErrorCode, Otherwi
 use serde_json::{Map, Value, json};
 
 use super::super::Workspace;
+use super::super::notifications::Kind;
 use super::AgentAskDialog;
 use crate::ui_tests::{Fixture, advance, bounds, click, opening, repaint, start, workspace};
 
@@ -146,6 +147,25 @@ fn each_answer_by_click_reaches_the_client(cx: &mut TestAppContext) {
         assert!(test.dialog(cx).is_none());
         assert!(!cx.read(|app| test.workspace.read(app).content_covered(app)));
     }
+}
+
+#[gpui::test]
+fn a_question_also_reaches_the_system_once_without_its_details(cx: &mut TestAppContext) {
+    let (test, cx) = Setup::new(cx);
+    let recorder = cx
+        .update(|_, app| test.workspace.update(app, |ws, _| ws.record_notifications_for_test(true, true, true, true)));
+    let call = test.read("test-cli", "a.md");
+    await_condition(cx, |cx| test.dialog(cx).is_some());
+    await_condition(cx, |_| !recorder.shown().is_empty());
+    let notes = recorder.shown();
+    assert_eq!(notes.len(), 1, "one question, one notification");
+    assert_eq!(notes[0].title, "Olivine");
+    assert_eq!(notes[0].kind, Kind::Ask);
+    assert_eq!(notes[0].body, "An agent asks for permission", "never the client, the rule or the path");
+    assert!(!notes[0].body.contains("a.md"));
+    advance(cx, 500);
+    click(cx, "agent-ask-row-0");
+    check_denied(cx, call);
 }
 
 #[gpui::test]

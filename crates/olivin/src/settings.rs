@@ -326,6 +326,9 @@ pub(crate) struct Settings {
     /// The agents of the agent window, as stored under `agent_window` (`agent_window.rs`): per agent id
     /// `{"on": bool, "program": text}`. The agent API neither reads nor writes it.
     pub agent_window: serde_json::Map<String, serde_json::Value>,
+    /// The system notifications, as stored under `notifications` (`notifications.rs`): `enabled` and the switch
+    /// of each kind, `reminders`, `alerts` and `asks`.
+    pub notifications: serde_json::Map<String, serde_json::Value>,
 }
 
 /// A feature whose settings are stored as one object of the settings file.
@@ -335,10 +338,11 @@ pub(crate) enum Feature {
     Tasks,
     TaskNotes,
     Pdf,
+    Notifications,
 }
 
 impl Feature {
-    pub(crate) const ALL: [Self; 4] = [Self::Kanban, Self::Tasks, Self::TaskNotes, Self::Pdf];
+    pub(crate) const ALL: [Self; 5] = [Self::Kanban, Self::Tasks, Self::TaskNotes, Self::Pdf, Self::Notifications];
 }
 
 /// The stored objects of all features, as the settings view holds them.
@@ -348,6 +352,7 @@ pub(crate) struct Features {
     pub tasks: serde_json::Map<String, serde_json::Value>,
     pub task_notes: serde_json::Map<String, serde_json::Value>,
     pub pdf: serde_json::Map<String, serde_json::Value>,
+    pub notifications: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Features {
@@ -357,6 +362,7 @@ impl Features {
             Feature::Tasks => &self.tasks,
             Feature::TaskNotes => &self.task_notes,
             Feature::Pdf => &self.pdf,
+            Feature::Notifications => &self.notifications,
         }
     }
 
@@ -366,6 +372,7 @@ impl Features {
             Feature::Tasks => &mut self.tasks,
             Feature::TaskNotes => &mut self.task_notes,
             Feature::Pdf => &mut self.pdf,
+            Feature::Notifications => &mut self.notifications,
         }
     }
 }
@@ -378,6 +385,7 @@ impl Settings {
             tasks: self.tasks.clone(),
             task_notes: self.task_notes.clone(),
             pdf: self.pdf.clone(),
+            notifications: self.notifications.clone(),
         }
     }
 
@@ -387,6 +395,7 @@ impl Settings {
             Feature::Tasks => &mut self.tasks,
             Feature::TaskNotes => &mut self.task_notes,
             Feature::Pdf => &mut self.pdf,
+            Feature::Notifications => &mut self.notifications,
         }
     }
 }
@@ -470,6 +479,7 @@ impl Default for Settings {
             tasks: serde_json::Map::new(),
             task_notes: serde_json::Map::new(),
             pdf: serde_json::Map::new(),
+            notifications: serde_json::Map::new(),
         }
     }
 }
@@ -696,6 +706,7 @@ pub(crate) fn from_json(json: &serde_json::Value, themes: &ThemeCatalog) -> Sett
         task_notes: object("task_notes"),
         pdf: object("pdf"),
         agent_window: object("agent_window"),
+        notifications: object("notifications"),
     }
 }
 
@@ -808,6 +819,7 @@ pub(crate) fn to_json(settings: &Settings) -> serde_json::Value {
         fields.insert("tasks".into(), settings.tasks.clone().into());
         fields.insert("task_notes".into(), settings.task_notes.clone().into());
         fields.insert("pdf".into(), settings.pdf.clone().into());
+        fields.insert("notifications".into(), settings.notifications.clone().into());
         fields.insert(AGENT_WINDOW.into(), settings.agent_window.clone().into());
         fields.insert("translucent_window".into(), settings.translucent_window.into());
         fields.insert("startup_notice".into(), settings.startup_notice.into());

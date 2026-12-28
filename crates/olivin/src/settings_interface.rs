@@ -2,7 +2,7 @@
 
 use gpui::Context;
 
-use crate::settings::{RIBBON_BUTTONS, WindowFrame, window_frame_name};
+use crate::settings::{Feature, RIBBON_BUTTONS, WindowFrame, window_frame_name};
 
 use super::{Item, SettingsEvent, SettingsView, button_group};
 
@@ -33,6 +33,45 @@ impl SettingsView {
                 self.switch("settings-ribbon", self.ribbon, |this, _, cx| this.toggle_ribbon(cx), cx),
             ),
         ];
+        items.push(Item::Heading("Notifications"));
+        for (key, setting, title, help, default) in [
+            (
+                "notifications-enabled",
+                "enabled",
+                "Show system notifications",
+                "Show reminders, widget alerts and agent questions without including private details. Off by default.",
+                false,
+            ),
+            (
+                "notifications-reminders",
+                "reminders",
+                "Task reminders",
+                "A reminder of a task line that came due.",
+                true,
+            ),
+            ("notifications-alerts", "alerts", "Widget alerts", "A new alert of a widget.", true),
+            (
+                "notifications-asks",
+                "asks",
+                "Agent questions",
+                "A question of the agent API that waits for an answer.",
+                true,
+            ),
+        ] {
+            let on =
+                self.feature(Feature::Notifications).get(setting).and_then(|value| value.as_bool()).unwrap_or(default);
+            items.push(Item::row(
+                key,
+                title,
+                help,
+                self.switch(
+                    &format!("settings-{key}"),
+                    on,
+                    move |this, _, cx| this.set_feature(Feature::Notifications, setting, (!on).into(), cx),
+                    cx,
+                ),
+            ));
+        }
         if self.ribbon {
             items.push(Item::Heading("Ribbon buttons"));
             items.extend(RIBBON_BUTTONS.map(|(name, key, title)| {
