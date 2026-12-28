@@ -59,7 +59,7 @@ fn list(body: &[u8]) -> Result<(&[u8], &[u8]), Error> {
     Ok((body.get(..4).ok_or(Error::Invalid)?, body.get(4..).ok_or(Error::Invalid)?))
 }
 
-fn format(bytes: &[u8]) -> Result<(u16, u32, u16, usize), Error> {
+pub(super) fn format(bytes: &[u8]) -> Result<(u16, u32, u16, usize), Error> {
     if u16le(bytes, 0)? != 1 {
         return Err(Error::Unsupported);
     }
@@ -144,6 +144,8 @@ pub(super) fn extract(bytes: &[u8]) -> Result<Option<Pcm>, Error> {
     if packets.is_empty() {
         return Err(Error::Invalid);
     }
+    // Account for the player's decoded representation before copying any samples.
+    crate::wav_player::check_pcm_size(total, bits).map_err(|_| Error::TooLarge)?;
     let mut samples = Vec::with_capacity(total);
     for packet in packets {
         samples.extend_from_slice(packet);
@@ -234,6 +236,19 @@ mod tests {
         assert_eq!(pcm.frame_at(Duration::from_micros(125)), 1);
         assert_eq!(pcm.frame_at(Duration::from_secs(5)), 2);
     }
+    #[test]
+    fn rejects_inconsistent_pcm_format_before_sample_allocation() {
+        let mut bytes = avi(1, Some(&[1, 2]));
+        let at = bytes.windows(4).position(|part| part == b"strf").unwrap() + 8;
+        for (offset, replacement) in [(2, 0_u16), (12, 1_u16), (14, 12_u16)] {
+            let mut bad = bytes.clone();
+            bad[at + offset..at + offset + 2].copy_from_slice(&replacement.to_le_bytes());
+            assert!(extract(&bad).is_err());
+        }
+        bytes[at + 8..at + 12].copy_from_slice(&1_u32.to_le_bytes());
+        assert_eq!(extract(&bytes), Err(Error::Invalid));
+    }
+
     #[test]
     fn rejects_bad_sizes_missing_samples_and_compression() {
         assert_eq!(extract(&avi(3, Some(&[1, 2]))), Err(Error::Unsupported));

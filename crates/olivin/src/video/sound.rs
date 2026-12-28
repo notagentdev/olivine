@@ -11,35 +11,7 @@ use crate::wav_player::{self, Decoded, Player};
 
 /// Decode an already demuxed PCM track without re-reading the AVI container.
 pub(super) fn decode_pcm(pcm: &Pcm) -> Result<Decoded, String> {
-    wav_player::decode_audio(&wave(pcm)?)
-}
-
-/// Wrap already-validated PCM in a bounded WAV container for the existing decoder.
-fn wave(pcm: &Pcm) -> Result<Vec<u8>, String> {
-    let align = pcm.channels.checked_mul(pcm.bits / 8).filter(|align| *align != 0).ok_or("invalid PCM alignment")?;
-    let byte_rate = pcm.rate.checked_mul(u32::from(align)).ok_or("invalid PCM rate")?;
-    let data_len = u32::try_from(pcm.samples.len()).map_err(|_| "audio too large")?;
-    let pad = data_len % 2;
-    let riff_len = 36_u32.checked_add(data_len).and_then(|len| len.checked_add(pad)).ok_or("audio too large")?;
-    let capacity = usize::try_from(riff_len).map_err(|_| "audio too large")?.checked_add(8).ok_or("audio too large")?;
-    let mut bytes = Vec::with_capacity(capacity);
-    bytes.extend_from_slice(b"RIFF");
-    bytes.extend_from_slice(&riff_len.to_le_bytes());
-    bytes.extend_from_slice(b"WAVEfmt ");
-    bytes.extend_from_slice(&16_u32.to_le_bytes());
-    bytes.extend_from_slice(&1_u16.to_le_bytes());
-    bytes.extend_from_slice(&pcm.channels.to_le_bytes());
-    bytes.extend_from_slice(&pcm.rate.to_le_bytes());
-    bytes.extend_from_slice(&byte_rate.to_le_bytes());
-    bytes.extend_from_slice(&align.to_le_bytes());
-    bytes.extend_from_slice(&pcm.bits.to_le_bytes());
-    bytes.extend_from_slice(b"data");
-    bytes.extend_from_slice(&data_len.to_le_bytes());
-    bytes.extend_from_slice(&pcm.samples);
-    if pad != 0 {
-        bytes.push(0);
-    }
-    Ok(bytes)
+    wav_player::decode_pcm(&pcm.samples, pcm.channels, pcm.rate, pcm.bits)
 }
 
 pub(super) trait Transport {
@@ -197,13 +169,10 @@ mod tests {
     }
 
     #[test]
-    fn wraps_pcm_for_existing_decoder_without_device_access() {
+    fn decodes_pcm_without_device_access() {
         let pcm = Pcm { channels: 1, rate: 8000, bits: 8, samples: vec![128, 129, 127] };
-        let bytes = wave(&pcm).unwrap();
-        let decoded = wav_player::decode_audio(&bytes).unwrap();
-        let sound = Sound::new(decoded);
+        let sound = Sound::new(decode_pcm(&pcm).unwrap());
         assert!(!sound.is_playing());
         assert_eq!(sound.position(), Duration::ZERO);
-        assert_eq!(bytes.last(), Some(&0));
     }
 }

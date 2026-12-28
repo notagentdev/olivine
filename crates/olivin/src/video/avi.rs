@@ -125,6 +125,77 @@ struct Header {
     audio: bool,
 }
 
+/// Check the bounded container and stream headers without scanning or decoding media packets.
+pub(crate) fn probe(bytes: &[u8]) -> bool {
+    probe_inner(bytes).is_ok()
+}
+
+fn probe_inner(bytes: &[u8]) -> Result<(), Error> {
+    check_file_size(bytes.len())?;
+    if fourcc(bytes, 0) != Some(b"RIFF".as_slice()) || fourcc(bytes, 8) != Some(b"AVI ".as_slice()) {
+        return Err(invalid("its RIFF or AVI header is missing"));
+    }
+    let size = usize::try_from(u32le(bytes, 4).ok_or_else(|| invalid("its RIFF header is cut short"))?)
+        .map_err(|_| invalid("its RIFF size does not match the file"))?;
+    let end = 8usize
+        .checked_add(size)
+        .filter(|end| size >= 4 && *end <= bytes.len())
+        .ok_or_else(|| invalid("its RIFF size does not match the file"))?;
+    let mut header = Header::default();
+    let mut saw_header = false;
+    let mut saw_movie = false;
+    let mut at = 12;
+    while at < end {
+        let (id, body, next) = chunk(bytes, at, end)?;
+        if id == b"LIST" {
+            match fourcc(body, 0).ok_or_else(|| invalid("a LIST chunk is cut short"))? {
+                b"hdrl" if !saw_header => {
+                    saw_header = true;
+                    parse_hdrl(body.get(4..).ok_or_else(|| invalid("a header LIST is cut short"))?, &mut header, true)?;
+                }
+                b"hdrl" => return Err(invalid("it holds more than one header")),
+                b"movi" => {
+                    let content = body.get(4..).ok_or_else(|| invalid("a movie LIST is cut short"))?;
+                    if content.is_empty() {
+                        return Err(invalid("it holds no video frames"));
+                    }
+                    chunk(content, 0, content.len())?;
+                    saw_movie = true;
+                }
+                _ => {}
+            }
+        }
+        at = next;
+    }
+    if !saw_header || !saw_movie {
+        return Err(invalid("its header or movie data is missing"));
+    }
+    validate_header(&header, header.audio)?;
+    Ok(())
+}
+
+fn validate_header(header: &Header, allow_audio: bool) -> Result<FrameInterval, Error> {
+    if header.streams != Some(header.parsed_streams)
+        || header.parsed_streams != if allow_audio { 2 } else { 1 }
+        || header.audio != allow_audio
+    {
+        return Err(unsupported("its declared streams do not match its supported tracks"));
+    }
+    let width = header.width.ok_or(Error::Missing("video dimensions"))?;
+    let height = header.height.ok_or(Error::Missing("video dimensions"))?;
+    if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
+        return Err(unsupported("its picture dimensions are unsupported"));
+    }
+    let scale = header.scale.ok_or(Error::Missing("frame rate"))?;
+    let rate = header.rate.ok_or(Error::Missing("frame rate"))?;
+    check_rate(scale, rate)?;
+    if header.codec.as_deref() != Some(MJPG) {
+        return Err(unsupported("its video codec is not MJPG"));
+    }
+    let divisor = gcd(scale, rate);
+    Ok(FrameInterval { numerator: scale / divisor, denominator: rate / divisor })
+}
+
 /// Parse an AVI file and retain its MJPG packets.
 ///
 /// The bytes are taken by value, so the movie keeps the one copy of the file
@@ -182,27 +253,9 @@ fn decode_inner(bytes: Vec<u8>, allow_audio: bool) -> Result<Movie, Error> {
         }
         at = next;
     }
-    if header.streams != Some(header.parsed_streams)
-        || header.parsed_streams != if allow_audio { 2 } else { 1 }
-        || header.audio != allow_audio
-    {
-        return Err(unsupported("its declared streams do not match its supported tracks"));
-    }
+    let interval = validate_header(&header, allow_audio)?;
     let width = header.width.ok_or(Error::Missing("video dimensions"))?;
     let height = header.height.ok_or(Error::Missing("video dimensions"))?;
-    if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
-        return Err(unsupported(format!(
-            "its picture is {width} by {height} pixels, and pictures up to {MAX_DIMENSION} by {MAX_DIMENSION} are read"
-        )));
-    }
-    let scale = header.scale.ok_or(Error::Missing("frame rate"))?;
-    let rate = header.rate.ok_or(Error::Missing("frame rate"))?;
-    check_rate(scale, rate)?;
-    let divisor = gcd(scale, rate);
-    let interval = FrameInterval { numerator: scale / divisor, denominator: rate / divisor };
-    if header.codec.as_deref() != Some(MJPG) {
-        return Err(unsupported("its video codec is not MJPG"));
-    }
     if !saw_movi {
         return Err(Error::Missing("movie data"));
     }
@@ -287,6 +340,7 @@ fn parse_strl(bytes: &[u8], header: &mut Header, allow_audio: bool) -> Result<()
     let mut at = 0;
     let mut stream_count = 0_u32;
     let mut is_audio = false;
+    let mut has_format = false;
     while at < bytes.len() {
         let (id, body, next) = chunk(bytes, at, bytes.len())?;
         if id == b"strh" {
@@ -311,14 +365,22 @@ fn parse_strl(bytes: &[u8], header: &mut Header, allow_audio: bool) -> Result<()
             if stream_count != 1 {
                 return Err(invalid("its stream format precedes its header"));
             }
-            if !is_audio {
+            if has_format {
+                return Err(invalid("its stream has more than one format"));
+            }
+            has_format = true;
+            if is_audio {
+                if super::pcm::format(body).is_err() {
+                    return Err(unsupported("its audio format is not supported PCM"));
+                }
+            } else {
                 parse_strf(body, header)?;
             }
         }
         at = next;
     }
-    if stream_count != 1 {
-        return Err(invalid("its stream has no header"));
+    if stream_count != 1 || !has_format {
+        return Err(invalid("its stream has no header or format"));
     }
     header.parsed_streams = header.parsed_streams.checked_add(1).ok_or_else(|| invalid("too many streams"))?;
     Ok(())
@@ -511,6 +573,28 @@ mod tests {
         body.extend_from_slice(&list(b"hdrl", &hdrl));
         body.extend_from_slice(&list(b"movi", &list(b"rec ", &packets)));
         chunk(b"RIFF", &body)
+    }
+
+    #[test]
+    fn probe_checks_headers_without_reading_packets() {
+        assert!(probe(&movie(0, &[b"frame"])));
+        assert!(probe(&movie_with_audio(1)));
+        assert!(!probe(&movie_with_audio(3)));
+        assert!(!probe(b"RIFF\x04\x00\x00\x00AVI "));
+        assert!(!probe(&movie(0, &[])));
+        let mut codec = movie(0, &[b"frame"]);
+        let at = codec.windows(4).position(|part| part == MJPG).expect("codec");
+        codec[at..at + 4].copy_from_slice(b"cvid");
+        assert!(!probe(&codec));
+        let mut broken = movie(0, &[b"frame"]);
+        let at = broken.windows(4).position(|part| part == b"strf").expect("format");
+        broken[at + 4..at + 8].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(!probe(&broken));
+        let mut invalid_pcm = movie_with_audio(1);
+        let at = invalid_pcm.windows(4).position(|part| part == b"auds").expect("audio");
+        let format = invalid_pcm[at..].windows(4).position(|part| part == b"strf").expect("format") + at;
+        invalid_pcm[format + 20..format + 22].copy_from_slice(&3_u16.to_le_bytes());
+        assert!(!probe(&invalid_pcm));
     }
 
     #[test]

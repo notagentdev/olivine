@@ -402,7 +402,7 @@ fn parse(bytes: &[u8]) -> Result<Wave, PlayerError> {
     let data = samples.ok_or_else(|| damaged("it has no samples"))?;
     check_size(data.len(), format.sample.width())?;
     let frame = format.frame();
-    if data.len() % frame != 0 {
+    if !data.len().is_multiple_of(frame) {
         return Err(damaged(format!(
             "it holds {} bytes of samples, which is not a whole number of {} channel frames",
             data.len(),
@@ -624,6 +624,27 @@ pub(crate) fn au_fixture() -> Vec<u8> {
 #[derive(Debug)]
 pub(crate) struct Decoded(Wave);
 
+/// Check the PCM input and decoded sample budgets before allocating either.
+pub(crate) fn check_pcm_size(len: usize, bits: u16) -> Result<(), String> {
+    let sample = Sample::of(PCM, bits).map_err(|error| error.to_string())?;
+    check_size(len, sample.width()).map_err(|error| error.to_string())
+}
+
+/// Decode already validated little-endian PCM without building a WAV wrapper.
+pub(crate) fn decode_pcm(data: &[u8], channels: u16, rate: u32, bits: u16) -> Result<Decoded, String> {
+    let sample = Sample::of(PCM, bits).map_err(|error| error.to_string())?;
+    if !(1..=2).contains(&channels) || !(MIN_RATE..=MAX_RATE).contains(&rate) {
+        return Err("unsupported PCM channels or sample rate".to_owned());
+    }
+    let frame = usize::from(channels) * sample.width();
+    if data.is_empty() || !data.len().is_multiple_of(frame) {
+        return Err("PCM samples do not contain complete frames".to_owned());
+    }
+    check_pcm_size(data.len(), bits)?;
+    let samples = decode(data, sample).map_err(|error| error.to_string())?;
+    Ok(Decoded(Wave { rate, channels, samples }))
+}
+
 pub(crate) fn decode_audio(bytes: &[u8]) -> Result<Decoded, String> {
     let bytes = id3::audio(bytes).map_err(|error| error.to_string())?;
     let wave = if bytes.starts_with(b"fLaC") {
@@ -828,6 +849,23 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn direct_pcm_decode_preserves_samples_and_checks_budget() {
+        let decoded = decode_pcm(&[0, 0, 0xff, 0x7f, 0, 0x80], 1, 8000, 16).unwrap();
+        assert_eq!(decoded.0.samples, Samples::Pcm16(vec![0, i16::MAX, i16::MIN]));
+        let decoded = decode_pcm(&[0, 128, 255], 1, 8000, 8).unwrap();
+        assert_eq!(decoded.0.sample(0, 0), -1.0);
+        assert_eq!(decoded.0.sample(1, 0), 0.0);
+        assert_eq!(decoded.0.sample(2, 0), 127.0 / 128.0);
+        assert!(decode_pcm(&[0], 1, 8000, 16).is_err());
+        assert!(decode_pcm(&[0, 0], 0, 8000, 16).is_err());
+        assert!(decode_pcm(&[0, 0], 1, 7999, 16).is_err());
+        assert!(decode_pcm(&[0, 0], 1, 8000, 12).is_err());
+        assert!(check_pcm_size(MAX_DECODED / 4, 8).is_ok());
+        assert!(check_pcm_size(MAX_DECODED / 4 + 1, 8).is_err());
+        assert!(check_pcm_size(MAX_DATA + 1, 16).is_err());
+    }
 
     #[test]
     fn a_tagged_flac_frame_reaches_the_player_without_a_device() {

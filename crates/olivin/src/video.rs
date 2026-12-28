@@ -6,7 +6,7 @@
 //! changes while a decode is running, the newest request replaces the old one
 //! and a result that arrives late is discarded.
 
-mod avi;
+pub(crate) mod avi;
 mod frame;
 mod pcm;
 pub(crate) mod read;
