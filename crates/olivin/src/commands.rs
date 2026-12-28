@@ -230,6 +230,7 @@ fn app_commands() -> impl Iterator<Item = &'static Command> {
         .chain(crate::workspace::drawn::COMMANDS)
         .chain(crate::workspace::time_lapse::COMMANDS)
         .chain(crate::workspace::recorder::COMMANDS)
+        .chain(crate::workspace::spelling::COMMANDS)
         .chain(crate::workspace::git::commands::COMMANDS)
 }
 

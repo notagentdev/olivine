@@ -109,6 +109,8 @@ pub(crate) mod recorder;
 mod same_note;
 #[path = "slides.rs"]
 pub(crate) mod slides;
+#[path = "spelling.rs"]
+pub(crate) mod spelling;
 #[path = "tag_rename.rs"]
 mod tag_rename;
 #[path = "task_state.rs"]
@@ -537,6 +539,7 @@ pub struct Workspace {
     layouts: layouts::Layouts,
     property_rename: property_rename::PropertyRename,
     tag_rename: tag_rename::TagRename,
+    spelling: spelling::Spelling,
     graph_bar: Entity<GraphBar>,
     links: Entity<LinksPanel>,
     unlinked: unlinked::Unlinked,
@@ -882,6 +885,7 @@ impl Workspace {
             layouts: layouts::Layouts::load(session.vault().root()),
             property_rename: property_rename::PropertyRename::default(),
             tag_rename: tag_rename::TagRename::default(),
+            spelling: spelling::Spelling::default(),
             session,
             base_records: base_records::BaseRecords::default(),
             passages: passages::Passages::default(),
@@ -3024,6 +3028,7 @@ impl Workspace {
         let pdf_export = self.pdf_export.take();
         let property_rename = self.property_rename.dialog.take();
         let tag_rename = self.tag_rename.dialog.take();
+        let spelling = self.spelling.dialog.take();
         let move_file = self.move_file.take();
         let delete_file = self.delete_file.take();
         let import_dialog = self.import_dialog.take();
@@ -3044,6 +3049,7 @@ impl Workspace {
             && pdf_export.is_none()
             && property_rename.is_none()
             && tag_rename.is_none()
+            && spelling.is_none()
             && move_file.is_none()
             && delete_file.is_none()
             && import_dialog.is_none()
@@ -4564,6 +4570,7 @@ impl Workspace {
             .or_else(|| self.layouts.picker.clone().map(IntoElement::into_any_element))
             .or_else(|| self.property_rename.dialog.clone().map(IntoElement::into_any_element))
             .or_else(|| self.tag_rename.dialog.clone().map(IntoElement::into_any_element))
+            .or_else(|| self.spelling.dialog.clone().map(IntoElement::into_any_element))
             .or_else(|| self.move_file.clone().map(IntoElement::into_any_element))
             .or_else(|| self.board_picker.clone().map(IntoElement::into_any_element))
             .or_else(|| self.delete_file.clone().map(IntoElement::into_any_element))
@@ -4596,9 +4603,12 @@ impl Workspace {
                         Self::base_actions(
                             Self::widget_actions(
                                 Self::web_actions(
-                                    Self::recorder_actions(
-                                        Self::time_lapse_actions(
-                                            Self::drawn_actions(Self::git_actions(div(), cx), cx),
+                                    Self::spelling_actions(
+                                        Self::recorder_actions(
+                                            Self::time_lapse_actions(
+                                                Self::drawn_actions(Self::git_actions(div(), cx), cx),
+                                                cx,
+                                            ),
                                             cx,
                                         ),
                                         cx,
@@ -4636,6 +4646,7 @@ impl Workspace {
                 && self.pdf_export.is_none()
                 && self.property_rename.dialog.is_none()
                 && self.tag_rename.dialog.is_none()
+                && self.spelling.dialog.is_none()
                 && self.move_file.is_none()
                 && self.delete_file.is_none()
                 && self.import_dialog.is_none()
