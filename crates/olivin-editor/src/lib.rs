@@ -12,6 +12,9 @@ mod carets_tests;
 mod code_colours;
 #[cfg(test)]
 mod code_colours_tests;
+mod completion;
+#[cfg(test)]
+mod completion_tests;
 pub mod display;
 mod drawn;
 mod find;
@@ -110,6 +113,7 @@ use crate::layout::{Column, Layout, MONOSPACE, PADDING, Style, scaled_text_width
 pub use blocks::embed::{Embed, WebPicture};
 pub use blocks::host_block::{HostBlock, HostView};
 pub use blocks::table::TableWidths;
+pub use completion::Completion;
 pub use drawn::Drawn;
 pub use format::{EditorCommand, commands};
 pub use host::Attachment;
@@ -370,6 +374,11 @@ pub struct Editor {
     /// The origin the placeholder was painted at, per frame.
     #[cfg(test)]
     drawn_placeholder: RefCell<Vec<Point<Pixels>>>,
+    /// The origin each completion was painted at, per frame.
+    #[cfg(test)]
+    drawn_completions: RefCell<Vec<Point<Pixels>>>,
+    /// The suffix the host offers at the caret, from `completion`.
+    completion: Option<completion::Completion>,
     mode: Mode,
     options: EditorOptions,
     scale: f32,
@@ -437,6 +446,9 @@ impl Editor {
             drawn_selections: RefCell::default(),
             #[cfg(test)]
             drawn_placeholder: RefCell::default(),
+            #[cfg(test)]
+            drawn_completions: RefCell::default(),
+            completion: None,
             mode: Mode::LivePreview,
             options: EditorOptions::default(),
             scale: 1.,
@@ -511,6 +523,7 @@ impl Editor {
         self.vim_view_changed(previous_vim, cx);
         self.set_passage_modes(mode, cx);
         self.column_x.reset();
+        self.release_completion();
         // Preserve the text at the top when switching between joined and source lines.
         self.reveal.set(!reading::on(mode) && !joins_change);
         if reading::on(mode) {
@@ -640,6 +653,7 @@ impl Editor {
         self.reset_blocks();
         self.refresh_host_blocks();
         self.marked = None;
+        self.release_completion();
         self.column_x.reset();
         self.reveal.set(true);
         self.update_suggestions(cx);
@@ -695,6 +709,7 @@ impl Editor {
         self.state.borrow_mut().code.advance(&self.buffer);
         self.state.borrow_mut().diagram.advance(&self.buffer);
         self.marked = None;
+        self.release_completion();
         self.column_x.reset();
         self.buffer.reset_columns();
         self.reveal.set(true);
@@ -721,6 +736,7 @@ impl Editor {
 
     fn finish_move(&mut self, cx: &mut Context<Self>) {
         self.marked = None;
+        self.release_completion();
         self.column_x.reset();
         self.buffer.reset_columns();
         self.reveal.set(true);
@@ -1030,6 +1046,9 @@ impl Editor {
             return;
         }
         if self.suggest_take(cx) {
+            return;
+        }
+        if self.take_completion(cx) {
             return;
         }
         let changed = self.at_carets(|editor, _, _| match editor.keys().tab {
@@ -1669,6 +1688,7 @@ impl EntityInputHandler for Editor {
         // shortcut: the preedit caret sits after the marked text; the IME's own
         // selection inside the preedit is ignored.
         self.marked = if new_text.is_empty() { None } else { Some(start..start + new_text.len()) };
+        self.release_completion();
         if changed {
             cx.emit(EditorEvent::Changed);
             self.embeds_changed(cx);
@@ -1986,6 +2006,7 @@ impl Render for Editor {
                             editor.drawn_selections.borrow_mut().clear();
                             editor.drawn_carets.borrow_mut().clear();
                             editor.drawn_placeholder.borrow_mut().clear();
+                            editor.drawn_completions.borrow_mut().clear();
                         }
                         let origin = point(
                             column.left() - paint_scroll_x.get(),
@@ -2013,6 +2034,14 @@ impl Render for Editor {
                         let viewport = bounds.intersect(&window.content_mask().bounds);
                         let cursor = editor.buffer.cursor();
                         layout.paint_text(origin, viewport, window, cx);
+                        if let Some(completion) = paint_entity.read(cx).completion.clone() {
+                            let caret = layout.caret(completion.at);
+                            let at = point(origin.x + caret.x, origin.y + caret.y);
+                            #[cfg(test)]
+                            paint_entity.read(cx).drawn_completions.borrow_mut().push(at);
+                            let height = layout.line_height_at(completion.at);
+                            layout.paint_completion(completion.text.as_str(), at, height, window, cx);
+                        }
                         layout.paint_guides(paint_entity.read(cx).text(), origin, viewport, window);
                         if layout.gutter_width() > px(0.) {
                             layout.paint_numbers(cursor, origin, viewport, window, cx);

@@ -153,7 +153,7 @@ impl Editor {
         } else if self.suggest_open() {
             self.suggest.dismissed = true;
             cx.notify();
-        } else {
+        } else if !self.dismiss_completion(cx) {
             cx.propagate();
         }
     }

@@ -1851,6 +1851,40 @@ impl Layout {
         }
     }
 
+    /// Paints a suggested suffix at `at`, in the muted colour, over the text
+    /// that follows the caret: see `crate::completion` for what it leaves out.
+    pub fn paint_completion(&self, text: &str, at: Point<Pixels>, height: Pixels, window: &mut Window, cx: &mut App) {
+        let Some(style) = &self.style else {
+            return;
+        };
+        let text = text.split('\n').next().unwrap_or_default();
+        if text.is_empty() {
+            return;
+        }
+        let text: SharedString = SharedString::new(text);
+        let runs = [TextRun {
+            len: text.len(),
+            font: style.font.clone(),
+            color: style.muted,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        }];
+        let lines = match window.text_system().shape_text(text, self.font_size, &runs, None, None) {
+            Ok(lines) => lines,
+            Err(error) => {
+                eprintln!("olivin-editor: cannot shape a completion: {error}");
+                return;
+            }
+        };
+        let Some(line) = lines.into_iter().next() else {
+            return;
+        };
+        if let Err(error) = line.paint(at, height, TextAlign::Left, None, window, cx) {
+            eprintln!("olivin-editor: cannot paint a completion: {error}");
+        }
+    }
+
     pub fn line_height(&self) -> Pixels {
         self.line_height
     }
