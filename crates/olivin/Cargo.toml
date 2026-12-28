@@ -47,6 +47,11 @@ percent-encoding = "2.3"
 flate2 = "1.1"
 gpui.workspace = true
 async-channel = "2"
+spellbook = "0.4.2"
+notify-rust = "4.19.1"
+cpal = "0.15.3"
+avif-decode = { version = "1.0.2", default-features = false }
+avif-parse = "2.1.0"
 base64 = "0.23"
 dirs = "6"
 keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }

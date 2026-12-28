@@ -24,7 +24,7 @@ use crate::named;
 
 /// The space around a picture that is fitted to its tab.
 const MARGIN: f32 = 16.;
-const ENDINGS: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"];
+const ENDINGS: [&str; 8] = ["avif", "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"];
 const CANNOT_SHOW: &str = "Cannot show this picture";
 pub(super) const CANNOT_READ: &str = "Cannot read this file";
 
@@ -142,6 +142,98 @@ pub(super) fn load_card(
     }
 }
 
+/// Decode the primary still image and its optional alpha plane on the file loader's thread.
+/// Read both AV1 headers before allocating image planes. Bound the larger 16-bit layout
+/// and reject an alpha plane whose extent differs from the primary image.
+fn avif(bytes: &[u8]) -> Option<Picture> {
+    // Reject partial ISO BMFF boxes before handing them to the AV1 parser.
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let size = u32::from_be_bytes(rest.get(..4)?.try_into().ok()?);
+        let (header, length) = match size {
+            0 => (8, rest.len()),
+            1 => (16, usize::try_from(u64::from_be_bytes(rest.get(8..16)?.try_into().ok()?)).ok()?),
+            short => (8, usize::try_from(short).ok()?),
+        };
+        if length < header {
+            return None;
+        }
+        rest = rest.get(length..)?;
+    }
+    // A malformed nested box can still trip a debug assertion inside avif-parse.
+    std::panic::catch_unwind(|| avif_picture(bytes)).ok().flatten()
+}
+
+fn avif_picture(bytes: &[u8]) -> Option<Picture> {
+    use avif_decode::Image as Pixels;
+    let mut input = bytes;
+    let data = avif_parse::read_avif(&mut input).ok()?;
+    let extent = |meta: &avif_parse::AV1Metadata| (meta.max_frame_width.get(), meta.max_frame_height.get());
+    let (width, height) = extent(&data.primary_item_metadata().ok()?);
+    if u64::from(width) * u64::from(height) > large_picture::MOST_MEMORY / 8
+        || data.alpha_item_metadata().ok()?.is_some_and(|meta| extent(&meta) != (width, height))
+    {
+        return None;
+    }
+    drop(data);
+    let decoded = avif_decode::Decoder::from_avif(bytes).ok()?.to_image().ok()?;
+    let low = |channel: u16| (channel / 257) as u8;
+    let rgba = match decoded {
+        Pixels::Rgb8(img) => rgba8(img.width(), img.height(), img.pixels().map(|p| [p.r, p.g, p.b, 255])),
+        Pixels::Rgba8(img) => rgba8(img.width(), img.height(), img.pixels().map(|p| [p.r, p.g, p.b, p.a])),
+        Pixels::Rgb16(img) => {
+            rgba8(img.width(), img.height(), img.pixels().map(|p| [low(p.r), low(p.g), low(p.b), 255]))
+        }
+        Pixels::Rgba16(img) => rgba8(img.width(), img.height(), img.pixels().map(|p| [p.r, p.g, p.b, p.a].map(low))),
+        Pixels::Gray8(img) => {
+            rgba8(img.width(), img.height(), img.pixels().map(|p| [p.value(), p.value(), p.value(), 255]))
+        }
+        Pixels::Gray16(img) => rgba8(
+            img.width(),
+            img.height(),
+            img.pixels().map(|p| {
+                let v = low(p.value());
+                [v, v, v, 255]
+            }),
+        ),
+    }?;
+    let (width, height) = rgba.dimensions();
+    let mut frame = match large_picture::smaller(width, height) {
+        Some((w, h)) => image::imageops::thumbnail(&rgba, w, h),
+        None => rgba,
+    };
+    for pixel in frame.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    let image = Arc::new(RenderImage::new(vec![image::Frame::new(frame)]));
+    Some(Picture { image, width: width as f32, height: height as f32 })
+}
+
+fn rgba8(width: usize, height: usize, pixels: impl Iterator<Item = [u8; 4]>) -> Option<image::RgbaImage> {
+    let count = width.checked_mul(height)?.checked_mul(4)?;
+    if count == 0 || u64::try_from(count).ok()? > large_picture::MOST_MEMORY {
+        return None;
+    }
+    let mut data = Vec::new();
+    data.try_reserve_exact(count).ok()?;
+    data.extend(pixels.flatten());
+    image::RgbaImage::from_raw(u32::try_from(width).ok()?, u32::try_from(height).ok()?, data)
+}
+
+#[test]
+fn avif_channels_are_in_display_order_and_truncated_files_are_rejected() {
+    let bytes = include_bytes!("../tests/fixtures/red.avif");
+    let picture = avif(bytes).unwrap();
+    assert_eq!((picture.width, picture.height), (8., 4.));
+    let frame = picture.image.as_bytes(0).unwrap();
+    assert_eq!(frame.len(), 8 * 4 * 4);
+    for pixel in frame.chunks_exact(4) {
+        let [b, g, r, a] = pixel else { panic!("incomplete pixel") };
+        assert!(*r > 200 && *g < 40 && *b < 40 && *a == 255, "{pixel:?}");
+    }
+    assert!(avif(&bytes[..bytes.len() / 2]).is_none());
+}
+
 /// The picture in `bytes` and its own size, unless it cannot be shown. The bytes say which format it is;
 /// only an SVG has no mark of its own. A picture too large for the graphics is drawn scaled down.
 fn decode(
@@ -150,6 +242,7 @@ fn decode(
     decode_with: impl FnOnce(Image) -> Option<Arc<RenderImage>>,
 ) -> Option<Picture> {
     let (format, (width, height)) = match image::guess_format(&bytes) {
+        Ok(image::ImageFormat::Avif) => return avif(&bytes),
         Ok(raster) => {
             let shown = match raster {
                 image::ImageFormat::Png => ImageFormat::Png,
@@ -676,10 +769,13 @@ mod tests {
 
     #[test]
     fn the_endings_of_a_picture_are_known_in_any_case() {
-        for name in ["a.png", "a.PNG", "a.jpg", "a.jpeg", "a.JPEG", "a.gif", "a.webp", "a.bmp", "a.BMP", "a.svg"] {
+        for name in [
+            "a.avif", "a.AVIF", "a.png", "a.PNG", "a.jpg", "a.jpeg", "a.JPEG", "a.gif", "a.webp", "a.bmp", "a.BMP",
+            "a.svg",
+        ] {
             assert!(is_picture(&VaultPath::new(name).unwrap()), "{name}");
         }
-        for name in ["a.avif", "a.pdf", "a.mp3", "png", ".png"] {
+        for name in ["a.pdf", "a.mp3", "png", ".png"] {
             assert!(!is_picture(&VaultPath::new(name).unwrap()), "{name}");
         }
     }

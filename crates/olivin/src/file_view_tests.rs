@@ -125,15 +125,29 @@ fn a_picture_is_fitted_to_its_tab_and_a_click_changes_the_size(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn avif_opens_in_a_picture_tab_and_zooms_at_its_natural_size(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    put(&fixture, "red.AVIF", include_bytes!("../tests/fixtures/red.avif"));
+    let (ws, cx) = open(cx, &fixture, &["a.md"]);
+    show(cx, &ws, "red.AVIF");
+    assert_eq!(picture(cx, &ws), Some((8., 4.)));
+    click_picture(cx);
+    let shown = bounds(cx, "file-picture");
+    assert_eq!((shown.size.width, shown.size.height), (px(8.), px(4.)));
+}
+
+#[gpui::test]
 fn every_ending_of_a_picture_is_one_and_the_others_are_files(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "one")]);
-    let endings =
-        ["png", "PNG", "jpg", "JPG", "jpeg", "JPEG", "gif", "GIF", "webp", "WEBP", "bmp", "BMP", "svg", "SVG"];
+    let endings = [
+        "avif", "AVIF", "png", "PNG", "jpg", "JPG", "jpeg", "JPEG", "gif", "GIF", "webp", "WEBP", "bmp", "BMP", "svg",
+        "SVG",
+    ];
     let names: Vec<String> = endings.iter().map(|ending| format!("p.{ending}")).collect();
     for name in &names {
         put(&fixture, name, &png(3, 3));
     }
-    for name in ["x.avif", "x.pdf", "x.mp3"] {
+    for name in ["x.pdf", "x.mp3"] {
         put(&fixture, name, &png(3, 3));
     }
     let (ws, cx) = open(cx, &fixture, &["a.md"]);
@@ -141,7 +155,7 @@ fn every_ending_of_a_picture_is_one_and_the_others_are_files(cx: &mut TestAppCon
         show(cx, &ws, name);
         assert_eq!(picture(cx, &ws), Some((3., 3.)), "{name}");
     }
-    for name in ["x.avif", "x.pdf", "x.mp3"] {
+    for name in ["x.pdf", "x.mp3"] {
         show(cx, &ws, name);
         assert_eq!(picture(cx, &ws), None, "{name}");
         assert_eq!(view(cx, &ws).read_with(cx, |view, _| view.fault()), None, "{name}");

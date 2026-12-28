@@ -24,5 +24,6 @@ mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 regex = "1"
 resvg = { version = "0.45.1", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 syntect = { version = "5.3.0", default-features = false, features = ["default-syntaxes", "regex-fancy"] }
+unicode-bidi = "0.3.18"
 unicode-segmentation = "1.13.3"
 stacker = "0.1.25"
