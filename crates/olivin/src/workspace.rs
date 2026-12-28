@@ -75,6 +75,8 @@ mod git_tests;
 pub(crate) mod graph_menu;
 #[path = "groups.rs"]
 mod groups;
+#[path = "import_notes.rs"]
+mod import_notes;
 #[path = "inline_title.rs"]
 pub(crate) mod inline_title;
 #[path = "kanban_hooks.rs"]
@@ -656,6 +658,8 @@ pub struct Workspace {
     move_file: Option<Entity<file_actions::MoveFile>>,
     /// The question a delete for good asks first, while it is on screen.
     delete_file: Option<Entity<file_actions::DeleteFileDialog>>,
+    /// The preview of an import of notes, while it is on screen.
+    import_dialog: Option<Entity<import_notes::ImportDialog>>,
     /// The question a close asks when text could not be saved, while it is on screen.
     close_question: Option<Entity<close_question::CloseQuestion>>,
     /// The about dialog, while it is on screen.
@@ -942,6 +946,7 @@ impl Workspace {
             note_menu: None,
             move_file: None,
             delete_file: None,
+            import_dialog: None,
             close_question: None,
             about: None,
             agent_asks: agent_ask::AgentAsks::default(),
@@ -2974,6 +2979,7 @@ impl Workspace {
         let tag_rename = self.tag_rename.dialog.take();
         let move_file = self.move_file.take();
         let delete_file = self.delete_file.take();
+        let import_dialog = self.import_dialog.take();
         let close_question = self.close_question.take();
         let about = self.about.take();
         let web_history = self.web_history_view.take();
@@ -2992,6 +2998,7 @@ impl Workspace {
             && tag_rename.is_none()
             && move_file.is_none()
             && delete_file.is_none()
+            && import_dialog.is_none()
             && close_question.is_none()
             && about.is_none()
             && web_history.is_none()
@@ -4511,6 +4518,7 @@ impl Workspace {
             .or_else(|| self.move_file.clone().map(IntoElement::into_any_element))
             .or_else(|| self.board_picker.clone().map(IntoElement::into_any_element))
             .or_else(|| self.delete_file.clone().map(IntoElement::into_any_element))
+            .or_else(|| self.import_dialog.clone().map(IntoElement::into_any_element))
             .or_else(|| self.close_question.clone().map(IntoElement::into_any_element))
             .or_else(|| self.web_history_view.clone().map(IntoElement::into_any_element))
             .or_else(|| self.git.modal())
@@ -4573,6 +4581,7 @@ impl Workspace {
                 && self.tag_rename.dialog.is_none()
                 && self.move_file.is_none()
                 && self.delete_file.is_none()
+                && self.import_dialog.is_none()
                 && self.close_question.is_none()
                 && !self.git.modal_open()
                 && self.about.is_none()
@@ -4587,6 +4596,7 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &keys::NewWhiteboard, window, cx| {
             this.create_canvas(None, "Untitled", window, cx);
         }))
+        .on_action(cx.listener(|this, _: &keys::ImportNotes, window, cx| this.import_notes(window, cx)))
         .on_action(cx.listener(|this, _: &keys::CloseTab, window, cx| {
             if let Some(index) = this.active {
                 this.close_tab(index, window, cx);

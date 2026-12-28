@@ -173,6 +173,7 @@ fn known_command_ids_and_default_keys_are_unique() {
     let expected = [
         "file:new-note",
         "file:new-whiteboard",
+        "file:import-notes",
         "workspace:close",
         "workspace:next-tab",
         "workspace:previous-tab",
