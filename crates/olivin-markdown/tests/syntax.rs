@@ -2,7 +2,9 @@
 
 use std::time::{Duration, Instant};
 
-use olivin_markdown::{Alignment, CalloutKind, LineKind, Prefix, Span, SpanKind, Syntax, SyntaxCache, syntax};
+use olivin_markdown::{
+    Alignment, CalloutKind, LineKind, Prefix, Span, SpanKind, Style, Syntax, SyntaxCache, styles, syntax,
+};
 
 /// The source text of a range; an empty string when the range is wrong.
 fn slice<'a>(text: &'a str, range: &std::ops::Range<usize>) -> &'a str {
@@ -445,6 +447,49 @@ fn markup_spans_cover_the_whole_delimiters() {
 
     let mixed = "**a *b* c**\n";
     assert!(render(mixed)[0].contains("Emphasis=\"*b*\""), "{:?}", render(mixed));
+}
+
+#[test]
+fn twelve_underscore_pairs_nest_twelve_spans_deep() {
+    // The view draws emphasis from these spans, so the depth the editor shows is pinned here too:
+    // a dozen marks open, a word sits in the middle and a dozen close, and all twelve levels come
+    // back. The spans and `styles` read such a note the same way, so the two paths agree.
+    let text = format!("{}core{}", "_a ".repeat(12), " b_".repeat(12));
+    assert_eq!(text.len(), 76);
+
+    let mut emphasis: Vec<(usize, usize)> = syntax(&text)
+        .spans
+        .iter()
+        .filter(|span| span.kind == SpanKind::Emphasis)
+        .map(|span| (span.range.start, span.range.end))
+        .collect();
+    emphasis.sort_unstable_by(|one, other| one.0.cmp(&other.0).then(other.1.cmp(&one.1)));
+
+    assert_eq!(
+        emphasis,
+        [
+            (0, 76),
+            (3, 73),
+            (6, 70),
+            (9, 67),
+            (12, 64),
+            (15, 61),
+            (18, 58),
+            (21, 55),
+            (24, 52),
+            (27, 49),
+            (30, 46),
+            (33, 43),
+        ]
+    );
+    assert_eq!(slice(&text, &(33..43)), "_a core b_");
+
+    let styled: Vec<(usize, usize)> = styles(&text)
+        .into_iter()
+        .filter(|run| run.style == Style::Emphasis)
+        .map(|run| (run.range.start, run.range.end))
+        .collect();
+    assert_eq!(styled, emphasis, "the editor and the spans read the note the same way");
 }
 
 #[test]

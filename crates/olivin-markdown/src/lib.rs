@@ -15,6 +15,10 @@ pub mod syntax;
 mod tags;
 pub use tags::{remove_tag, rename_tag};
 
+#[cfg(test)]
+#[path = "emphasis_tests.rs"]
+mod emphasis_tests;
+
 pub use blocks::{
     Block, BlockKind, block_at, block_by_id, blocks, blocks_of, crumbs, crumbs_of, id_edit, section, section_of,
 };
@@ -129,7 +133,7 @@ fn analyse<S: StyleSink>(text: &str, mut note: Option<&mut ParsedNote>, runs: &m
                     }
                     note.headings.push(heading);
                 }
-                body_line(runs, line, reborrowed(&mut note));
+                body_line(runs, line, note.as_deref_mut());
                 i += 1;
             }
         }
@@ -483,7 +487,7 @@ fn heading_at(line: &str, offset: usize) -> Option<Heading> {
 // ---------------------------------------------------------------- block lines
 
 /// The styles of one line of body text: its quote, heading or list marker, then its inline ones.
-fn body_line<S: StyleSink>(runs: &mut S, line: &NoteLine, mut note: Option<&mut ParsedNote>) {
+fn body_line<S: StyleSink>(runs: &mut S, line: &NoteLine, note: Option<&mut ParsedNote>) {
     let text = line.text;
     let offset = line.offset;
 
@@ -523,7 +527,7 @@ fn body_line<S: StyleSink>(runs: &mut S, line: &NoteLine, mut note: Option<&mut 
         }
     }
 
-    scan_line(text, offset, reborrowed(&mut note), runs);
+    scan_line(text, offset, note, runs);
 }
 
 /// The length of a list marker at `from` (`-`, `*`, `+` or `1.`), if it is one.
@@ -575,7 +579,7 @@ fn scan_line<S: StyleSink>(line: &str, offset: usize, mut note: Option<&mut Pars
             continue;
         };
         if start < i {
-            scan_span(line, start, i, offset, reborrowed(&mut note), sink, 0);
+            scan_span(line, start, i, offset, note.as_deref_mut(), sink);
         }
         sink.style(offset + i..offset + end, Style::Code);
         sink.style(offset + i..offset + i + opened, Style::Markup);
@@ -584,12 +588,9 @@ fn scan_line<S: StyleSink>(line: &str, offset: usize, mut note: Option<&mut Pars
         i = end;
     }
     if start < bytes.len() {
-        scan_span(line, start, bytes.len(), offset, reborrowed(&mut note), sink, 0);
+        scan_span(line, start, bytes.len(), offset, note, sink);
     }
 }
-
-/// How deep emphasis may nest before the rest of a line is left alone.
-const MAX_DEPTH: u8 = 8;
 
 fn backtick_run(bytes: &[u8], from: usize) -> usize {
     bytes.get(from..).unwrap_or_default().iter().take_while(|b| **b == b'`').count()
@@ -612,6 +613,15 @@ fn closing_backticks(bytes: &[u8], from: usize, count: usize) -> Option<usize> {
     None
 }
 
+/// One mark that opens emphasis and waits for its closer: where it is, which of the five kinds of
+/// mark it is, and how many bytes of it the pair takes.
+#[derive(Clone, Copy)]
+struct Opener {
+    at: usize,
+    mark: usize,
+    len: usize,
+}
+
 fn scan_span<S: StyleSink>(
     text: &str,
     from: usize,
@@ -619,14 +629,15 @@ fn scan_span<S: StyleSink>(
     base: usize,
     mut note: Option<&mut ParsedNote>,
     sink: &mut S,
-    depth: u8,
 ) {
-    // A marker that found no closer has none further on either: one search per line and marker.
-    let mut failed = [false; 5];
-    let bytes = text.as_bytes();
+    // Emphasis nests as deeply as the note writes it, so the marks that are open wait on a stack and a
+    // mark that closes pairs with the nearest one of its kind still open. No mark walks the text after
+    // it looking for a partner and none of them recurses: ten thousand open marks are one pass over the
+    // text and a few bytes of heap each, never a stack frame each.
+    let mut openers = Delimiters::default();
     let mut i = from;
     while i < to {
-        let Some(byte) = bytes.get(i) else { break };
+        let Some(byte) = text.as_bytes().get(i) else { break };
         let ch = match *byte {
             b'#' | b'[' | b'!' | b'*' | b'_' | b'~' => char::from(*byte),
             // Plain ASCII is most of any note; only a wider character needs decoding.
@@ -663,53 +674,78 @@ fn scan_span<S: StyleSink>(
                 None => i += 1,
             },
             '*' | '_' | '~' => {
-                let run = marker_run(text, i, to, ch);
-                let len = match ch {
-                    '~' if run >= 2 => 2,
-                    '~' => {
-                        i += run;
-                        continue;
-                    }
-                    '*' | '_' if run >= 2 => 2,
-                    _ => 1,
-                };
-                if ch == '_' && after_word(text, i) {
-                    i += run;
-                    continue;
+                let end = i + marker_run(text, i, to, ch);
+                let before = text.get(from..i).and_then(|part| part.chars().next_back());
+                let after = text.get(end..to).and_then(|part| part.chars().next());
+                let opens = after.is_some_and(|c| !c.is_whitespace()) && !(ch == '_' && after_word(text, i));
+                let closes = before.is_some_and(|c| !c.is_whitespace()) && !(ch == '_' && word_at(text, end));
+
+                // Consume existing openers before adding any from this run. A
+                // run of marks alone cannot create a pair with an empty body.
+                while closes && i < end {
+                    let Some(opener) = openers.close(ch, end - i) else { break };
+                    let style = match (ch, opener.len) {
+                        ('~', _) => Style::Strikethrough,
+                        (_, 2) => Style::Strong,
+                        _ => Style::Emphasis,
+                    };
+                    sink.style(base + opener.at..base + i + opener.len, style);
+                    sink.style(base + opener.at..base + opener.at + opener.len, Style::Markup);
+                    sink.style(base + i..base + i + opener.len, Style::Markup);
+                    i += opener.len;
                 }
-                let style = match (ch, len) {
-                    ('~', _) => Style::Strikethrough,
-                    (_, 2) => Style::Strong,
-                    _ => Style::Emphasis,
-                };
-                let slot = slot(ch, len);
-                let close =
-                    if failed.get(slot).copied().unwrap_or(false) { None } else { closer(text, i + len, to, ch, len) };
-                match close {
-                    Some(close) => {
-                        sink.style(base + i..base + close + len, style);
-                        sink.style(base + i..base + i + len, Style::Markup);
-                        sink.style(base + close..base + close + len, Style::Markup);
-                        if depth < MAX_DEPTH {
-                            let inner = reborrowed(&mut note);
-                            scan_span(text, i + len, close, base, inner, sink, depth + 1);
+                // In `***word***` a single outer delimiter encloses a double one.
+                if opens {
+                    if !(end - i).is_multiple_of(2) {
+                        if ch != '~' {
+                            openers.push(Opener { at: i, mark: slot(ch, 1), len: 1 });
                         }
-                        i = close + len;
+                        i += 1;
                     }
-                    None => {
-                        if let Some(flag) = failed.get_mut(slot) {
-                            *flag = true;
-                        }
-                        i += len;
+                    while i < end {
+                        openers.push(Opener { at: i, mark: slot(ch, 2), len: 2 });
+                        i += 2;
                     }
                 }
+                i = end;
             }
             _ => i += ch.len_utf8(),
         }
     }
 }
 
-/// Which of the markers `dead` tracks: `*`, `**`, `_`, `__` and `~~`.
+/// Remember the positions of each delimiter kind. A closer need only
+/// compare the two nearest eligible openers, even on a deeply nested line.
+#[derive(Default)]
+struct Delimiters {
+    open: Vec<Opener>,
+    by_kind: [Vec<usize>; 5],
+}
+
+impl Delimiters {
+    fn push(&mut self, opener: Opener) {
+        if let Some(positions) = self.by_kind.get_mut(opener.mark) {
+            positions.push(self.open.len());
+            self.open.push(opener);
+        }
+    }
+
+    fn close(&mut self, ch: char, available: usize) -> Option<Opener> {
+        let first = if ch == '~' { 2 } else { 1 };
+        let index =
+            (first..=available.min(2)).filter_map(|len| self.by_kind.get(slot(ch, len))?.last().copied()).max()?;
+        // Crossed pairs are not valid. Discard any unmatched inner marks.
+        while let Some(opener) = self.open.pop() {
+            self.by_kind.get_mut(opener.mark)?.pop();
+            if self.open.len() == index {
+                return Some(opener);
+            }
+        }
+        None
+    }
+}
+
+/// Which of the five kinds of mark `len` bytes of `ch` is: `*`, `**`, `_`, `__` and `~~`.
 fn slot(ch: char, len: usize) -> usize {
     match (ch, len) {
         ('*', 1) => 0,
@@ -722,41 +758,6 @@ fn slot(ch: char, len: usize) -> usize {
 
 fn marker_run(text: &str, from: usize, to: usize, ch: char) -> usize {
     text.get(from..to).unwrap_or_default().chars().take_while(|current| *current == ch).count()
-}
-
-/// Offset of the marker that closes the one opened before `from`, if there is one.
-fn closer(text: &str, from: usize, to: usize, ch: char, len: usize) -> Option<usize> {
-    let mut i = from;
-    while i < to {
-        let Some(current) = text.get(i..to).and_then(|rest| rest.chars().next()) else { break };
-        if current == ch {
-            let run = marker_run(text, i, to, ch);
-            // A single marker closes a lone `*`, never half of a `**`; `_` does not close inside a word.
-            let closes = if len == 1 { run == 1 } else { run >= 2 };
-            if closes && !(ch == '_' && word_at(text, i + run)) {
-                return Some(i);
-            }
-            i += run;
-            continue;
-        }
-        // A link is one run: its own brackets never open or close emphasis.
-        if matches!(current, '[' | '!')
-            && let Some((_, end)) = link_at(text, i, to, 0, false)
-        {
-            i = end;
-            continue;
-        }
-        i += current.len_utf8();
-    }
-    None
-}
-
-/// The note for a nested scan, borrowed again so the caller keeps it.
-fn reborrowed<'a>(note: &'a mut Option<&mut ParsedNote>) -> Option<&'a mut ParsedNote> {
-    match note {
-        Some(note) => Some(&mut **note),
-        None => None,
-    }
 }
 
 fn word_at(text: &str, at: usize) -> bool {
