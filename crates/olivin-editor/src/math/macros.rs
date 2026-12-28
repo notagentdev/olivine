@@ -10,6 +10,7 @@
 
 mod ams_operators;
 mod blackboard;
+mod chemistry;
 mod colon_relations;
 mod general_fraction;
 mod mathtools;
@@ -190,6 +191,7 @@ impl Macros {
                     // Explicit definitions take precedence over the built-in symbol names.
                     match symbols::replacement(name)
                         .or_else(|| blackboard::replacement(name))
+                        .or_else(|| chemistry::replacement(name))
                         .or_else(|| colon_relations::replacement(name))
                         .or_else(|| ams_operators::replacement(name))
                         .or_else(|| spacing::replacement(name))
