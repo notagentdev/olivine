@@ -164,7 +164,7 @@ fn the_application_menu_offers_about_then_settings_then_quit() {
 fn the_file_view_git_and_window_menus_have_their_entries() {
     let menus = crate::keys::menus();
     let names: Vec<&str> = menus.iter().map(|menu| menu.name.as_ref()).collect();
-    assert_eq!(names, ["Olivine", "File", "View", "Git", "Window"]);
+    assert_eq!(names, ["Olivine", "File", "View", "Git", "Web viewer", "Window"]);
     assert_eq!(entries_of(&menus, "Window"), [Some("New window"), None, Some("Minimize"), Some("Zoom")]);
     assert_eq!(
         entries_of(&menus, "File"),
@@ -185,6 +185,7 @@ fn the_file_view_git_and_window_menus_have_their_entries() {
             Some("Open graph"),
             Some("Toggle vault and note graph"),
             Some("Toggle links panel"),
+            Some("Dock this note beside the document"),
             Some("Toggle theme"),
             Some("Toggle stacked tabs"),
             Some("Toggle Live Preview and Source mode"),
@@ -192,6 +193,23 @@ fn the_file_view_git_and_window_menus_have_their_entries() {
             None,
             Some("Go back"),
             Some("Go forward"),
+        ]
+    );
+    assert_eq!(
+        entries_of(&menus, "Web viewer"),
+        [
+            Some("Web viewer: Open"),
+            None,
+            Some("Web viewer: Reader view"),
+            Some("Web viewer: Save page to vault"),
+            Some("Web viewer: Save selection to vault"),
+            None,
+            Some("Web viewer: Go back"),
+            Some("Web viewer: Go forward"),
+            Some("Web viewer: Reload"),
+            Some("Web viewer: History"),
+            None,
+            Some("Web viewer: Open in default browser"),
         ]
     );
     assert_eq!(
