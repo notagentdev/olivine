@@ -41,14 +41,23 @@ pub(super) fn expand(source: &str) -> Res<String> {
             at += slash + len;
             let after = text.get(at..).unwrap_or_default();
             if let Some(done) = convert(name, after) {
-                let done = done?;
+                let mut done = done?;
+                at += done.used;
+                // The control word consumed its delimiter. Keep the next variable out of
+                // the generated control word (e.g. `\grad f` must not produce `\nablaf`).
+                if text.as_bytes().get(at).is_some_and(u8::is_ascii_alphabetic)
+                    && done.tex.rsplit_once('\\').is_some_and(|(_, tail)| {
+                        !tail.is_empty() && tail.bytes().all(|byte| byte.is_ascii_alphabetic())
+                    })
+                {
+                    done.tex.push(' ');
+                }
                 count += 1;
                 if count > super::MAX_MACROS
                     || done.tex.len().saturating_add(out.len()) > source.len().saturating_add(super::MAX_GROWTH)
                 {
                     return Err("Physics macro expansion exceeds the formula budget".to_owned());
                 }
-                at += done.used;
                 if done.math && done.tex.contains('\\') {
                     // Expand generated commands before continuing with the caller.
                     if at < text.len() {
@@ -747,6 +756,8 @@ mod tests {
         assert_eq!(tex("\\vdot{a}{b}"), "\\mathbf{a}\\cdot\\mathbf{b}");
         assert_eq!(tex("\\cross{a}{b}"), "\\mathbf{a}\\times\\mathbf{b}");
         assert_eq!(tex("\\grad"), "\\nabla");
+        assert_eq!(tex(r"\grad f"), r"\nabla f");
+        assert_eq!(tex(r"\curl x"), r"\nabla\times x");
         assert_eq!(tex("\\divergence"), "\\nabla\\cdot");
         assert_eq!(tex("\\curl"), "\\nabla\\times");
         assert_eq!(tex("\\laplacian"), "\\nabla^{2}");

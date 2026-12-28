@@ -119,10 +119,11 @@ fn a_snippet_hides_a_line(cx: &mut TestAppContext) {
     // The caret stands in the heading, so its markup is drawn with it.
     assert_eq!(paragraph_text(&view, cx, 0).as_deref(), Some("# Title"), "the heading is drawn");
 
+    assert_eq!(paragraph_text(&view, cx, 1).as_deref(), Some("text"));
     with_snippets("h1 { display: none }", cx);
     paint(&view, cx);
     assert_eq!(paragraph_text(&view, cx, 0).as_deref(), Some(""), "nothing of the heading is drawn");
-    assert_eq!(paragraph_text(&view, cx, 2).as_deref(), Some("text"), "the text below it is drawn");
+    assert_eq!(paragraph_text(&view, cx, 1).as_deref(), Some("text"), "the text below it is drawn");
 }
 
 /// A background or a border of a snippet is the box of the line.
@@ -134,7 +135,7 @@ fn a_snippet_puts_a_box_around_a_line(cx: &mut TestAppContext) {
     with_snippets("h1 { background: #ff0000 }", cx);
     paint(&view, cx);
     assert!(boxed(&view, cx, 0), "the background of the snippet");
-    assert!(!boxed(&view, cx, 2), "only the heading is filled");
+    assert!(!boxed(&view, cx, 1), "only the heading is filled");
 
     with_snippets("h1 { border: 1px solid #0000ff }", cx);
     paint(&view, cx);
