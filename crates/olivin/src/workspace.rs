@@ -68,6 +68,13 @@ mod empty_tab;
 mod epub_tab;
 #[path = "file_view.rs"]
 pub(crate) mod file_view;
+#[path = "wav_controls.rs"]
+pub(crate) mod wav_controls;
+#[cfg(test)]
+#[path = "wav_controls_tests.rs"]
+mod wav_controls_tests;
+#[path = "wav_embed.rs"]
+mod wav_embed;
 #[path = "git.rs"]
 pub(crate) mod git;
 #[cfg(test)]

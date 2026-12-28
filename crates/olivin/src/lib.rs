@@ -84,6 +84,7 @@ mod modal;
 pub(crate) mod settings;
 pub(crate) mod settings_view;
 mod suggest;
+mod wav_player;
 pub(crate) mod web_adblock;
 pub(crate) mod web_history;
 
