@@ -1,5 +1,8 @@
 //! The note editor: plain Markdown text.
 
+mod bidi;
+#[cfg(test)]
+mod bidi_tests;
 mod block_drag;
 pub mod blocks;
 pub mod buffer;
@@ -804,19 +807,55 @@ impl Editor {
     }
 
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
-        self.step_back(|buffer| buffer.left(false), cx);
+        let steps = self.visual_steps(false);
+        self.step_back(
+            move |buffer| match steps.iter().find(|(from, _)| *from == buffer.cursor()) {
+                Some((_, to)) => buffer.move_to(*to, false),
+                None => buffer.left(false),
+            },
+            cx,
+        );
     }
 
     fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_carets(|buffer| buffer.left(true), cx);
+        self.sideways(false, true, cx);
     }
 
     fn right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_carets(|buffer| buffer.right(false), cx);
+        self.sideways(true, false, cx);
     }
 
     fn select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_carets(|buffer| buffer.right(true), cx);
+        self.sideways(true, true, cx);
+    }
+
+    /// Where one column to a side of each caret lands, as the line is drawn: a
+    /// line read right to left puts the next byte to the left of the caret.
+    fn visual_steps(&mut self, right: bool) -> Vec<(usize, usize)> {
+        let mut steps = Vec::new();
+        self.at_carets(|editor, _, _| {
+            let at = editor.buffer.cursor();
+            if !editor.buffer.has_selection()
+                && let Some(to) = editor.layout.borrow().visual_neighbour(at, right)
+            {
+                steps.push((at, to));
+            }
+            false
+        });
+        steps
+    }
+
+    /// One column across the drawn text, to the side `right` names.
+    fn sideways(&mut self, right: bool, extend: bool, cx: &mut Context<Self>) {
+        let steps = self.visual_steps(right);
+        self.move_carets(
+            |buffer| match steps.iter().find(|(from, _)| *from == buffer.cursor()) {
+                Some((_, to)) => buffer.move_to(*to, extend),
+                None if right => buffer.right(extend),
+                None => buffer.left(extend),
+            },
+            cx,
+        );
     }
 
     fn word_left(&mut self, _: &WordLeft, _: &mut Window, cx: &mut Context<Self>) {

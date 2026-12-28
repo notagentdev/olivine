@@ -20,6 +20,7 @@ use olivin_core::{Link, LinkKind};
 use olivin_markdown::syntax::{Line, LineKind, Span, SpanKind, Syntax};
 
 use crate::Mode;
+use crate::bidi::{Carets, Edge, levels};
 use crate::blocks::{Caret, Drawn, Own, Patch, Space, content_start, embed};
 use crate::buffer::Buffer;
 use crate::display::Piece;
@@ -1091,6 +1092,78 @@ impl TextLine {
         match self {
             Self::Plain(line) => vec![line.unwrapped_layout.font_size],
             Self::Mixed(line) => line.rows.iter().flat_map(|row| row.parts.iter().map(|part| part.font_size)).collect(),
+        }
+    }
+
+    /// Where the carets of the line stand, one for every glyph in the order the
+    /// text system drew it: a line read right to left turns them around.
+    pub(crate) fn carets(&self, boundaries: &[usize]) -> Carets {
+        match self {
+            Self::Plain(line) => {
+                let layout = &line.unwrapped_layout;
+                let len = line.len();
+                let byte_levels = levels(&line.text);
+                let glyphs: Vec<(usize, Pixels)> = layout
+                    .runs
+                    .iter()
+                    .flat_map(|run| run.glyphs.iter().map(|glyph| (glyph.index, glyph.position.x)))
+                    .collect();
+                let count = boundaries.len().saturating_sub(1).max(1);
+                let mut rows: Vec<Vec<Edge>> = vec![Vec::new(); count];
+                for (at, &(offset, left)) in glyphs.iter().enumerate() {
+                    let right = glyphs.get(at + 1).map_or(layout.width, |next| next.1);
+                    let row =
+                        boundaries.partition_point(|boundary| *boundary <= offset).saturating_sub(1).min(count - 1);
+                    if let Some(edges) = rows.get_mut(row) {
+                        let right_to_left = byte_levels.get(offset).copied().unwrap_or(false);
+                        edges.push(Edge { offset, left, right, right_to_left });
+                    }
+                }
+                let rows = rows
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, edges)| {
+                        let start = boundaries.get(index).copied().unwrap_or_default();
+                        let end = boundaries.get(index + 1).copied().unwrap_or(len);
+                        (start, end, edges)
+                    })
+                    .collect();
+                Carets::of(rows)
+            }
+            Self::Mixed(line) => {
+                let mut rows = Vec::with_capacity(line.rows.len());
+                for row in &line.rows {
+                    // The parts of a row are drawn as one text, cut by size: read
+                    // them as one, so the digits, the punctuation and the neutral
+                    // runs of a part take the level of the row around them.
+                    let text: String = row.parts.iter().map(|part| part.text.as_str()).collect();
+                    let byte_levels = levels(&text);
+                    let mut edges = Vec::new();
+                    let mut x = px(0.);
+                    let mut base = 0;
+                    for part in &row.parts {
+                        let glyphs: Vec<(usize, Pixels)> = part
+                            .runs
+                            .iter()
+                            .flat_map(|run| run.glyphs.iter().map(|glyph| (glyph.index, glyph.position.x)))
+                            .collect();
+                        for (at, &(offset, left)) in glyphs.iter().enumerate() {
+                            let right = glyphs.get(at + 1).map_or(part.width, |next| next.1);
+                            let right_to_left = byte_levels.get(base + offset).copied().unwrap_or(false);
+                            edges.push(Edge {
+                                offset: row.start + base + offset,
+                                left: x + left,
+                                right: x + right,
+                                right_to_left,
+                            });
+                        }
+                        x += part.width;
+                        base += part.len();
+                    }
+                    rows.push((row.start, row.start + base, edges));
+                }
+                Carets::of(rows)
+            }
         }
     }
 }

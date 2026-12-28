@@ -21,6 +21,7 @@ use olivin_core::Link;
 use olivin_markdown::syntax::{Line, LineKind, Prefix, SpanKind, Syntax, SyntaxCache};
 use olivin_ui::{FONT_UI_SMALLER, Hue, IconName, MarkdownColours, RADIUS_S, css, theme};
 
+use crate::bidi::{self, Carets};
 use crate::blocks::{self, Caret, Drawn, Patch, code, list, quote};
 use crate::buffer::Buffer;
 use crate::display::{Display, Piece};
@@ -164,6 +165,9 @@ struct Shaped {
     /// The faces and the font size it was shaped with: a face bakes a font and a
     /// colour into the runs, so a line whose faces changed is shaped again.
     faces: Vec<(Range<usize>, Face)>,
+    /// Where the carets of the line stand, row by row: a line read right to left
+    /// finds them in the order it was drawn, not where it was written.
+    carets: Carets,
     /// The family the runs were shaped in, when a snippet named one: a family
     /// bakes into every run, so a line whose family changed is shaped again.
     family: Option<String>,
@@ -721,6 +725,15 @@ impl Layout {
                     css::Align::Justify => {}
                 }
             }
+            // A paragraph of a script read from the right stands at the right,
+            // unless the note or a snippet says where it stands.
+            if matches!(paragraph.align, TextAlign::Left)
+                && matches!(drawn.align, TextAlign::Left)
+                && look.as_ref().and_then(|look| look.align).is_none()
+                && bidi::Direction::of(source).is_right_to_left()
+            {
+                paragraph.align = TextAlign::Right;
+            }
             paragraph.details = html.and_then(|html| html.details(drawn_mode, &caret));
             paragraph.page = html.and_then(|html| html.page(drawn_mode, &caret));
             if live {
@@ -1246,12 +1259,11 @@ impl Layout {
         let local = offset.clamp(paragraph.start, paragraph.text_end) - paragraph.start;
         // Positions are positions of the text drawn, which is not the source line.
         let local = shaped.display.to_display(local);
+        let column = paragraph.inset + self.caret_column(paragraph, shaped, local);
         shaped
             .line
             .position_for_index(local, paragraph.line_height)
-            .map_or(point(paragraph.inset, paragraph.top), |position| {
-                point(paragraph.inset + position.x, paragraph.top + position.y)
-            })
+            .map_or(point(column, paragraph.top), |position| point(column, paragraph.top + position.y))
     }
 
     pub(crate) fn block_caret(&self, start: usize, end: usize) -> (Point<Pixels>, Pixels) {
@@ -1322,10 +1334,8 @@ impl Layout {
                 }
                 let offset = |x| {
                     let Some(shaped) = &paragraph.shaped else { return paragraph.start };
-                    let index = shaped.closest_index(
-                        point(x - paragraph.inset, y + paragraph.line_height / 2.),
-                        paragraph.line_height,
-                    );
+                    let index =
+                        self.index_at(paragraph, shaped, point(x - paragraph.inset, y + paragraph.line_height / 2.));
                     paragraph.start + shaped.display.to_source(index)
                 };
                 carets.push(crate::carets::Caret::new(offset(from.x), offset(to.x)));
@@ -1369,7 +1379,7 @@ impl Layout {
         // Keep the point on the paragraph: below it, gpui reports the start of the paragraph.
         let y = (position.y - paragraph.top).clamp(px(0.), (paragraph.text_height() - px(1.)).max(px(0.)));
         let x = position.x - paragraph.inset;
-        let local = shaped.closest_index(point(x, y), paragraph.line_height);
+        let local = self.index_at(paragraph, shaped, point(x, y));
         let len = shaped.display.text().len();
         // Hidden syntax collapses to its start: a click on the first glyph of an
         // element lands at the element's left edge, which reveals its marks.
@@ -1454,17 +1464,41 @@ impl Layout {
             if end <= begin || start >= finish {
                 continue;
             }
-            let left = if start <= begin { px(0.) } else { self.x_for(shaped, paragraph.line_height, start) };
+            let line_height = paragraph.line_height;
+            let row_top = top + line_height * index as f32;
+            let available = (self.width - paragraph.inset - paragraph.right).max(px(0.));
+            let shift = self.align_shift(paragraph, shaped, index);
+            // A row drawn in the order it is written covers one rectangle; a row
+            // of two scripts covers one for each run of one direction.
+            if !shaped.carets.is_left_to_right() {
+                let before = rects.len();
+                for (left, right) in shaped.carets.rects(index, start.max(begin), end.min(finish)) {
+                    rects.push(Bounds::new(
+                        point(left_edge + shift + left, row_top),
+                        size((right - left).max(px(1.)), line_height),
+                    ));
+                }
+                if to_line_end
+                    && index + 1 == last
+                    && rects.len() > before
+                    && let Some(rect) = rects.last_mut()
+                {
+                    let right = left_edge + available;
+                    rect.size.width = (right - rect.origin.x).max(px(1.));
+                }
+                continue;
+            }
+            let left = if start <= begin { px(0.) } else { self.x_for(shaped, line_height, start) };
             let right = if end < finish {
-                self.x_for(shaped, paragraph.line_height, end)
+                self.x_for(shaped, line_height, end)
             } else if index + 1 == last && to_line_end {
-                self.width - paragraph.inset - paragraph.right
+                available
             } else {
-                self.x_for(shaped, paragraph.line_height, finish)
+                self.x_for(shaped, line_height, finish)
             };
             rects.push(Bounds::new(
-                point(left_edge + left, top + paragraph.line_height * index as f32),
-                size((right - left).max(px(1.)), paragraph.line_height),
+                point(left_edge + shift + left, row_top),
+                size((right - left).max(px(1.)), line_height),
             ));
         }
         rects
@@ -2050,6 +2084,67 @@ impl Layout {
     fn x_for(&self, shaped: &Shaped, line_height: Pixels, index: usize) -> Pixels {
         shaped.line.position_for_index(index, line_height).map_or(px(0.), |position| position.x)
     }
+
+    /// How far a row of `paragraph` is pushed right to stand where its alignment
+    /// asks, the way the text is painted.
+    fn align_shift(&self, paragraph: &Paragraph, shaped: &Shaped, row: usize) -> Pixels {
+        let available = (self.width - paragraph.inset - paragraph.right).max(px(0.));
+        let width = shaped.carets.row_width(row);
+        match paragraph.align {
+            TextAlign::Left => px(0.),
+            TextAlign::Center => ((available - width) / 2.).max(px(0.)),
+            TextAlign::Right => (available - width).max(px(0.)),
+        }
+    }
+
+    /// The offset one column right (or left) of `offset` on the row it is drawn
+    /// on, as the eye finds it: `None` when the text system's own step across
+    /// the bytes is the step across the screen.
+    pub(crate) fn visual_neighbour(&self, offset: usize, right: bool) -> Option<usize> {
+        let paragraph = self.paragraph_at(offset)?;
+        let shaped = paragraph.shaped.as_ref()?;
+        if shaped.carets.is_left_to_right() {
+            return None;
+        }
+        let local = offset.clamp(paragraph.start, paragraph.text_end) - paragraph.start;
+        let local = shaped.display.to_display(local);
+        let row = shaped.carets.row_of(local);
+        // No column that way: the caret stays where it is, at the edge of the row.
+        let Some(to) = shaped.carets.neighbour(row, local, right) else {
+            return Some(offset);
+        };
+        Some(paragraph.start + shaped.display.to_source(to))
+    }
+
+    /// Where the caret in front of `index` of the drawn text of `paragraph`
+    /// stands, from the left of the text.
+    fn caret_column(&self, paragraph: &Paragraph, shaped: &Shaped, index: usize) -> Pixels {
+        let line_height = paragraph.line_height;
+        if matches!(paragraph.align, TextAlign::Left) && shaped.carets.is_left_to_right() {
+            return self.x_for(shaped, line_height, index);
+        }
+        let row = shaped.carets.row_of(index);
+        let shift = self.align_shift(paragraph, shaped, row);
+        if shaped.carets.is_left_to_right() {
+            shift + self.x_for(shaped, line_height, index)
+        } else {
+            shift + shaped.carets.x(index).unwrap_or(px(0.))
+        }
+    }
+
+    /// The index of the drawn text of `paragraph` closest to `position`, which
+    /// is relative to its text.
+    fn index_at(&self, paragraph: &Paragraph, shaped: &Shaped, position: Point<Pixels>) -> usize {
+        let line_height = paragraph.line_height;
+        let rows = shaped.carets.rows().max(1);
+        let row = ((position.y / line_height).max(0.) as usize).min(rows - 1);
+        // A row that stands away from the left has moved the text under the point.
+        let x = position.x - self.align_shift(paragraph, shaped, row);
+        if shaped.carets.is_left_to_right() {
+            return shaped.closest_index(point(x, position.y), line_height);
+        }
+        shaped.carets.index(row, x)
+    }
 }
 
 /// Rebuilds the paragraphs of `text`, keeping the shaped lines of the
@@ -2315,10 +2410,12 @@ fn shape(
     let colours = runs.iter().map(|run| run.color).collect();
     #[cfg(test)]
     let families = runs.iter().map(|run| run.font.family.clone()).collect();
+    let carets = line.carets(&boundaries);
     Some(Shaped {
         line,
         display,
         boundaries,
+        carets,
         wrap_width,
         faces: faces.to_vec(),
         family: family.map(str::to_owned),
