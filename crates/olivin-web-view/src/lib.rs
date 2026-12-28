@@ -32,6 +32,29 @@ pub use widget::WidgetFrame;
 
 const BLANK: &str = "about:blank";
 const SOURCE: &str = "({url: location.href, html: document.documentElement.outerHTML})";
+// Capture just the selected ranges. Resolve relative link and image targets against
+// the source document before converting the detached fragment to Markdown.
+const SELECTION_FRAGMENT: &str = r#"(() => {
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed) return {text: '', html: ''};
+    const root = document.createElement('div');
+    for (let i = 0; i < selection.rangeCount; i++) {
+        root.append(selection.getRangeAt(i).cloneContents());
+    }
+    for (const link of root.querySelectorAll('a[href]')) {
+        if (['http:', 'https:', 'mailto:'].includes(link.protocol)) link.href = link.href;
+        else link.removeAttribute('href');
+    }
+    for (const image of root.querySelectorAll('img[src]')) {
+        try {
+            const url = new URL(image.getAttribute('src'), document.baseURI);
+            if (['http:', 'https:'].includes(url.protocol)) image.src = url.href;
+            else image.removeAttribute('src');
+        } catch { image.removeAttribute('src'); }
+    }
+    return {text: selection.toString(), html: root.innerHTML};
+})()"#;
+
 const SELECTION: &str = "({url: location.href, text: window.getSelection ? window.getSelection().toString() : ''})";
 #[cfg(feature = "test-support")]
 mod stand_in;
@@ -292,6 +315,16 @@ impl WebView {
             };
             let address = value.get("url").and_then(Value::as_str).unwrap_or_default().to_owned();
             Ok(PageSource { address, html: html.to_owned() })
+        })
+    }
+
+    /// The selected text and its HTML at the start of a drag.
+    pub fn selection_fragment(&mut self, cx: &mut Context<Self>) -> Task<Result<(String, String), String>> {
+        let answer = self.run(SELECTION_FRAGMENT, cx);
+        cx.spawn(async move |_, _| {
+            let value = answer.await?;
+            let field = |key: &str| value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+            Ok((field("text"), field("html")))
         })
     }
 

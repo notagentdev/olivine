@@ -111,7 +111,7 @@ pub use drawn::Drawn;
 pub use format::{EditorCommand, commands};
 pub use host::Attachment;
 pub use hover::HoveredLink;
-pub use html_paste::HtmlSource;
+pub use html_paste::{HtmlDrag, HtmlSource};
 pub use line_notes::LineNote;
 pub use options::EditorOptions;
 pub use passage::{Mention, PassageSource};
@@ -1754,6 +1754,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::page_up))
             .on_action(cx.listener(Self::page_down))
             .on_drop(cx.listener(Self::drop_external))
+            .on_drop(cx.listener(Self::drop_fragment))
             .on_scroll_wheel(cx.listener(Self::wheel))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))

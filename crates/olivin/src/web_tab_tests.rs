@@ -348,6 +348,32 @@ fn reader_text(cx: &VisualTestContext, ws: &Entity<Workspace>) -> Option<String>
 }
 
 #[gpui::test]
+fn dragging_the_web_selection_into_a_note_keeps_formatting_and_undo(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "")]);
+    let (ws, cx) = open(cx, &fixture, &["a.md"]);
+    let note = cx.read(|app| ws.read(app).note_for_test().cloned()).unwrap();
+    command(cx, "Split right");
+    command(cx, "Web viewer: Open");
+    let (page, _) = browser(cx, &ws);
+    let fragment = "<strong>chosen</strong><script>hidden()</script>";
+    page_with(cx, &page, fragment, "chosen");
+    let from = bounds(cx, "web-drag-selection").center();
+    let to = bounds(cx, "group-0-pane").center();
+    crate::ui_tests::drag(cx, from, to);
+    advance(cx, 200);
+    assert_eq!(note.read_with(cx, |editor, _| editor.text().to_owned()), "**chosen**");
+    cx.simulate_click(to, Modifiers::default());
+    keys(cx, "secondary-z");
+    assert_eq!(note.read_with(cx, |editor, _| editor.text().to_owned()), "");
+
+    page_with(cx, &page, fragment, "");
+    let from = bounds(cx, "web-drag-selection").center();
+    crate::ui_tests::drag(cx, from, to);
+    advance(cx, 200);
+    assert_eq!(note.read_with(cx, |editor, _| editor.text().to_owned()), "");
+}
+
+#[gpui::test]
 fn the_reader_view_shows_the_article_as_a_note_and_the_page_again(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[]);
     let (ws, cx) = open(cx, &fixture, &[]);

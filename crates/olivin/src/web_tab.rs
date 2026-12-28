@@ -14,6 +14,15 @@ use super::*;
 use crate::commands::actions;
 use crate::web_history::{self, Trail};
 
+struct SelectionLabel;
+
+impl gpui::Render for SelectionLabel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+        let theme = theme_of(cx);
+        div().px(px(8.)).py(px(4.)).bg(theme.background).text_color(theme.text).child("Web selection")
+    }
+}
+
 const ADDRESS_HEIGHT: f32 = 26.;
 const SUGGESTION_HEIGHT: f32 = 28.;
 const SUGGESTIONS_SHOWN: usize = 8;
@@ -184,6 +193,17 @@ impl WebTab {
             ribbon_button("web-reader", IconName::Book, "Reader view", &theme)
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_web_reader(window, cx))),
         )
+        .when(self.reader.is_none(), |header| {
+            let page = self.page.clone();
+            header.child(
+                ribbon_button("web-drag-selection", IconName::Gripper, "Drag selected text into a note", &theme)
+                    .cursor(gpui::CursorStyle::OpenHand)
+                    .on_drag(olivin_editor::HtmlDrag::default(), move |drag, _, _, cx| {
+                        drag.capture(page.update(cx, WebView::selection_fragment));
+                        cx.new(|_| SelectionLabel)
+                    }),
+            )
+        })
         .child(self.adblock_button(&theme, cx))
         .child(ribbon_button("web-browser", IconName::LinkExternal, "Open in default browser", &theme).on_click({
             let page = self.page.clone();

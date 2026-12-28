@@ -7,7 +7,7 @@ use async_channel::Sender;
 use gpui::{Bounds, Context, Pixels, Task};
 use serde_json::json;
 
-use crate::{NativeHost, NativeView, SELECTION, SOURCE, WebView};
+use crate::{NativeHost, NativeView, SELECTION, SELECTION_FRAGMENT, SOURCE, WebView};
 
 /// The page of the test: what the scripts that read it get.
 struct StandIn {
@@ -38,6 +38,8 @@ impl NativeView for StandIn {
     fn run(&self, script: &str, answer: Sender<String>) {
         let value = if script == SOURCE {
             json!({ "url": self.address, "html": self.html })
+        } else if script == SELECTION_FRAGMENT {
+            json!({ "text": self.words, "html": if self.words.is_empty() { "" } else { self.html.as_str() } })
         } else if script == SELECTION {
             json!({ "url": self.address, "text": self.words })
         } else {
