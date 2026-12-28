@@ -2,6 +2,8 @@
 //! paste, select all and the in-place edit of a note card. Contract: `docs/contracts.md`, "Whiteboards: Markdown
 //! in cards, group pictures, menus".
 
+pub(crate) mod ai;
+
 use gpui::{Context, Window};
 use olivin_canvas::{BackgroundStyle, Node, NodeType};
 use olivin_core::{Rect, Vec2};

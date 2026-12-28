@@ -30,6 +30,7 @@ mod snap;
 mod tools;
 
 pub use arrange::Arrange;
+pub use board_api::ai::CanvasContext;
 pub use cards::{CardInfo, pdf_page};
 pub use controls::{MenuTarget, PickKind};
 pub use help::{SHORTCUT_KEYS, SHORTCUT_MOUSE};
