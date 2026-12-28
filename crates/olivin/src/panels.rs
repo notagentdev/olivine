@@ -336,7 +336,12 @@ impl Workspace {
     }
 
     pub(super) fn dock_shown(&self, side: Side) -> bool {
-        !self.toolbar_focused() && self.dock_open(side) && self.dock_top(side).is_some()
+        if self.toolbar_focused() {
+            return false;
+        }
+        let panels = self.dock_open(side) && self.dock_top(side).is_some();
+        // The note of the dock stands even when the panels beside it are closed.
+        panels || (side == Side::Right && self.docked_note_index().is_some())
     }
 
     pub(super) fn dock_top(&self, side: Side) -> Option<usize> {
@@ -656,15 +661,18 @@ impl Workspace {
 
     // Keep saved row indices for hit testing, even when some rows do not draw.
     fn dock_heights(&self, side: Side, window: &Window) -> Vec<(usize, f32)> {
+        // A closed dock draws its note, and nothing else.
+        let open = self.dock_open(side);
         let (rows, weights): (Vec<_>, Vec<_>) = self
             .docks
             .groups(side)
             .iter()
             .enumerate()
-            .filter(|(_, group)| self.shown_panel(group).is_some())
+            .filter(|(_, group)| open && self.shown_panel(group).is_some())
             .map(|(row, group)| (row, group.height))
             .unzip();
-        let height = groups::centre_height(window);
+        let total = groups::centre_height(window);
+        let height = (total - self.note_dock_height(side, window)).max(0.);
         let heights = if rows.len() == 1 { vec![height] } else { groups::weighted_heights(&weights, height) };
         rows.into_iter().zip(heights).collect()
     }
@@ -711,6 +719,11 @@ impl Workspace {
         let color = theme(cx).border;
         let mut dock = div().size_full().flex().flex_col().overflow_hidden();
         let mut previous = None;
+        let note = self.note_dock_row(side, window, cx);
+        let at_note = note.is_some();
+        if let Some(row) = note {
+            dock = dock.child(row);
+        }
         for (row, height) in self.dock_heights(side, window) {
             let Some(group) = self.docks.groups(side).get(row) else { continue };
             let body = div()
@@ -731,7 +744,7 @@ impl Workspace {
                         .flex_col()
                         .flex_none()
                         .h(px(height))
-                        .when(previous.is_some(), |group| {
+                        .when(previous.is_some() || at_note, |group| {
                             group.child(
                                 div()
                                     .flex_none()

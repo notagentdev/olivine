@@ -49,6 +49,7 @@ commands! {
     NewNote, "file:new-note", "New note", Some("secondary-n");
     NewWhiteboard, "file:new-whiteboard", "New whiteboard", Some("secondary-shift-n");
     ImportNotes, "file:import-notes", "Import notes…", None;
+    DockNote, "view:dock-note", "Dock this note beside the document", None;
     CreateBase, "bases:create", "Bases: Create new base", None;
     InsertBase, "bases:insert", "Bases: Insert new base", None;
     AddBaseView, "bases:add-view", "Bases: Add view", None;

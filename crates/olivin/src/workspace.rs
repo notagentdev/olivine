@@ -58,6 +58,8 @@ mod composer;
 mod counts;
 #[path = "daily.rs"]
 mod daily;
+#[path = "dock_note.rs"]
+mod dock_note;
 #[path = "drawn.rs"]
 pub(crate) mod drawn;
 #[path = "empty_tab.rs"]
@@ -700,6 +702,10 @@ pub struct Workspace {
     tables: folds::Folds,
     /// The search panel, while it stands in for the file tree.
     search: Option<Entity<SearchPanel>>,
+    /// The note of the dock beside the document: one of the note tabs, never a copy.
+    dock_note: Option<Entity<Editor>>,
+    /// The group whose empty tab took the place of the note of the dock, when one was made.
+    dock_note_empty: Option<GroupId>,
     /// Whether the sidebar was last told a whiteboard is open.
     board_open: bool,
     /// Watching stops when this is dropped, with the workspace.
@@ -968,6 +974,8 @@ impl Workspace {
             toolbar: Default::default(),
             git: git::State::new(cx),
             search: None,
+            dock_note: None,
+            dock_note_empty: None,
             board_open: false,
             _live: live,
             window: window.window_handle(),
@@ -1312,6 +1320,10 @@ impl Workspace {
     }
 
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // Showing the note of the dock in the document empties the dock.
+        if self.is_docked_index(index) {
+            self.release_dock();
+        }
         let Some(tab) = self.tabs.get(index).filter(|_| self.tab_available(index)) else { return };
         let group = tab.group;
         let local = self.tab_indexes(group).position(|candidate| candidate == index);
@@ -1325,6 +1337,11 @@ impl Workspace {
     }
 
     fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // A closed note cannot stand in the dock any more.
+        if self.is_docked_index(index) {
+            self.dock_note = None;
+            self.dock_note_empty = None;
+        }
         let Some(tab) = self.tabs.get(index) else { return };
         if let Target::Panel(panel) = tab.target {
             return self.close_panel_tab(index, panel, window, cx);
@@ -1930,17 +1947,20 @@ impl Workspace {
 
     /// Giving a panel the tab focus does not change the note it describes.
     fn panel_note_index(&self) -> Option<usize> {
-        let active = self.active?;
-        match self.tabs.get(active)?.kind {
-            TabKind::Note(_) => Some(active),
-            TabKind::Panel(_) => self
-                .tabs
-                .iter()
-                .enumerate()
-                .filter(|(_, tab)| matches!(tab.kind, TabKind::Note(_)))
-                .min_by_key(|(index, tab)| (!self.tab_is_shown(*index, tab), index.abs_diff(active)))
-                .map(|(index, _)| index),
-            _ => None,
+        let active = self.active;
+        match active.and_then(|index| self.tabs.get(index)).map(|tab| &tab.kind) {
+            Some(TabKind::Note(_)) => active,
+            Some(TabKind::Panel(_)) => {
+                let near = active.unwrap_or_default();
+                self.tabs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, tab)| matches!(tab.kind, TabKind::Note(_)))
+                    .min_by_key(|(index, tab)| (!self.tab_is_shown(*index, tab), index.abs_diff(near)))
+                    .map(|(index, _)| index)
+            }
+            // A document without a note of its own still tells the panels about the note of the dock.
+            _ => self.docked_note_index(),
         }
     }
 
@@ -1951,8 +1971,12 @@ impl Workspace {
     fn jump_from_panel(&mut self, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.panel_note_index() else { return };
         let Some(Tab { kind: TabKind::Note(view), .. }) = self.tabs.get(index) else { return };
+        let view = view.clone();
         view.update(cx, |view, cx| view.move_to(offset, cx));
-        if self.active != Some(index) {
+        if self.is_docked_index(index) {
+            // The note of the dock scrolls where it stands, without leaving the dock.
+            window.focus(&view.focus_handle(cx));
+        } else if self.active != Some(index) {
             self.activate(index, window, cx);
         } else {
             self.focus_active(window, cx);
@@ -4507,6 +4531,7 @@ impl Workspace {
     fn render_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = theme(cx).clone();
         self.tab_drag.begin_frame();
+        self.forget_missing_dock_note();
         if self.panel_shown(PanelKind::Search) {
             self.ensure_search(window, cx);
         }
@@ -4605,6 +4630,7 @@ impl Workspace {
             this.create_canvas(None, "Untitled", window, cx);
         }))
         .on_action(cx.listener(|this, _: &keys::ImportNotes, window, cx| this.import_notes(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::DockNote, window, cx| this.dock_note(window, cx)))
         .on_action(cx.listener(|this, _: &keys::CloseTab, window, cx| {
             if let Some(index) = this.active {
                 this.close_tab(index, window, cx);

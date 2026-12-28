@@ -113,6 +113,8 @@ mod commands_tests;
 #[cfg(test)]
 mod composer_tests;
 #[cfg(test)]
+mod dock_note_tests;
+#[cfg(test)]
 mod empty_tab_tests;
 #[cfg(test)]
 mod file_actions_tests;
