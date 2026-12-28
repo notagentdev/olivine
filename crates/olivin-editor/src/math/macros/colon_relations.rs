@@ -23,6 +23,8 @@ const RELATIONS: &[(&str, &str)] = &[
     ("Eqqcolon", "=::"),
     ("simcolon", "∼:"),
     ("Simcolon", "∼::"),
+    ("ordinarycolon", ":"),
+    ("vcentercolon", "∶"),
 ];
 
 /// The TeX that a `mathtools` colon relation stands for, or `None` for every other name.
@@ -40,7 +42,9 @@ mod tests {
         for &(name, _) in RELATIONS {
             assert!(replacement(name).is_some(), "{name} is missing");
         }
-        for other in ["colon", "Colon", "sim", "approx", "coloneqql", "Eqqcolonx", "dblrando"] {
+        for other in
+            ["colon", "Colon", "sim", "approx", "coloneqql", "Eqqcolonx", "dblrando", "MTThinColon", "vcentcolon"]
+        {
             assert_eq!(replacement(other), None, "{other}");
         }
     }
@@ -74,6 +78,12 @@ mod tests {
         // The spaces after a control word are TeX's own, so the relation follows `a` directly.
         assert_eq!(macros.expand(r"a\coloneqq b").as_deref(), Ok("a≔b"));
         assert_eq!(macros.expand(r"\colonsim b").as_deref(), Ok(":∼b"));
+        assert_eq!(macros.expand(r"a\ordinarycolon b").as_deref(), Ok("a:b"));
+        assert_eq!(macros.expand(r"a\vcentercolon b").as_deref(), Ok("a∶b"));
+        assert_eq!(macros.expand(r"\vcentercolonx").as_deref(), Ok(r"\vcentercolonx"));
+        assert_eq!(macros.expand(r"\renewcommand{\vcentercolon}{y}\vcentercolon").as_deref(), Ok("y"));
+        assert_eq!(macros.expand(r"\ordinarycolonx").as_deref(), Ok(r"\ordinarycolonx"));
+        assert_eq!(macros.expand(r"\renewcommand{\ordinarycolon}{x}\ordinarycolon").as_deref(), Ok("x"));
         assert_eq!(macros.expand(r"\renewcommand{\coloneqq}{\mathrel{:=}}\coloneqq").as_deref(), Ok(r"\mathrel{:=}"));
     }
 }

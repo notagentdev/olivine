@@ -263,6 +263,22 @@ mod tests {
     }
 
     #[test]
+    fn upright_greek_uses_the_roman_glyphs_not_italic_variants() {
+        let font = latex_rust::MathFont::stix_two_math().expect("the bundled math font");
+        for (command, character) in [("upalpha", 'α'), ("Upgamma", 'Γ'), ("upvarepsilon", 'ε')] {
+            assert!(font.glyph(character).is_ok(), "{command}: missing {character}");
+            let render = |source: &str| {
+                let mut macros = Macros::default();
+                let source = macros.expand(source).expect("macro expansion");
+                typeset(&Recipe { source: source.into(), display: true }).expect("rendering").svg
+            };
+            let upright = render(&format!(r"\{command}"));
+            assert_eq!(upright, render(&format!(r"\mathrm{{{character}}}")), "{command}");
+            assert_ne!(upright, render(&format!(r"\mathit{{{character}}}")), "{command}");
+        }
+    }
+
+    #[test]
     fn supplemental_symbols_respect_control_words_and_user_definitions() {
         let mut macros = Macros::default();
         assert_eq!(macros.expand(r"\upalpha x\upalphaX\Upomega").unwrap(), r"\mathrm{α}x\upalphaX\mathrm{Ω}");
