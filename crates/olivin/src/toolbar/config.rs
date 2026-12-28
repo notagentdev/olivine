@@ -5,6 +5,8 @@ use std::collections::BTreeSet;
 
 pub const FONT: [&str; 5] = ["#D83931", "#DE7802", "#245BDB", "#6425D0", "#646A73"];
 pub const BACKGROUND: [&str; 5] = ["#FFB78B8C", "#CDF4698C", "#A0CCF68C", "#F0A7D88C", "#ADEFEF8C"];
+/// How many of the last prompts the writing assistant keeps for reuse.
+pub const RECENT: usize = 10;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,6 +22,62 @@ pub struct Config {
     pub background: String,
     pub fonts: [String; 5],
     pub backgrounds: [String; 5],
+    #[serde(default)]
+    pub ai: Ai,
+}
+/// The optional writing assistant: off until the user turns it on and agrees to
+/// send the selection to a service.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ai {
+    pub enabled: bool,
+    pub consent: bool,
+    pub format: String,
+    pub endpoint: String,
+    pub model: String,
+    pub temperature: f32,
+    pub selection_menu: bool,
+    pub recent: Vec<String>,
+    pub templates: Vec<Template>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Template {
+    pub name: String,
+    pub prompt: String,
+}
+impl Template {
+    pub fn new(name: &str, prompt: &str) -> Self {
+        Self { name: name.into(), prompt: prompt.into() }
+    }
+}
+impl Default for Ai {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            consent: false,
+            format: "OpenAI".into(),
+            endpoint: String::new(),
+            model: String::new(),
+            temperature: 0.2,
+            selection_menu: true,
+            recent: Vec::new(),
+            templates: vec![
+                Template::new("Copy edit", "Rewrite the selection so a busy reader understands it in one read."),
+                Template::new(
+                    "Notes",
+                    "Turn the selection into notes: a heading, then a bullet list of the decisions it makes.",
+                ),
+                Template::new("Explain", "Explain this passage of {{note}} for someone new to the subject."),
+            ],
+        }
+    }
+}
+impl Ai {
+    /// True only when the user turned the assistant on and agreed to the request.
+    pub fn on(&self) -> bool {
+        self.enabled && self.consent
+    }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -143,6 +201,7 @@ impl Default for Config {
             background: "#d3f8b6".into(),
             fonts: FONT.map(String::from),
             backgrounds: BACKGROUND.map(String::from),
+            ai: Ai::default(),
         }
     }
 }
@@ -169,6 +228,14 @@ impl Config {
         config.valid().then_some(config)
     }
     pub fn valid(&self) -> bool {
+        if super::ai::Format::of(&self.ai.format).is_none()
+            || !self.ai.temperature.is_finite()
+            || !(0.0..=2.0).contains(&self.ai.temperature)
+            || !(self.ai.endpoint.trim().is_empty() || super::ai::endpoint_url(self.ai.endpoint.trim()).is_ok())
+            || self.ai.templates.iter().any(|t| t.name.trim().is_empty())
+        {
+            return false;
+        }
         let mut ids = BTreeSet::new();
         if !self.custom.iter().all(|r| r.valid() && ids.insert(&r.button.id)) {
             return false;

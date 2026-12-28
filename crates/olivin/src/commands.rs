@@ -50,6 +50,9 @@ commands! {
     NewWhiteboard, "file:new-whiteboard", "New whiteboard", Some("secondary-shift-n");
     ImportNotes, "file:import-notes", "Import notes…", None;
     DockNote, "view:dock-note", "Dock this note beside the document", None;
+    AiAssistant, "ai:assistant", "AI writing assistant…", None;
+    AiImprove, "ai:improve", "AI: Improve the selection", Some("secondary-shift-space");
+    AiTest, "ai:test", "AI: Test the connection", None;
     CreateBase, "bases:create", "Bases: Create new base", None;
     InsertBase, "bases:insert", "Bases: Insert new base", None;
     AddBaseView, "bases:add-view", "Bases: Add view", None;

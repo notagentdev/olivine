@@ -573,6 +573,7 @@ impl Workspace {
             || self.layouts.picker.is_some()
             || self.property_rename.dialog.is_some()
             || self.spelling.dialog.is_some()
+            || self.toolbar.assistant.dialog.is_some()
             || self.slides.is_some()
             || self.note_menu.is_some()
             || self.graph_menu.is_some()

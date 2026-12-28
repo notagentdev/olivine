@@ -26,6 +26,12 @@ use crate::ui_tests::{
 use crate::workspace::Workspace;
 
 #[cfg(test)]
+#[path = "toolbar/ai_tests.rs"]
+mod ai_tests;
+#[cfg(test)]
+#[path = "toolbar/assistant_tests.rs"]
+mod assistant_tests;
+#[cfg(test)]
 #[path = "toolbar/dialogs_tests.rs"]
 mod dialogs_tests;
 #[cfg(test)]

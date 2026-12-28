@@ -110,6 +110,9 @@ impl Workspace {
                 let context = if selected { range } else { line(editor.text(), range.start) };
                 let mut items = context_tools(editor.text().get(context).unwrap_or_default(), selected);
                 items.push(Button::new("toolbar:link", IconName::Link));
+                if this.toolbar.config.ai.selection_menu {
+                    items.push(super::ai::menu());
+                }
                 items.extend(super::super::drawn::menu_items(editor));
                 this.toolbar.menu = Some(Menu::new(group, event.position, items, None));
                 cx.notify();

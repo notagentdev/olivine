@@ -5,7 +5,7 @@ use crate::workspace::toolbar::{self, Bar, Button, Config, Recipe};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-const PAGES: [&str; 6] = ["General", "Appearance", "Colours", "Layout", "Commands", "Import / Export"];
+const PAGES: [&str; 7] = ["General", "Appearance", "Colours", "Layout", "Commands", "AI", "Import / Export"];
 const TARGETS: [&str; 3] = ["Top", "Following", "Fixed"];
 const PRESETS: [(&str, &str, &str, u8); 5] = [
     ("Light", "#F5F8FA", "#4A5568", 18),
@@ -68,6 +68,12 @@ impl Page {
             "Fill",
             "Ink",
             "Colour",
+            "Endpoint",
+            "Model",
+            "Temperature",
+            "Key",
+            "Template name",
+            "Template prompt",
         ]
         .into_iter()
         .map(|name| {
@@ -438,6 +444,7 @@ impl SettingsView {
             "Colours" => result.push(Item::Custom(self.toolbar_colours(cx).into_any_element())),
             "Layout" => result.push(Item::Custom(self.toolbar_layout(cx).into_any_element())),
             "Commands" => result.push(Item::Custom(self.toolbar_commands(cx).into_any_element())),
+            "AI" => result.push(Item::Custom(self.toolbar_ai(cx).into_any_element())),
             _ => result.push(Item::Custom(self.toolbar_transfer(cx).into_any_element())),
         }
         result
@@ -617,6 +624,166 @@ impl SettingsView {
                 },
                 cx,
             ));
+        }
+        body
+    }
+    fn toolbar_ai(&self, cx: &mut Context<Self>) -> Div {
+        let ai = &self.toolbar.config.ai;
+        let endpoint = if ai.endpoint.trim().is_empty() { "not set".to_owned() } else { ai.endpoint.trim().to_owned() };
+        let model = if ai.model.trim().is_empty() {
+            "the default of the format".to_owned()
+        } else {
+            ai.model.trim().to_owned()
+        };
+        let mut body = column()
+            .child("The writing assistant is optional and starts off. Nothing leaves this computer until it is on and you agree to send the selection.")
+            .child(button_group(vec![
+                self.toolbar_button("ai-enabled", "Writing assistant", ai.enabled, |p, _| {
+                    p.config.ai.enabled = !p.config.ai.enabled;
+                }, cx),
+                self.toolbar_button("ai-selection-menu", "AI tools in the right-click menu", ai.selection_menu, |p, _| {
+                    p.config.ai.selection_menu = !p.config.ai.selection_menu;
+                }, cx),
+            ]))
+            .child(button_group(vec![self.toolbar_button(
+                "ai-consent",
+                "I agree to send the selection to the service",
+                ai.consent,
+                |p, _| p.config.ai.consent = !p.config.ai.consent,
+                cx,
+            )]))
+            .child("Service")
+            .child(button_group(
+                toolbar::ai::FORMATS
+                    .into_iter()
+                    .map(|name| {
+                        self.toolbar_button(
+                            &format!("ai-format-{name}"),
+                            name,
+                            name.eq_ignore_ascii_case(&ai.format),
+                            move |p, _| p.config.ai.format = name.to_owned(),
+                            cx,
+                        )
+                    })
+                    .collect(),
+            ))
+            .child(format!("Endpoint: {endpoint}"))
+            .child(format!("Model: {model}"))
+            .child(format!("Temperature: {}", ai.temperature))
+            .child(self.toolbar_field("Endpoint", "Endpoint", cx))
+            .child(self.toolbar_field("Model", "Model", cx))
+            .child(self.toolbar_field("Temperature", "Temperature", cx))
+            .child(button_group(vec![self.toolbar_button(
+                "ai-service",
+                "Save the service",
+                false,
+                |p, cx| {
+                    let endpoint = p.value("Endpoint", cx).trim().to_owned();
+                    let model = p.value("Model", cx).trim().to_owned();
+                    let temperature = p.value("Temperature", cx).trim().to_owned();
+                    let temperature = if temperature.is_empty() {
+                        0.2
+                    } else {
+                        let Ok(value) = temperature.parse::<f32>() else {
+                            p.message = "The temperature must be a number from 0 to 2".into();
+                            return;
+                        };
+                        value
+                    };
+                    if !(0.0..=2.0).contains(&temperature) {
+                        p.message = "The temperature must be a number from 0 to 2".into();
+                        return;
+                    }
+                    if !endpoint.is_empty()
+                        && let Err(error) = toolbar::ai::endpoint_url(&endpoint)
+                    {
+                        // The message is ours, so it repeats no part of what was typed.
+                        p.message = error;
+                        return;
+                    }
+                    p.config.ai.endpoint = endpoint;
+                    p.config.ai.model = model;
+                    p.config.ai.temperature = temperature;
+                    p.message = "The service is saved".into();
+                },
+                cx,
+            )]))
+            .child("The key is kept in the system credential store, never in the settings file.")
+            .child(self.toolbar_field("Key", "Key", cx))
+            .child(button_group(vec![
+                self.toolbar_button("ai-key", "Save the key", false, |p, cx| {
+                    let endpoint = p.config.ai.endpoint.trim().to_owned();
+                    if endpoint.is_empty() {
+                        p.message = "Save the endpoint of the service first".into();
+                        return;
+                    }
+                    let key = p.value("Key", cx);
+                    match toolbar::ai::write_key(&endpoint, &key) {
+                        Ok(()) => p.message = "The key is in the system credential store".into(),
+                        Err(error) => p.message = error,
+                    }
+                }, cx),
+                self.toolbar_button("ai-key-clear", "Forget the key", false, |p, _| {
+                    let endpoint = p.config.ai.endpoint.trim().to_owned();
+                    if endpoint.is_empty() {
+                        p.message = "Save the endpoint of the service first".into();
+                        return;
+                    }
+                    match toolbar::ai::clear_key(&endpoint) {
+                        Ok(()) => p.message = "The key is forgotten".into(),
+                        Err(error) => p.message = error,
+                    }
+                }, cx),
+            ]))
+            .child("Ask the assistant to test the service from its dialog, or with the command AI: Test the connection.")
+            .child("Templates");
+        for (index, template) in ai.templates.iter().enumerate() {
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().child(format!("{}: {}", template.name, template.prompt)))
+                    .child(self.toolbar_button(
+                        &format!("ai-template-remove-{index}"),
+                        "Remove",
+                        false,
+                        move |p, _| {
+                            if index < p.config.ai.templates.len() {
+                                p.config.ai.templates.remove(index);
+                            }
+                        },
+                        cx,
+                    )),
+            );
+        }
+        body = body
+            .child(self.toolbar_field("Template name", "Name", cx))
+            .child(self.toolbar_field("Template prompt", "Prompt", cx))
+            .child(button_group(vec![self.toolbar_button(
+                "ai-template-add",
+                "Add template",
+                false,
+                |p, cx| {
+                    let name = p.value("Template name", cx).trim().to_owned();
+                    let prompt = p.value("Template prompt", cx).trim().to_owned();
+                    if name.is_empty() || prompt.is_empty() {
+                        p.message = "Name the template and write its prompt".into();
+                        return;
+                    }
+                    p.config.ai.templates.push(toolbar::Template::new(&name, &prompt));
+                    p.message = "The template is added".into();
+                },
+                cx,
+            )]));
+        if !ai.recent.is_empty() {
+            body = body.child("Recent prompts");
+            for (index, prompt) in ai.recent.iter().enumerate() {
+                body = body.child(
+                    named(div().text_size(olivin_ui::FONT_UI_SMALLER), format!("settings-toolbar-ai-recent-{index}"))
+                        .child(prompt.clone()),
+                );
+            }
         }
         body
     }

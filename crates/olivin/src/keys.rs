@@ -112,6 +112,7 @@ pub(crate) fn menus() -> Vec<Menu> {
                 "graph:toggle-mode",
                 "app:toggle-links-panel",
                 "view:dock-note",
+                "ai:assistant",
                 "app:toggle-theme",
                 "workspace:stacked-tabs",
                 "editor:toggle-source",

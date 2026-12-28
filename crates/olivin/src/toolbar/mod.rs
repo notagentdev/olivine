@@ -1,4 +1,6 @@
 //! The editing toolbar and commands shared by its three placements.
+pub(crate) mod ai;
+pub(crate) mod assistant;
 mod config;
 #[cfg(test)]
 mod config_tests;
@@ -18,6 +20,7 @@ pub(super) struct State {
     pub note: bool,
     workspace: bool,
     pub dialog: Option<dialogs::Dialog>,
+    pub assistant: assistant::Assistant,
     menu: Option<surface::Menu>,
     areas: Rc<std::cell::RefCell<HashMap<GroupId, gpui::Bounds<Pixels>>>>,
     revealed: bool,
@@ -51,6 +54,9 @@ impl Workspace {
     }
     pub(super) fn toolbar_key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        if self.assistant_key(event, window, cx) {
+            return;
+        }
         if self.toolbar.dialog.is_some() && key.key == "enter" && key.modifiers.secondary() {
             self.submit_toolbar(window, cx);
         } else if key.key == "escape" && self.settings_view.is_none() {
@@ -153,7 +159,9 @@ impl Workspace {
     }
     fn toolbar_run(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.toolbar.menu = None;
-        if let Some(recipe) = self.toolbar.config.custom.iter().find(|r| r.button.id == id)
+        if ai::action_of_id(id).is_some() {
+            self.assistant_action(id, window, cx);
+        } else if let Some(recipe) = self.toolbar.config.custom.iter().find(|r| r.button.id == id)
             && let Some(view) = self.toolbar_editor()
         {
             view.update(cx, |editor, cx| recipe.run(editor, cx));
