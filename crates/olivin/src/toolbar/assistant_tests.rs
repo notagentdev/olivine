@@ -251,6 +251,44 @@ fn an_endpoint_that_carries_a_password_is_refused_in_the_dialog(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn retry_clears_the_previous_answer_while_waiting(cx: &mut TestAppContext) {
+    let (setup, _offline, cx) =
+        open(cx, "one", configured(true, true), vec![Ok("first".to_owned()), Ok("second".to_owned())]);
+    press(cx, "secondary-a");
+    press(cx, "secondary-shift-space");
+    click_on(cx, "assistant-send");
+    assert!(ready(&setup, cx));
+    let workspace = setup.workspace.clone();
+    cx.update(|window, app| {
+        workspace.update(app, |workspace, cx| {
+            workspace.assistant_retry(window, cx);
+            assert!(!workspace.assistant_state_for_test().unwrap().1, "old answer must not remain visible");
+        });
+    });
+    repaint(cx);
+    assert!(ready(&setup, cx));
+    click_on(cx, "assistant-replace");
+    assert_eq!(text(cx, &setup.workspace).as_deref(), Some("second"));
+}
+
+#[gpui::test]
+fn a_late_reply_cannot_repopulate_a_reopened_dialog(cx: &mut TestAppContext) {
+    let (setup, _offline, cx) = open(cx, "one", configured(true, true), vec![Ok("first".to_owned())]);
+    press(cx, "secondary-a");
+    press(cx, "secondary-shift-space");
+    click_on(cx, "assistant-send");
+    let generation = setup.workspace.read_with(cx, |workspace, _| workspace.assistant_generation_for_test());
+    click_on(cx, "assistant-cancel");
+    press(cx, "secondary-a");
+    press(cx, "secondary-shift-space");
+    bounds(cx, "assistant");
+    setup.workspace.update(cx, |workspace, cx| workspace.assistant_reply_for_test(generation, "late", cx));
+    repaint(cx);
+    assert!(!ready(&setup, cx), "a reply from the dismissed dialog must be ignored");
+    assert_eq!(text(cx, &setup.workspace).as_deref(), Some("one"));
+}
+
+#[gpui::test]
 fn the_answer_replaces_the_selected_text(cx: &mut TestAppContext) {
     let (setup, offline, cx) = open(cx, "one two", configured(true, true), vec![Ok("ONE TWO".to_owned())]);
     press(cx, "secondary-a");

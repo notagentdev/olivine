@@ -79,6 +79,26 @@ fn merging_a_layout_updates_matching_buttons_and_preserves_dividers(cx: &mut Tes
 }
 
 #[gpui::test]
+fn imported_settings_cannot_grant_service_consent(cx: &mut TestAppContext) {
+    let mut config = crate::workspace::toolbar::Config::default();
+    config.ai.enabled = true;
+    config.ai.consent = false;
+    config.ai.endpoint = "https://writing.example.com/v1".into();
+    let imported_ai = {
+        let mut ai = config.ai.clone();
+        ai.consent = true;
+        ai
+    };
+    let (setup, cx) = setup_from(cx, &[], &[], Some(json!({ "editing_toolbar": config })));
+    open_settings(cx, &setup);
+    section(cx, "editing-toolbar");
+    toolbar_click(cx, "Import / Export");
+    toolbar_input(cx, "JSON", &json!({"ai": imported_ai}).to_string());
+    toolbar_click(cx, "merge");
+    assert_eq!(saved(&setup)["editing_toolbar"]["ai"]["consent"], false);
+}
+
+#[gpui::test]
 fn export_copies_only_the_selected_sections(cx: &mut TestAppContext) {
     let (setup, cx) = setup(cx, &[], &[]);
     open_settings(cx, &setup);
@@ -232,7 +252,10 @@ fn stale_model_lookup_is_discarded_after_service_or_consent_changes(cx: &mut Tes
         toolbar_click(cx, action);
         view.update(cx, |view, _| view.finish_model_lookup_for_test(version));
         assert!(!view.read_with(cx, |view, _| view.has_model_choices_for_test()), "{action}");
-        if action != "ai-format-Ollama" {
+        if action == "ai-format-Ollama" {
+            assert_eq!(saved(&setup)["editing_toolbar"]["ai"]["consent"], false);
+            toolbar_click(cx, "ai-consent");
+        } else {
             toolbar_click(cx, action);
         }
     }
@@ -241,6 +264,7 @@ fn stale_model_lookup_is_discarded_after_service_or_consent_changes(cx: &mut Tes
     toolbar_click(cx, "ai-service");
     view.update(cx, |view, _| view.finish_model_lookup_for_test(version));
     assert!(!view.read_with(cx, |view, _| view.has_model_choices_for_test()));
+    assert_eq!(saved(&setup)["editing_toolbar"]["ai"]["consent"], false);
 }
 
 #[gpui::test]

@@ -228,7 +228,9 @@ impl Workspace {
         let generation = self.toolbar.assistant.generation;
         self.toolbar.assistant.busy = true;
         if let Some(dialog) = self.toolbar.assistant.dialog.as_mut() {
-            // The canvas belongs to the answer of one question, not to the next one.
+            // The previous answer and its canvas belong to the previous request.
+            dialog.result = None;
+            dialog.text.clear();
             dialog.canvas = None;
             dialog.status = "Asking the service for an answer…".to_owned();
             dialog.failed = false;
@@ -869,6 +871,14 @@ impl Workspace {
     /// so that the dialog can be seen turning it away.
     pub(crate) fn assistant_endpoint_for_test(&mut self, endpoint: &str) {
         self.toolbar.config.ai.endpoint = endpoint.to_owned();
+    }
+
+    pub(crate) fn assistant_generation_for_test(&self) -> u64 {
+        self.toolbar.assistant.generation
+    }
+
+    pub(crate) fn assistant_reply_for_test(&mut self, generation: u64, reply: &str, cx: &mut Context<Self>) {
+        self.assistant_reply(generation, Ok(reply.to_owned()), cx);
     }
 
     /// The status line of the open dialog, and whether it holds an answer.

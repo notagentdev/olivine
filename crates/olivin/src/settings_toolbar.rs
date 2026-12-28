@@ -422,6 +422,8 @@ impl Page {
             }
         }
         let mut config = Config::parse(next)?;
+        // Importing settings is not agreement to send data to a service.
+        config.ai.consent = self.config.ai.consent;
         if single_layout {
             let layout = std::mem::replace(&mut config.layout, self.config.layout.clone());
             self.config = config;
@@ -463,8 +465,12 @@ impl SettingsView {
                 let old = this.toolbar.config.clone();
                 this.toolbar.message.clear();
                 change(&mut this.toolbar, cx);
-                let ai = &this.toolbar.config.ai;
-                if !ai.on() || old.ai.format != ai.format || old.ai.endpoint != ai.endpoint {
+                let service_changed = old.ai.format != this.toolbar.config.ai.format
+                    || old.ai.endpoint != this.toolbar.config.ai.endpoint;
+                if service_changed {
+                    this.toolbar.config.ai.consent = false;
+                }
+                if service_changed || !this.toolbar.config.ai.on() {
                     this.toolbar.models.reset();
                 }
                 if old != this.toolbar.config {
