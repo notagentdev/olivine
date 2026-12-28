@@ -88,7 +88,7 @@ pub(crate) enum Problem {
     NotCopied(VaultPath),
     /// A custom Base would be rewritten: a Base is only ever copied.
     RewriteOfBase(VaultPath),
-    /// Two steps name one and the same file, ignoring ASCII case.
+    /// Two steps name one and the same file, ignoring differences in case or Unicode normalization.
     Alias(VaultPath),
 }
 
@@ -203,7 +203,7 @@ pub(crate) fn prepare(request: &Request<'_>) -> Result<Prepared, Problem> {
             return Err(Problem::Symlink(link.clone()));
         }
     }
-    let mut destinations: Vec<String> = Vec::new();
+    let mut destinations = std::collections::BTreeSet::new();
     for (from, to) in &copies {
         if kind(request, from)? != Kind::File {
             return Err(Problem::NotAFile(from.clone()));
@@ -220,10 +220,9 @@ pub(crate) fn prepare(request: &Request<'_>) -> Result<Prepared, Problem> {
         if kind(request, to)? != Kind::Missing {
             return Err(Problem::Overwrite(to.clone()));
         }
-        if named(&destinations, to) {
+        if !destinations.insert(name_key(to.as_str())) {
             return Err(Problem::Alias(to.clone()));
         }
-        destinations.push(to.as_str().to_ascii_lowercase());
     }
     for path in request.bases.iter().chain(request.backups.iter()) {
         if !copies.iter().any(|(from, _)| from == path) {
@@ -246,10 +245,9 @@ pub(crate) fn prepare(request: &Request<'_>) -> Result<Prepared, Problem> {
         if request.bases.contains(&to) {
             return Err(Problem::RewriteOfBase(to.clone()));
         }
-        if named(&destinations, &to) {
+        if !destinations.insert(name_key(to.as_str())) {
             return Err(Problem::Alias(to.clone()));
         }
-        destinations.push(to.as_str().to_ascii_lowercase());
         tasks.push(Task::Rewrite { to, expected: document.text.clone(), text });
     }
     Ok(Prepared { stamp: request.stamp.to_owned(), tasks })
@@ -276,10 +274,11 @@ fn under(path: &VaultPath, folder: &VaultPath) -> bool {
         || path.as_str().strip_prefix(folder.as_str()).is_some_and(|rest| rest.starts_with('/'))
 }
 
-/// One of `destinations` is `candidate`, ignoring ASCII case: a file system that ignores case would see one file.
-fn named(destinations: &[String], candidate: &VaultPath) -> bool {
-    let lower = candidate.as_str().to_ascii_lowercase();
-    destinations.contains(&lower)
+/// Compare names conservatively across vaults that sync between file systems.
+/// Only the lookup key changes. Reads and copies keep the original spelling.
+pub(super) fn name_key(name: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    name.nfc().flat_map(char::to_lowercase).nfc().collect()
 }
 
 #[cfg(test)]
@@ -488,6 +487,19 @@ mod tests {
         case.also_found("Bases/custom.base", Kind::File);
         case.also_found(kept("Bases/custom.base").as_str(), Kind::Missing);
         assert_eq!(case.prepare().err(), Some(Problem::Alias(kept("Bases/custom.base"))));
+    }
+
+    #[test]
+    fn equivalent_unicode_base_names_stop_the_plan_before_copying() {
+        let mut case = Case::new();
+        let bases = ["Bases/Custom.base", "Bases/Café.base", "Bases/Cafe\u{301}.base"];
+        for base in bases.iter().skip(1) {
+            case.bases.push(path(base));
+            case.also_found(base, Kind::File);
+            case.also_found(kept(base).as_str(), Kind::Missing);
+        }
+        case.plan = plan(&bases, &["Notes/Note.md"]);
+        assert_eq!(case.prepare().err(), Some(Problem::Alias(kept("Bases/Cafe\u{301}.base"))));
     }
 
     #[test]

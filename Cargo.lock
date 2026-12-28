@@ -5661,6 +5661,7 @@ dependencies = [
  "spellbook",
  "tempfile",
  "tokio",
+ "unicode-normalization",
  "unicode-segmentation",
  "usvg",
  "winresource",

@@ -30,7 +30,7 @@ use olivin_core::VaultPath;
 use olivin_vault::{Vault, VaultError};
 
 use super::task_backup_preview::{Looked, probe};
-use super::task_mdbase_backup::Kind;
+use super::task_mdbase_backup::{Kind, name_key};
 use olivin_tasks::mdbase;
 
 /// The largest file this restore holds in memory. A generated metadata document is far smaller; the bound keeps a
@@ -232,7 +232,7 @@ fn named_once(root: &Path, folder: &VaultPath) -> Result<(), String> {
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        let folded = name.to_lowercase();
+        let folded = name_key(&name);
         if !seen.insert(folded) {
             return Err(format!("TaskNotes: {folder} names {name} more than once, so nothing is put back"));
         }

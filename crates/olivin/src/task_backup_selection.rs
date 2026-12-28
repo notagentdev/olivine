@@ -18,6 +18,7 @@
 //! can show it as it is. Presence, kind and symlinks are not checked here: the preview checks every path the plan
 //! names and [`crate::workspace::task_tab::commands::task_backup_apply`] checks them again before it writes.
 
+use super::task_mdbase_backup::name_key;
 use olivin_core::VaultPath;
 use olivin_tasks::mdbase;
 
@@ -28,19 +29,23 @@ use olivin_tasks::mdbase;
 /// `TaskNotes: ` when any line cannot name a file of this vault.
 pub(super) fn selected(text: &str, bases: &[VaultPath]) -> Result<Vec<VaultPath>, String> {
     let mut chosen: Vec<VaultPath> = Vec::new();
+    let mut names = std::collections::BTreeMap::new();
+    let known: std::collections::BTreeSet<_> = bases.iter().map(|base| name_key(base.as_str())).collect();
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() {
             continue;
         }
-        let path = one(line, bases)?;
-        if chosen.contains(&path) {
-            continue;
+        let path = one(line)?;
+        let key = name_key(path.as_str());
+        if known.contains(&key) {
+            return Err(format!("TaskNotes: {path} is a custom Base, which the upgrade copies aside already"));
         }
-        if let Some(earlier) = chosen.iter().find(|held| held.as_str().eq_ignore_ascii_case(path.as_str())) {
-            return Err(format!(
-                "TaskNotes: {earlier} and {path} are one file spelled in two cases, so choose one of them"
-            ));
+        if let Some(earlier) = names.insert(key, path.clone()) {
+            if path == earlier {
+                continue;
+            }
+            return Err(format!("TaskNotes: {earlier} and {path} may name the same file. Choose one spelling."));
         }
         chosen.push(path);
     }
@@ -48,7 +53,7 @@ pub(super) fn selected(text: &str, bases: &[VaultPath]) -> Result<Vec<VaultPath>
 }
 
 /// One line of the editor as a path of this vault, or the reason it is not one.
-fn one(line: &str, bases: &[VaultPath]) -> Result<VaultPath, String> {
+fn one(line: &str) -> Result<VaultPath, String> {
     if line.starts_with('/') || line.starts_with('\\') {
         return Err(format!(
             "TaskNotes: {line} starts at the root of the computer, not inside this vault, so write a path like Tasks/a.md"
@@ -91,9 +96,6 @@ fn one(line: &str, bases: &[VaultPath]) -> Result<VaultPath, String> {
             "TaskNotes: {} is the metadata file, which the upgrade copies aside already",
             mdbase::CONFIG
         ));
-    }
-    if bases.iter().any(|base| base.as_str().eq_ignore_ascii_case(path.as_str())) {
-        return Err(format!("TaskNotes: {path} is a custom Base, which the upgrade copies aside already"));
     }
     if inside(&path, mdbase::BACKUPS) {
         return Err(format!(
@@ -210,7 +212,16 @@ mod tests {
     #[test]
     fn two_cases_of_one_file_are_refused() {
         let reason = refused("Tasks/a.md\nTasks/A.md");
-        assert!(reason.contains("spelled in two cases"), "{reason}");
+        assert!(reason.contains("may name the same file"), "{reason}");
+    }
+
+    #[test]
+    fn equivalent_unicode_paths_are_refused_without_changing_original_names() {
+        let decomposed = "Notes/Cafe\u{301}.md";
+        assert!(refused(&format!("Notes/CAFÉ.md\n{decomposed}")).contains("same file"));
+        assert!(selected("Cafe\u{301}.base", &[path("Café.base")]).is_err());
+        assert_eq!(selected(decomposed, &[]).unwrap(), [path(decomposed)]);
+        assert_eq!(selected("Cafe.md\nCafé.md", &[]).unwrap().len(), 2);
     }
 
     #[test]
