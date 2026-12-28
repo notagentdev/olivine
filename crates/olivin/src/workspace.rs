@@ -3348,6 +3348,11 @@ impl Workspace {
     fn settings_event(&mut self, event: &SettingsEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             SettingsEvent::Close => return self.close_settings(window, cx),
+            SettingsEvent::ReviewTaskNotesFiles => {
+                self.close_settings(window, cx);
+                self.preview_task_type(window, cx);
+                return;
+            }
             SettingsEvent::ViewRecovery => return self.open_recovery(window, cx),
             SettingsEvent::ClearRecovery => return self.clear_snapshots(cx),
             SettingsEvent::GitInit => return self.run_git(git::Run::Init, cx),

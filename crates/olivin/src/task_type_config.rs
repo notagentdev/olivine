@@ -24,10 +24,6 @@ use olivin_vault::Vault;
 /// is refused instead of loaded.
 const MAX_BYTES: u64 = 1024 * 1024;
 
-/// The version field of the type files written from the specification, beside the plugin's legacy [`mdbase::Keys`]
-/// field.
-const SPEC_VERSION: &str = "spec_version";
-
 /// `mdbase.yaml` as it is on disk, or `None` when the vault has no such file.
 ///
 /// Every other reason the file cannot be used as the ground of a generated type is an error, worded as the rest
@@ -63,43 +59,18 @@ pub(super) fn read(vault: &Vault) -> Result<Option<String>, String> {
 /// The text of a settings file this build may write a type beside.
 fn accept(text: &str) -> Result<(), String> {
     let properties = mdbase::properties(text).ok_or_else(|| reason("is not one YAML mapping"))?;
-    let spec = declared(text, &properties, SPEC_VERSION)?;
-    let legacy = declared(text, &properties, mdbase::Keys::default().version.as_str())?;
-    if let (Some(spec), Some(legacy)) = (&spec, &legacy)
-        && canonical(spec) != canonical(legacy)
-    {
-        return Err(reason(&format!("declares {SPEC_VERSION} {spec} and version {legacy}, which disagree")));
+    let Some(version) = mdbase::version(text, &mdbase::Keys::default()) else {
+        return if properties.contains_key("version") || properties.contains_key("spec_version") {
+            Err(reason("has version fields that are not a version or disagree"))
+        } else {
+            Err(reason("names no version"))
+        };
+    };
+    if version == mdbase::CURRENT {
+        Ok(())
+    } else {
+        Err(reason(&format!("is version {version}, not {}", mdbase::CURRENT)))
     }
-    match spec.or(legacy) {
-        Some(version) => same(&version),
-        None => Err(reason("names no version")),
-    }
-}
-
-/// The version under `key`, when the mapping has the field: a field that is present but is not a scalar is
-/// refused, since reading it as absent would turn a malformed file into a missing one.
-fn declared(text: &str, properties: &mdbase::Properties, key: &str) -> Result<Option<String>, String> {
-    if !properties.contains_key(key) {
-        return Ok(None);
-    }
-    match mdbase::version(text, &mdbase::Keys::new(key)) {
-        Some(version) => Ok(Some(version)),
-        None => Err(reason(&format!("has a {key} that is not a version"))),
-    }
-}
-
-/// `version` is the version this build writes, or the reason it is not.
-fn same(version: &str) -> Result<(), String> {
-    if canonical(version) == canonical(mdbase::CURRENT) {
-        return Ok(());
-    }
-    Err(reason(&format!("is version {version}, not {}", mdbase::CURRENT)))
-}
-
-/// `0.3.0` and `0.3` name the same version: the patch of a specification version does not matter to a type file.
-fn canonical(version: &str) -> &str {
-    let version = version.trim();
-    version.strip_suffix(".0").unwrap_or(version)
 }
 
 /// Why the settings file is not usable, as one sentence.

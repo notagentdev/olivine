@@ -66,6 +66,22 @@ fn a_collection_with_status_passes() {
 }
 
 #[test]
+fn generated_unversioned_and_conflicting_schemas_are_reported_consistently() {
+    let index = Index::default();
+    let generated = "spec_version: \"0.3.0\"\n";
+    assert_eq!(Schema::of(Some(generated)), Schema::Present);
+    assert_eq!(Schema::of(Some("settings: {}\n")), Schema::Present);
+    assert_eq!(Schema::of(Some("version: '0.3'\nspec_version: '0.3.0'\n")), Schema::Present);
+    let conflict = "version: '0.2'\nspec_version: '0.3.0'\n";
+    assert_eq!(Schema::of(Some(conflict)), Schema::InvalidVersion);
+    assert_eq!(
+        check(&index, Some(conflict)).summary(),
+        "TaskNotes: no task notes detected · mdbase.yaml version fields are invalid or disagree, left as it is"
+    );
+    assert_eq!(Schema::of(Some("spec_version: []\n")), Schema::InvalidVersion);
+}
+
+#[test]
 fn an_absent_or_broken_schema_and_an_empty_setting_are_reported() {
     assert_eq!(Schema::of(None), Schema::Absent);
     assert_eq!(Schema::of(Some("")), Schema::Present);

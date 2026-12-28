@@ -95,6 +95,46 @@ fn task_note_fields_save_without_overwriting_task_search(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn type_preview_preference_clicks_preserve_other_settings(cx: &mut TestAppContext) {
+    let (setup, cx) = setup_from(
+        cx,
+        &[],
+        &[],
+        Some(json!({"task_notes":{"generate_mdbase_types":false,"tag":"work"},"tasks":{"filter":"#keep"}})),
+    );
+    open_settings(cx, &setup);
+    scroll_settings(cx, "settings-sections", -400.);
+    section(cx, "task-notes");
+    let id = "tasks-generate_mdbase_types";
+    reveal(cx, id);
+    for value in [true, false] {
+        click_on(cx, id);
+        assert_eq!(saved(&setup)["task_notes"]["generate_mdbase_types"], value);
+        assert_eq!(saved(&setup)["task_notes"]["tag"], "work");
+        assert_eq!(saved(&setup)["tasks"]["filter"], "#keep");
+    }
+}
+
+#[gpui::test]
+fn review_missing_tasknotes_files_is_offered_only_when_enabled(cx: &mut TestAppContext) {
+    let (setup, cx) =
+        setup_from(cx, &[], &[], Some(json!({"task_notes":{"generate_mdbase_types":false,"tag":"keep"}})));
+    open_settings(cx, &setup);
+    scroll_settings(cx, "settings-sections", -400.);
+    section(cx, "task-notes");
+    reveal(cx, "tasks-generate_mdbase_types");
+    assert!(cx.debug_bounds("tasks-review-tasknotes-files").is_none());
+    click_on(cx, "tasks-generate_mdbase_types");
+    assert_eq!(saved(&setup)["task_notes"]["generate_mdbase_types"], true);
+    reveal(cx, "tasks-review-tasknotes-files");
+    assert!(cx.debug_bounds("tasks-review-tasknotes-files").is_some());
+    click_on(cx, "tasks-review-tasknotes-files");
+    crate::ui_tests::bounds(cx, "backup-preflight");
+    assert_eq!(saved(&setup)["task_notes"]["tag"], "keep");
+    assert!(!setup.fixture.root.join("mdbase.yaml").exists());
+}
+
+#[gpui::test]
 fn time_blocks_are_switched_on_and_their_first_visibility_off(cx: &mut TestAppContext) {
     let (setup, cx) = setup(cx, &[], &[]);
     open_settings(cx, &setup);

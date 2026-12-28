@@ -524,9 +524,18 @@ pub(crate) fn load_from(file: &Path) -> Settings {
 
 /// The settings in `file`, or the defaults when the file is missing or broken.
 pub(crate) fn load_with_themes(file: &Path, themes: &ThemeCatalog) -> Settings {
-    let text = std::fs::read_to_string(file).unwrap_or_default();
-    let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-    from_json(&json, themes)
+    match std::fs::read_to_string(file) {
+        Ok(text) => {
+            let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+            from_json(&json, themes)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let mut settings = from_json(&serde_json::Value::Null, themes);
+            settings.task_notes.insert("generate_mdbase_types".into(), true.into());
+            settings
+        }
+        Err(_) => from_json(&serde_json::Value::Null, themes),
+    }
 }
 
 /// Parses settings from a JSON value, filling missing or invalid fields with defaults.
@@ -931,6 +940,43 @@ mod tests {
     fn written(file: &Path, text: &str) {
         std::fs::create_dir_all(file.parent().expect("the file's folder")).expect("the settings folder");
         std::fs::write(file, text).expect("the file is written");
+    }
+
+    #[test]
+    fn task_type_preference_defaults_only_when_settings_are_missing() {
+        let (_dir, file) = temporary();
+        let fresh = load_from(&file);
+        assert_eq!(fresh.task_notes.get("generate_mdbase_types"), Some(&serde_json::Value::Bool(true)));
+        assert!(!file.exists());
+
+        written(&file, r#"{"task_notes":{"tag":"work"}}"#);
+        let legacy = load_from(&file);
+        assert!(!legacy.task_notes.contains_key("generate_mdbase_types"));
+        assert_eq!(legacy.task_notes.get("tag"), Some(&serde_json::json!("work")));
+
+        written(&file, "not json");
+        assert!(!load_from(&file).task_notes.contains_key("generate_mdbase_types"));
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(!load_from(&file).task_notes.contains_key("generate_mdbase_types"));
+    }
+
+    #[test]
+    fn task_type_preference_preserves_choices_and_malformed_values() {
+        let (_dir, file) = temporary();
+        for value in
+            [serde_json::json!(false), serde_json::json!(true), serde_json::json!("yes"), serde_json::Value::Null]
+        {
+            let json = serde_json::json!({"task_notes":{"generate_mdbase_types":value, "tag":"work"}});
+            written(&file, &json.to_string());
+            let settings = load_from(&file);
+            assert_eq!(
+                settings.task_notes.get("generate_mdbase_types"),
+                json["task_notes"].get("generate_mdbase_types")
+            );
+            save_to(&file, &settings).unwrap();
+            assert_eq!(load_from(&file).task_notes, settings.task_notes);
+        }
     }
 
     #[test]

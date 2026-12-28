@@ -121,8 +121,23 @@ impl SettingsView {
             ("timeblocks", "Time blocks in daily notes", false),
             ("timeblocks_shown", "Show time blocks when a calendar opens", true),
             ("http_api", "Local task API (TaskNotes compatible)", false),
+            ("generate_mdbase_types", "Offer mdbase type preview (creation requires confirmation)", false),
         ] {
             items.push(self.task_switch(Feature::TaskNotes, key, title, default, cx));
+        }
+        if self.feature(Feature::TaskNotes).get("generate_mdbase_types").and_then(|v| v.as_bool()).unwrap_or(false) {
+            items.push(Item::row(
+                "review-tasknotes-files",
+                "Review missing TaskNotes files",
+                "Preview before creating any files",
+                self.button(
+                    "tasks-review-tasknotes-files",
+                    "Review…",
+                    false,
+                    |_, _, cx| cx.emit(SettingsEvent::ReviewTaskNotesFiles),
+                    cx,
+                ),
+            ));
         }
         items.push(self.task_dialog(
             "copy-token",

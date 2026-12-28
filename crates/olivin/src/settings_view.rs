@@ -81,6 +81,7 @@ pub fn init(cx: &mut App) {
 /// What the modal tells the workspace.
 pub(crate) enum SettingsEvent {
     Close,
+    ReviewTaskNotesFiles,
     Search(settings::Search),
     EditorMode(Mode),
     EditorOptions(EditorOptions),

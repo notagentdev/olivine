@@ -16,6 +16,8 @@ enum Schema {
     Absent,
     /// `mdbase.yaml` is there but is not one YAML mapping, so it is never rewritten.
     Invalid,
+    /// A declared version is malformed or the version fields disagree.
+    InvalidVersion,
     /// `mdbase.yaml` is one YAML mapping.
     Present,
 }
@@ -25,8 +27,16 @@ impl Schema {
     fn of(text: Option<&str>) -> Self {
         match text {
             None => Self::Absent,
-            Some(text) if mdbase::Config::parse(text).is_none() => Self::Invalid,
-            Some(_) => Self::Present,
+            Some(text) => {
+                let Some(properties) = mdbase::properties(text) else { return Self::Invalid };
+                if (properties.contains_key("version") || properties.contains_key("spec_version"))
+                    && mdbase::version(text, &mdbase::Keys::default()).is_none()
+                {
+                    Self::InvalidVersion
+                } else {
+                    Self::Present
+                }
+            }
         }
     }
 
@@ -35,6 +45,7 @@ impl Schema {
         match self {
             Self::Absent => Some("no mdbase.yaml schema"),
             Self::Invalid => Some("mdbase.yaml is not one YAML mapping, left as it is"),
+            Self::InvalidVersion => Some("mdbase.yaml version fields are invalid or disagree, left as it is"),
             Self::Present => None,
         }
     }
