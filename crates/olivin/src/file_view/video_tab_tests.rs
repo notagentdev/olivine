@@ -2,8 +2,10 @@
 //! shown and the button that opens a movie in the app of the system.
 
 use std::fs;
+use std::time::Duration;
 
 use gpui::{AppContext, Entity, TestAppContext, VisualTestContext, px, size};
+use image::{Rgb, RgbImage, codecs::jpeg::JpegEncoder};
 
 use crate::root::Launch;
 use crate::ui_tests::{Fixture, bounds, click, opening, path, repaint, start, workspace};
@@ -37,6 +39,9 @@ fn avi(kind: &str) -> Vec<u8> {
         bytes.extend_from_slice(id.as_bytes());
         bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
         bytes.extend_from_slice(body);
+        if body.len() % 2 == 1 {
+            bytes.push(0);
+        }
         bytes
     };
     let list = |kind: &str, body: Vec<u8>| {
@@ -54,7 +59,14 @@ fn avi(kind: &str) -> Vec<u8> {
     header.extend_from_slice(&chunk("avih", &avih));
     header.extend_from_slice(&list("strl", streams));
     let header = list("hdrl", header);
-    let movi = list("movi", Vec::new());
+    let mut picture = Vec::new();
+    let image = RgbImage::from_pixel(2, 2, Rgb([120, 40, 20]));
+    JpegEncoder::new_with_quality(&mut picture, 90).encode_image(&image).unwrap();
+    let mut frames = Vec::new();
+    for _ in 0..10 {
+        frames.extend_from_slice(&chunk("00dc", &picture));
+    }
+    let movi = list("movi", frames);
     let body_len = header.len() + movi.len();
     let mut bytes = Vec::new();
     bytes.extend_from_slice(b"RIFF");
@@ -133,6 +145,46 @@ fn a_movie_opens_in_its_tab_and_is_read_again(cx: &mut TestAppContext) {
     assert_eq!(tab.read_with(cx, |view, _| view.fault()), Some(video_tab::CANNOT_SHOW));
     bounds(cx, "file-fault");
     bounds(cx, "file-open");
+}
+
+#[gpui::test]
+fn switching_away_pauses_the_same_movie_without_auto_resume(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    put(&fixture, "movie.avi", &avi("vids"));
+    let (ws, cx) = open(cx, &fixture);
+    show(cx, &ws, "movie.avi");
+    let tab = view(cx, &ws);
+    for _ in 0..20 {
+        cx.executor().advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+        repaint(cx);
+        if tab.read_with(cx, |tab, _| tab.video_for_test()).is_some() {
+            break;
+        }
+    }
+    let player = tab.read_with(cx, |tab, _| tab.video_for_test()).expect("movie").upgrade().expect("live movie");
+    for _ in 0..20 {
+        cx.executor().advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+        repaint(cx);
+        if player.read_with(cx, |player, _| player.current_frame()).is_some() {
+            break;
+        }
+    }
+    assert!(player.read_with(cx, |player, _| player.current_frame()).is_some(), "playable movie loaded");
+    assert_eq!(ws.read_with(cx, |ws, _| ws.active_path_for_test()).as_deref(), Some("movie.avi"));
+    click(cx, "video-play");
+    assert!(player.read_with(cx, |player, _| player.is_playing()));
+    show(cx, &ws, "a.md");
+    assert_eq!(ws.read_with(cx, |ws, _| ws.active_path_for_test()).as_deref(), Some("a.md"));
+    assert!(!player.read_with(cx, |player, _| player.is_playing()));
+    show(cx, &ws, "movie.avi");
+    let returned =
+        view(cx, &ws).read_with(cx, |tab, _| tab.video_for_test()).expect("movie").upgrade().expect("live movie");
+    assert_eq!(returned.entity_id(), player.entity_id());
+    assert!(!player.read_with(cx, |player, _| player.is_playing()));
+    click(cx, "video-play");
+    assert!(player.read_with(cx, |player, _| player.is_playing()));
 }
 
 #[gpui::test]
