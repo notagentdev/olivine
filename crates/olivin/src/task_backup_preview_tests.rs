@@ -326,3 +326,41 @@ fn restoration_waits_for_a_click_and_keeps_the_backup(cx: &mut TestAppContext) {
         assert_eq!(disk(&f, "Tasks.base"), BASE);
     }
 }
+
+#[gpui::test]
+fn the_reviewed_files_are_copied_only_after_confirmation(cx: &mut TestAppContext) {
+    let f = Fixture::new(&[
+        ("a.md", "Body.\n"),
+        ("mdbase.yaml", SCHEMA),
+        ("Templates/Task.md", "Template\n"),
+        ("settings.json", "{}\n"),
+    ]);
+    let (root, cx) = start(cx, &f, opening(&f));
+    let ws = workspace(cx, &root);
+    ws.update_in(cx, |this, window, cx| this.preview_task_mdbase_upgrade(window, cx));
+    repaint(cx);
+    let shown = dialog(cx, &ws).expect("an upgrade preview");
+    crate::ui_tests::click(cx, "task-backup-files");
+    cx.simulate_input("../outside.md");
+    repaint(cx);
+    crate::ui_tests::click(cx, "review-task-files");
+    assert!(cx.read(|app| shown.read(app).pending.is_none()));
+    assert_eq!(disk(&f, "mdbase.yaml"), SCHEMA);
+    crate::ui_tests::click(cx, "task-backup-files");
+    press(cx, "secondary-a");
+    cx.simulate_input("a.md\nTemplates/Task.md\nsettings.json");
+    repaint(cx);
+    crate::ui_tests::click(cx, "review-task-files");
+    let stamp = cx.read(|app| match &shown.read(app).pending {
+        Some(Pending::Upgrade(plan)) => plan.stamp().to_owned(),
+        _ => panic!("missing plan: {}", shown.read(app).status),
+    });
+    assert!(!f.root.join(".tasknotes").exists());
+    crate::ui_tests::click(cx, "confirm-task-upgrade");
+    cx.run_until_parked();
+    repaint(cx);
+    for name in ["a.md", "Templates/Task.md", "settings.json"] {
+        let copy = mdbase::backup_path(&path(name), &stamp).unwrap();
+        assert_eq!(disk(&f, copy.as_str()), disk(&f, name));
+    }
+}

@@ -27,7 +27,7 @@ use olivin_tasks::mdbase;
 
 use crate::workspace::Workspace;
 
-use super::{task_backup_restore, task_mdbase_backup};
+use super::{task_backup_restore, task_backup_selection, task_mdbase_backup};
 
 /// What the caller found at one path the plan names.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -276,11 +276,26 @@ enum Pending {
     Restore(task_backup_restore::Restore),
 }
 
+/// A file list must be previewed again after any edit, including pasted text.
+struct ExtraCopies {
+    files: gpui::Entity<olivin_editor::Editor>,
+    reviewed: String,
+    config: String,
+    bases: Vec<VaultPath>,
+}
+
+impl ExtraCopies {
+    fn changed(&self, cx: &App) -> bool {
+        self.files.read(cx).text() != self.reviewed
+    }
+}
+
 /// The plan is consumed when the user confirms. An unsuccessful attempt requires a fresh preview.
 pub(super) struct BackupPreviewDialog {
     lines: Vec<String>,
     root: std::path::PathBuf,
     pending: Option<Pending>,
+    extra: Option<ExtraCopies>,
     title: &'static str,
     status: String,
     busy: bool,
@@ -297,13 +312,19 @@ impl Focusable for BackupPreviewDialog {
 }
 
 impl BackupPreviewDialog {
-    fn new(preview: Preflight, root: std::path::PathBuf, cx: &mut Context<Self>) -> Self {
+    fn new(preview: Preflight, config: Option<String>, root: std::path::PathBuf, cx: &mut Context<Self>) -> Self {
         let lines = preview.lines();
         let pending = match preview.outcome {
             Outcome::Ready(plan) => Some(Pending::Upgrade(plan)),
             _ => None,
         };
+        let extra = config.filter(|_| pending.is_some()).map(|config| {
+            let files = cx.new(|cx| olivin_editor::Editor::new(String::new(), cx));
+            cx.observe(&files, |_, _, cx| cx.notify()).detach();
+            ExtraCopies { files, reviewed: String::new(), config, bases: preview.bases }
+        });
         Self {
+            extra,
             title: "TaskNotes metadata upgrade",
             lines,
             root,
@@ -345,6 +366,7 @@ impl BackupPreviewDialog {
         })
         .detach();
         Self {
+            extra: None,
             title: "Restore TaskNotes metadata",
             lines: Vec::new(),
             root,
@@ -355,8 +377,35 @@ impl BackupPreviewDialog {
         }
     }
 
+    fn review(&mut self, cx: &mut Context<Self>) {
+        let Some(extra) = &mut self.extra else { return };
+        let text = extra.files.read(cx).text().to_owned();
+        self.pending = None;
+        self.lines.clear();
+        let kept = match task_backup_selection::selected(&text, &extra.bases) {
+            Ok(paths) => paths,
+            Err(reason) => {
+                self.status = reason;
+                return cx.notify();
+            }
+        };
+        let stamp = Utc::now().format("%Y-%m-%dT%H%M%S").to_string();
+        let preview = preflight(Some(&extra.config), &extra.bases, &kept, &stamp, &mut |path| probe(&self.root, path));
+        self.lines = preview.lines();
+        self.status.clear();
+        if let Outcome::Ready(plan) = preview.outcome {
+            extra.reviewed = text;
+            self.pending = Some(Pending::Upgrade(plan));
+        }
+        cx.notify();
+    }
+
     fn confirm(&mut self, cx: &mut Context<Self>) {
+        if self.extra.as_ref().is_some_and(|extra| extra.changed(cx)) {
+            return self.review(cx);
+        }
         let Some(plan) = self.pending.take() else { return };
+        self.extra = None;
         let root = self.root.clone();
         self.busy = true;
         let restore = matches!(plan, Pending::Restore(_));
@@ -403,8 +452,10 @@ impl Render for BackupPreviewDialog {
         } else {
             ("confirm-task-upgrade", "Create backups and upgrade metadata")
         };
+        let changed = self.extra.as_ref().is_some_and(|extra| extra.changed(cx));
+        let show_review = self.extra.is_some() && (changed || self.pending.is_none());
         let rows =
-            self.lines.iter().enumerate().map(|(index, line)| {
+            self.lines.iter().filter(|_| !changed || self.pending.is_none()).enumerate().map(|(index, line)| {
                 div().id(index).pb_1().text_xs().text_color(colors.text_muted).child(line.clone())
             });
         div()
@@ -444,8 +495,32 @@ impl Render for BackupPreviewDialog {
                     } else {
                         self.status.clone()
                     }))
+                    .when_some(self.extra.as_ref(), |panel, extra| {
+                        panel
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .pb_1()
+                                    .child("Optional backups · one vault path per line, e.g. Templates/Task.md"),
+                            )
+                            .child(
+                                crate::workspace::base_menus::field("task-backup-files", &extra.files, colors)
+                                    .flex_none()
+                                    .h(px(64.)),
+                            )
+                            .when(show_review, |panel| {
+                                panel.child(
+                                    crate::named(
+                                        div().cursor_pointer().my_1().p_2().rounded_md().bg(colors.surface_hover),
+                                        "review-task-files",
+                                    )
+                                    .child("Review files to back up")
+                                    .on_click(cx.listener(|this, _, _, cx| this.review(cx))),
+                                )
+                            })
+                    })
                     .children(rows)
-                    .when(self.pending.is_some(), |panel| {
+                    .when(self.pending.is_some() && !changed, |panel| {
                         panel.child(
                             div()
                                 .id(button)
@@ -498,7 +573,7 @@ impl Workspace {
         let stamp = Utc::now().format("%Y-%m-%dT%H%M%S").to_string();
         let root = self.session.vault().root().to_path_buf();
         let preview = preflight(config.as_deref(), &bases, &kept, &stamp, &mut |path| probe(&root, path));
-        let view = cx.new(|cx| BackupPreviewDialog::new(preview, root, cx));
+        let view = cx.new(|cx| BackupPreviewDialog::new(preview, config, root, cx));
         self.show_task_dialog(view, window, cx);
     }
 }

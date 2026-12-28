@@ -16,6 +16,8 @@ mod task_backup_apply;
 mod task_backup_preview;
 #[path = "task_backup_restore.rs"]
 mod task_backup_restore;
+#[path = "task_backup_selection.rs"]
+mod task_backup_selection;
 #[path = "task_mdbase.rs"]
 mod task_mdbase;
 #[path = "task_mdbase_backup.rs"]
