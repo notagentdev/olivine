@@ -7,7 +7,8 @@ use gpui::{Bounds, Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext
 
 use crate::root::Launch;
 use crate::ui_tests::{
-    Fixture, active_path, advance, bounds, click, disk, opening, repaint, row_of, start, tabs, text, workspace,
+    Fixture, active_path, advance, bounds, click, disk, opening, repaint, row_of, selector, start, tabs, text,
+    workspace,
 };
 use crate::workspace::Workspace;
 
@@ -572,4 +573,100 @@ fn tree_file_drop_on_a_canvas_adds_a_card_without_moving_the_file(cx: &mut TestA
     keys(cx, "secondary-z");
     assert!(board.read_with(cx, |board, _| board.doc().nodes.is_empty()));
     assert_eq!(disk(&fixture, "b.md"), "B");
+}
+
+#[gpui::test]
+fn a_group_dropped_on_the_right_of_another_takes_its_place(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two"), ("c.md", "three")]);
+    let (ws, cx) = beside(cx, &fixture);
+    let pane = bounds(cx, "group-1-pane");
+
+    drag_tab(cx, "group-0-handle", at(pane, 0.9, 0.5));
+
+    groups(cx, &ws, 0, &[&["a"], &["b", "c"]]);
+    let first = bounds(cx, "group-0-pane");
+    let second = bounds(cx, "group-1-pane");
+    assert!(first.right() <= second.origin.x, "the two groups stand in columns of their own");
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("a.md"));
+}
+
+#[gpui::test]
+fn a_group_dropped_on_the_bottom_of_another_joins_its_column(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two"), ("c.md", "three")]);
+    let (ws, cx) = beside(cx, &fixture);
+    let pane = bounds(cx, "group-1-pane");
+
+    drag_tab(cx, "group-0-handle", at(pane, 0.5, 0.9));
+
+    groups(cx, &ws, 0, &[&["a"], &["b", "c"]]);
+    let upper = bounds(cx, "group-0-pane");
+    let lower = bounds(cx, "group-1-pane");
+    assert!(upper.origin.y < lower.origin.y, "one stands above the other");
+    assert!((f32::from(upper.origin.x) - f32::from(lower.origin.x)).abs() <= 1., "and both start at the same edge");
+}
+
+#[gpui::test]
+fn a_group_drag_marks_where_it_would_land_and_escape_gives_it_up(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two"), ("c.md", "three")]);
+    let (ws, cx) = beside(cx, &fixture);
+    let pane = bounds(cx, "group-1-pane");
+    let right = at(pane, 0.9, 0.5);
+
+    press(cx, "group-0-handle");
+    cx.simulate_mouse_move(right, Some(MouseButton::Left), Modifiers::default());
+    repaint(cx);
+
+    let mark = bounds(cx, "group-drag-zone");
+    let right_edge = pane.origin.x + pane.size.width;
+    assert!(
+        (f32::from(mark.origin.x + mark.size.width) - f32::from(right_edge)).abs() <= 1.,
+        "the mark is the right quarter of the group it would join"
+    );
+    assert!((f32::from(mark.size.width) - f32::from(pane.size.width) * 0.25).abs() <= 1., "a quarter of its width");
+    assert!(cx.debug_bounds(selector("group-drag-chip")).is_some(), "a chip follows the pointer");
+    assert!(cx.debug_bounds(selector("tab-drag-chip")).is_none(), "a whole group is not a tab");
+
+    keys(cx, "escape");
+    cx.simulate_mouse_up(right, MouseButton::Left, Modifiers::default());
+    repaint(cx);
+
+    groups(cx, &ws, 0, &[&["b", "c"], &["a"]]);
+    assert!(cx.debug_bounds(selector("group-drag-zone")).is_none(), "no mark once the drag is given up");
+}
+
+#[gpui::test]
+fn a_group_dropped_on_the_middle_of_another_one_stays_where_it_is(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two"), ("c.md", "three")]);
+    let (ws, cx) = beside(cx, &fixture);
+    let pane = bounds(cx, "group-1-pane");
+
+    drag_tab(cx, "group-0-handle", pane.center());
+
+    groups(cx, &ws, 0, &[&["b", "c"], &["a"]]);
+    assert_eq!(tabs(cx, &ws).len(), 3, "no tab was dropped to open");
+}
+
+#[gpui::test]
+fn a_group_dragged_beside_another_comes_back_from_the_layout_file(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two"), ("c.md", "three")]);
+    let (ws, cx) = beside(cx, &fixture);
+    let pane = bounds(cx, "group-1-pane");
+    drag_tab(cx, "group-0-handle", at(pane, 0.9, 0.5));
+    groups(cx, &ws, 0, &[&["a"], &["b", "c"]]);
+
+    advance(cx, 999);
+    advance(cx, 1);
+
+    let kept: serde_json::Value =
+        serde_json::from_str(&disk(&fixture, LAST)).expect("the layout file holds what the window shows");
+    let current = ws.read_with(cx, |ws, _| ws.layout_for_test());
+    assert_eq!(kept, current);
+    let saved = kept["groups"].as_array().expect("groups in the layout file");
+    assert_eq!(saved[0]["tabs"], serde_json::json!(["a.md"]), "the moved group comes first");
+    assert_eq!(saved[0]["column"], 0);
+    assert_eq!(saved[1]["tabs"], serde_json::json!(["b.md", "c.md"]));
+    assert_eq!(saved[1]["column"], 1);
+
+    let (ws, cx) = open(cx, &fixture, &[]);
+    assert_eq!(ws.read_with(cx, |ws, _| ws.layout_for_test()), kept, "the same groups come back");
 }

@@ -4,8 +4,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Bounds, Context, Div, Entity, IntoElement, KeyDownEvent, Pixels, Point, Window, div, point, prelude::*,
-    px, size,
+    AnyElement, Bounds, Context, Div, Entity, IntoElement, KeyDownEvent, Pixels, Point, Stateful, Window, div, point,
+    prelude::*, px, size,
 };
 use olivin_ui::{RADIUS_S, icon, theme};
 
@@ -89,6 +89,7 @@ fn zone_rect(zone: Zone, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
 #[derive(Clone, Copy)]
 enum Source {
     Tab(usize),
+    Group(GroupId),
     Panel(PanelKind),
     Ribbon(&'static str),
 }
@@ -97,6 +98,8 @@ enum Source {
 enum Aim {
     Strip(GroupId, usize),
     Document(GroupId, Zone, Bounds<Pixels>),
+    /// A whole group dropped beside another one.
+    Group(GroupId, Zone, Bounds<Pixels>),
     Dock(DockDrop, Bounds<Pixels>, bool),
     Ribbon(Option<&'static str>, Bounds<Pixels>),
 }
@@ -118,6 +121,8 @@ pub(super) enum Hit {
 
 type Strips = Rc<RefCell<Vec<(GroupId, Entity<TabBar>, Bounds<Pixels>)>>>;
 type Documents = Rc<RefCell<Vec<(GroupId, Bounds<Pixels>)>>>;
+/// The area each group fills, which a whole group dropped beside another one aims at.
+type Panes = Rc<RefCell<Vec<(GroupId, Bounds<Pixels>)>>>;
 type Hits = Rc<RefCell<Vec<(Hit, Bounds<Pixels>)>>>;
 
 #[derive(Default)]
@@ -127,6 +132,7 @@ pub(crate) struct TabDrag {
     cancelled: bool,
     strips: Strips,
     documents: Documents,
+    panes: Panes,
     hits: Hits,
     work: u64,
 }
@@ -143,6 +149,7 @@ impl TabDrag {
     pub(super) fn begin_frame(&self) {
         self.strips.borrow_mut().clear();
         self.documents.borrow_mut().clear();
+        self.panes.borrow_mut().clear();
         self.hits.borrow_mut().clear();
     }
 
@@ -173,6 +180,25 @@ impl TabDrag {
         })
     }
 
+    /// The area a group fills, for a whole group dragged beside another one.
+    pub(super) fn pane_bounds(&self, group: GroupId, pane: Stateful<Div>) -> Stateful<Div> {
+        let panes = self.panes.clone();
+        pane.on_children_prepainted(move |bounds, _, _| {
+            let mut all = bounds.iter();
+            let Some(first) = all.next() else { return };
+            // The header, the toolbars and the document together fill the pane.
+            let (mut left, mut top) = (first.origin.x, first.origin.y);
+            let (mut right, mut bottom) = (first.right(), first.bottom());
+            for bounds in all {
+                left = left.min(bounds.origin.x);
+                top = top.min(bounds.origin.y);
+                right = right.max(bounds.right());
+                bottom = bottom.max(bounds.bottom());
+            }
+            panes.borrow_mut().push((group, Bounds::new(point(left, top), size(right - left, bottom - top))));
+        })
+    }
+
     pub(super) fn press_panel(&mut self, panel: PanelKind, position: Point<Pixels>) {
         self.press = Some((Source::Panel(panel), position));
         self.cancelled = false;
@@ -180,6 +206,11 @@ impl TabDrag {
 
     pub(super) fn press_ribbon(&mut self, name: &'static str, position: Point<Pixels>) {
         self.press = Some((Source::Ribbon(name), position));
+        self.cancelled = false;
+    }
+
+    pub(super) fn press_group(&mut self, group: GroupId, position: Point<Pixels>) {
+        self.press = Some((Source::Group(group), position));
         self.cancelled = false;
     }
 
@@ -309,6 +340,11 @@ impl Workspace {
 }
 
 impl Workspace {
+    pub(super) fn press_group(&mut self, group: GroupId, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.tab_drag.press_group(group, position);
+        cx.notify();
+    }
+
     pub(super) fn drag_tab(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         if self.tab_drag.drag.is_none() {
             let source = if let Some((source, start)) = self.tab_drag.press {
@@ -332,6 +368,18 @@ impl Workspace {
     fn aim_tab_drag(&mut self, pointer: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(source) = self.tab_drag.drag.as_ref().map(|drag| drag.source) else { return };
         self.tab_drag.work += 1;
+        if let Source::Group(group) = source {
+            // A group moves as one, so no strip shows where a single tab would land.
+            for (_, bar, _) in self.tab_drag.strips.borrow().clone() {
+                bar.update(cx, |bar, cx| bar.set_place(None, cx));
+            }
+            let aim = self.group_aim(group, pointer);
+            if let Some(drag) = self.tab_drag.drag.as_mut() {
+                drag.pointer = pointer;
+                drag.aim = aim;
+            }
+            return;
+        }
         let origin = match source {
             Source::Tab(tab) => self.tabs.get(tab).map(|tab| (tab.group, self.tab_indexes(tab.group).count())),
             _ => None,
@@ -368,6 +416,28 @@ impl Workspace {
             drag.pointer = pointer;
             drag.aim = aim;
         }
+    }
+
+    /// Where a dragged group would land: beside another group, or above or below it in its column.
+    fn group_aim(&self, group: GroupId, pointer: Point<Pixels>) -> Option<Aim> {
+        let column = self.groups.column_of(group);
+        let panes = self.tab_drag.panes.borrow();
+        panes.iter().find_map(|(target, bounds)| {
+            if *target == group {
+                return None;
+            }
+            let zone = zone_of(bounds, pointer)?;
+            if matches!(zone, Zone::Middle) {
+                // The middle of another group takes no group: only its sides do.
+                return None;
+            }
+            // Across a column the group takes that place; in one column only up or down is a move.
+            let row = matches!(zone, Zone::Top | Zone::Bottom);
+            if !row && column.is_some() && column == self.groups.column_of(*target) {
+                return None;
+            }
+            Some(Aim::Group(*target, zone, *bounds))
+        })
     }
 
     pub(super) fn end_tab_drag(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -411,6 +481,11 @@ impl Workspace {
                 self.drop_panel_in_centre(panel, group, None, window, cx);
             }
             (Source::Ribbon(name), Some(Aim::Ribbon(before, _))) => self.move_ribbon(name, before, cx),
+            (Source::Group(id), Some(Aim::Group(target, zone, _))) => {
+                if let Some(direction) = zone.direction() {
+                    self.move_group_beside(id, target, direction, window, cx);
+                }
+            }
             _ => {}
         }
     }
@@ -430,6 +505,15 @@ impl Workspace {
         }
     }
 
+    /// The title of the tab a group shows, for the chip that follows the pointer.
+    fn group_title(&self, group: GroupId) -> String {
+        self.groups
+            .active(group)
+            .and_then(|local| self.tab_index(group, local))
+            .and_then(|index| self.tabs.get(index))
+            .map_or_else(|| "Group".to_owned(), |tab| tab.title())
+    }
+
     pub(super) fn tab_drag_layer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let drag = self.tab_drag.drag.as_ref()?;
         let theme = theme(cx).clone();
@@ -440,6 +524,7 @@ impl Workspace {
                 Some((bounds, line, if line { "panel-drag-place" } else { "panel-drag-zone" }))
             }
             Some(Aim::Ribbon(_, bounds)) => Some((bounds, true, "ribbon-drag-place")),
+            Some(Aim::Group(_, zone, bounds)) => Some((zone_rect(zone, bounds), false, "group-drag-zone")),
             _ => None,
         };
         if let Some((rect, line, selector)) = mark {
@@ -461,11 +546,13 @@ impl Workspace {
                 Target::Panel(panel) => Some(panel),
                 _ => None,
             }),
-            Source::Ribbon(_) => None,
+            Source::Group(_) | Source::Ribbon(_) => None,
         };
         let chip = if let Some(panel) = panel {
             let (image, _, title) = panel.chrome();
             Some((Some(image), title.to_owned(), "panel-drag-chip"))
+        } else if let Source::Group(group) = drag.source {
+            Some((None, self.group_title(group), "group-drag-chip"))
         } else if let Source::Tab(index) = drag.source
             && !matches!(drag.aim, Some(Aim::Strip(..)))
         {

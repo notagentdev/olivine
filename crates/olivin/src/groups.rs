@@ -1,6 +1,7 @@
 //! The workspace's ordered groups. Tabs stay in one list so their views and saves move with them.
 
 use gpui::{Pixels, Point, ScrollHandle, anchored, deferred};
+use olivin_ui::icon;
 
 use super::layouts::GroupLayout;
 use super::note_menu::{menu_item, menu_surface};
@@ -15,6 +16,8 @@ const TAB_MENU_WIDTH: f32 = 240.;
 const STACK_WIDTH: f32 = 360.;
 /// The width of the vertical strip that names one such tab.
 const STACK_STRIP_WIDTH: f32 = 28.;
+/// The width of the grip that moves a whole group.
+const GROUP_HANDLE_WIDTH: f32 = 20.;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub(super) struct GroupId(usize);
@@ -152,6 +155,11 @@ impl Groups {
 
     pub(super) fn position(&self, id: GroupId) -> Option<usize> {
         self.ordered.iter().position(|group| group.id == id)
+    }
+
+    /// The column a group stands in.
+    pub(super) fn column_of(&self, id: GroupId) -> Option<usize> {
+        self.ordered.iter().find(|group| group.id == id).map(|group| group.column)
     }
 
     pub(super) fn active(&self, id: GroupId) -> Option<usize> {
@@ -316,6 +324,124 @@ impl Groups {
         if self.focused == id {
             self.focused = next_id;
         }
+    }
+
+    /// Moves the group `id` beside the group `target`: next to its column, or above or below it in
+    /// the same column. The group keeps its tabs; nothing is merged.
+    pub(super) fn move_beside(&mut self, id: GroupId, target: GroupId, direction: Direction) -> bool {
+        if id == target {
+            return false;
+        }
+        let (Some(column), Some(destination)) = (self.column_of(id), self.column_of(target)) else {
+            return false;
+        };
+        if direction.vertical() {
+            self.move_row(id, target, direction)
+        } else {
+            self.move_column(column, destination, direction)
+        }
+    }
+
+    /// Moves a whole column, with its groups and its share of the width, before or after another.
+    fn move_column(&mut self, from: usize, to: usize, direction: Direction) -> bool {
+        let count = self.columns.len();
+        if from == to || from >= count || count != self.column_count() {
+            return false;
+        }
+        let mut rows: Vec<Vec<Group>> = (0..count).map(|_| Vec::new()).collect();
+        let mut loose = Vec::new();
+        for group in std::mem::take(&mut self.ordered) {
+            match rows.get_mut(group.column) {
+                Some(row) => row.push(group),
+                None => loose.push(group),
+            }
+        }
+        let column = self.columns.remove(from);
+        let row = rows.remove(from);
+        // Where the column lands once it has left its old place.
+        let mut at = to - usize::from(from < to);
+        at += usize::from(direction == Direction::Right);
+        let at = at.min(rows.len());
+        rows.insert(at, row);
+        self.columns.insert(at, column);
+        self.renumber(rows, loose);
+        true
+    }
+
+    /// Moves one group into the column of `target`, above or below it.
+    fn move_row(&mut self, id: GroupId, target: GroupId, direction: Direction) -> bool {
+        let Some(index) = self.position(id) else { return false };
+        let Some(anchor) = self.position(target) else { return false };
+        let step = usize::from(direction == Direction::Down);
+        // Already above or below it: a row that stays where it is needs no frame.
+        if index + step == anchor && self.column_of(id) == self.column_of(target) {
+            return false;
+        }
+        let Some(mut group) = self.detach(id) else { return false };
+        match (self.position(target), self.column_of(target)) {
+            (Some(anchor), Some(column)) => {
+                group.column = column;
+                self.ordered.insert(anchor + step, group);
+                self.even_rows(column);
+                true
+            }
+            _ => {
+                // The target left with the column, which cannot happen; keep the group regardless.
+                self.ordered.push(group);
+                false
+            }
+        }
+    }
+
+    /// How many columns the groups spell out: the count the column vector must have.
+    fn column_count(&self) -> usize {
+        self.ordered.iter().map(|group| group.column + 1).max().unwrap_or(0)
+    }
+
+    /// Takes a group out, closing its column when it was alone there.
+    fn detach(&mut self, id: GroupId) -> Option<Group> {
+        let index = self.position(id)?;
+        let group = self.ordered.remove(index);
+        let column = group.column;
+        if self.column_range(column).is_empty() {
+            if column < self.columns.len() {
+                self.columns.remove(column);
+                for other in self.ordered.iter_mut().filter(|other| other.column > column) {
+                    other.column -= 1;
+                }
+            }
+        } else {
+            self.even_rows(column);
+        }
+        Some(group)
+    }
+
+    /// Gives every group of a column the same share of its height.
+    fn even_rows(&mut self, column: usize) {
+        let range = self.column_range(column);
+        let count = range.len();
+        if count == 0 {
+            return;
+        }
+        let height = 1. / count as f32;
+        if let Some(groups) = self.ordered.get_mut(range) {
+            for group in groups {
+                group.height = height;
+            }
+        }
+    }
+
+    /// Numbers the groups column by column again, after the columns have moved.
+    fn renumber(&mut self, rows: Vec<Vec<Group>>, loose: Vec<Group>) {
+        let mut ordered = Vec::new();
+        for (column, row) in rows.into_iter().enumerate() {
+            for mut group in row {
+                group.column = column;
+                ordered.push(group);
+            }
+        }
+        ordered.extend(loose);
+        self.ordered = ordered;
     }
 
     pub(super) fn focus(&mut self, id: GroupId) {
@@ -718,6 +844,24 @@ impl Workspace {
             self.update_active(window, cx);
             self.layout_changed(cx);
         }
+    }
+
+    /// Puts the group `id` beside the group `target`, across or in its column, and keeps it in view.
+    pub(super) fn move_group_beside(
+        &mut self,
+        id: GroupId,
+        target: GroupId,
+        direction: Direction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.groups.move_beside(id, target, direction) {
+            return;
+        }
+        self.focus_group(id, window, cx);
+        self.refresh_group_bars(cx);
+        self.layout_changed(cx);
+        cx.notify();
     }
 
     pub(super) fn focus_neighbour(&mut self, direction: Direction, window: &mut Window, cx: &mut Context<Self>) {
@@ -1218,7 +1362,7 @@ impl Workspace {
                 // No header carries the chrome's focus, so the pane does.
                 pane.track_focus(&self.chrome)
             })
-            .child(self.view_header(tab, group.id == self.groups.focused, window, cx))
+            .child(self.group_header(tab, group.id, index, window, cx))
             .children(tab.and_then(|tab| match &tab.kind {
                 TabKind::Base(base) if base.current().is_some() => {
                     Some(Self::base_toolbar(base, false, cx).into_any_element())
@@ -1227,7 +1371,55 @@ impl Workspace {
                 _ => None,
             }))
             .child(body);
-        self.group_focus_listener(pane, group.id, cx)
+        self.tab_drag.pane_bounds(group.id, self.group_focus_listener(pane, group.id, cx))
+    }
+
+    /// The header of a group's document, with the grip that moves the whole group in front of it.
+    fn group_header(
+        &self,
+        tab: Option<&Tab>,
+        id: GroupId,
+        index: usize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let header = self.view_header(tab, id == self.groups.focused, window, cx);
+        if !self.groups.is_split() {
+            return header;
+        }
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_shrink_0()
+            .w_full()
+            .child(self.group_handle(id, index, cx))
+            .child(div().flex_1().min_w(px(0.)).child(header))
+            .into_any_element()
+    }
+
+    /// The grip at the left of a group's header: press it and drag to move the whole group.
+    fn group_handle(&self, id: GroupId, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let theme = theme(cx).clone();
+        named(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .h_full()
+                .w(px(GROUP_HANDLE_WIDTH))
+                .text_color(theme.text_faint)
+                .hover(|style| style.text_color(theme.text))
+                .child(icon(IconName::Gripper))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| this.press_group(id, event.position, cx)),
+                ),
+            format!("group-{index}-handle"),
+        )
+        .into_any_element()
     }
 
     /// The body of one tab, whatever kind of tab it is.
