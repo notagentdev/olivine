@@ -10,6 +10,7 @@ pub mod filter;
 
 pub mod ics;
 pub mod line;
+pub mod mdbase;
 pub mod model;
 pub mod notes;
 pub mod query;
