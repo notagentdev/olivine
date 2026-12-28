@@ -121,14 +121,44 @@ pub fn emit(properties: Properties) -> Option<String> {
     Some(format!("{}\n", out.strip_prefix("---\n").unwrap_or(&out).trim_end()))
 }
 
-/// The version of one generated metadata document (X01), whatever the version field's type: `0.2` and `"0.2"`
-/// both read as `0.2`.
+/// The version of one generated metadata document (X01). The default key accepts `spec_version` and the
+/// legacy `version` alias; conflicting or non-scalar aliases return `None`. Known patch-zero versions are
+/// returned in their short form. Custom keys read only the named field.
 pub fn version(text: &str, keys: &Keys) -> Option<String> {
-    let properties = properties(text)?;
-    scalar(properties.get(&keys.version)?)
+    read_version(&properties(text)?, keys).ok().flatten()
+}
+
+fn canonical_version(version: &str) -> &str {
+    match version {
+        "0.2.0" => PREVIOUS,
+        "0.3.0" => CURRENT,
+        other => other,
+    }
+}
+
+fn read_version(properties: &Properties, keys: &Keys) -> Result<Option<String>, String> {
+    let mut found: Option<String> = None;
+    let names = if keys.version == "version" { vec!["version", "spec_version"] } else { vec![keys.version.as_str()] };
+    for name in names {
+        if let Some(value) = properties.get(name) {
+            let raw = scalar(value).ok_or_else(|| format!("invalid {name}: {value}"))?;
+            let normalized = canonical_version(&raw).to_owned();
+            if found.as_ref().is_some_and(|previous| previous != &normalized) {
+                return Err(format!("conflicting version fields: {} and {raw}", found.as_deref().unwrap_or_default()));
+            }
+            found = Some(normalized);
+        }
+    }
+    Ok(found)
 }
 
 fn set_version(properties: &mut Properties, version: &str, keys: &Keys) {
+    if keys.version == "version" && properties.contains_key("spec_version") {
+        properties.insert("spec_version".into(), json!(version));
+        if !properties.contains_key("version") {
+            return;
+        }
+    }
     properties.insert(keys.version.clone(), json!(version));
 }
 
@@ -238,9 +268,8 @@ pub fn upgrade(upgrade: &Upgrade, keys: &Keys) -> Result<Plan, Refusal> {
     for document in &upgrade.documents {
         let mut properties =
             properties(&document.text).ok_or_else(|| Refusal::NotYaml { path: document.path.clone() })?;
-        let found = properties
-            .get(&keys.version)
-            .and_then(scalar)
+        let found = read_version(&properties, keys)
+            .map_err(|version| Refusal::UnknownVersion { path: document.path.clone(), version })?
             .ok_or_else(|| Refusal::MissingVersion { path: document.path.clone() })?;
         if found == CURRENT {
             continue;
@@ -291,7 +320,8 @@ pub enum Recovery {
 /// the texts of [`BACKUPS`]/`<stamp>` together with the path they came from. Any document that does not carry
 /// `target` means the upgrade stopped, and every copy goes back: a half-upgraded collection is not left behind.
 pub fn recover(documents: &[Document], copies: &[Document], target: &str, keys: &Keys) -> Recovery {
-    let stopped = documents.iter().any(|document| version(&document.text, keys).as_deref() != Some(target));
+    let stopped =
+        documents.iter().any(|document| version(&document.text, keys).as_deref() != Some(canonical_version(target)));
     if !stopped {
         return Recovery::Finished;
     }
@@ -387,4 +417,86 @@ fn value(node: &Yaml<'_>) -> Option<Value> {
         ),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+
+    fn document(text: &str) -> Document {
+        Document { path: VaultPath::new("metadata.yaml").unwrap(), text: text.into() }
+    }
+
+    fn plan(text: &str, keys: &Keys) -> Result<Plan, Refusal> {
+        upgrade(&Upgrade { documents: vec![document(text)], stamp: "2026-01-01".into(), ..Upgrade::default() }, keys)
+    }
+
+    #[test]
+    fn accepts_legacy_generated_and_agreeing_versions() {
+        let keys = Keys::default();
+        for (text, expected) in [
+            ("version: 0.2", PREVIOUS),
+            ("version: '0.2.0'", PREVIOUS),
+            ("spec_version: '0.3.0'", CURRENT),
+            ("version: '0.3'\nspec_version: '0.3.0'", CURRENT),
+            ("version: '0.2.0'\nspec_version: '0.2'", PREVIOUS),
+        ] {
+            assert_eq!(version(text, &keys).as_deref(), Some(expected));
+        }
+        assert!(plan("spec_version: '0.3.0'\nfields: {}", &keys).unwrap().is_empty());
+    }
+
+    #[test]
+    fn rejects_invalid_and_conflicting_aliases() {
+        let keys = Keys::default();
+        for text in [
+            "version: '0.2'\nspec_version: '0.3.0'",
+            "version: '0.2'\nspec_version: null",
+            "version: ['0.2']",
+            "spec_version: nonsense",
+            "spec_version: true",
+        ] {
+            assert!(matches!(plan(text, &keys), Err(Refusal::UnknownVersion { .. })), "{text}");
+        }
+        assert!(matches!(plan("fields: {}", &keys), Err(Refusal::MissingVersion { .. })));
+    }
+
+    #[test]
+    fn upgrade_round_trip_preserves_keys_and_aliases() {
+        let keys = Keys::default();
+        for text in [
+            "version: '0.2.0'\nextra:\n  keep: yes",
+            "spec_version: '0.2.0'\nextra:\n  keep: yes",
+            "version: '0.2'\nspec_version: '0.2.0'\nextra:\n  keep: yes",
+        ] {
+            let original = properties(text).unwrap();
+            let result = plan(text, &keys).unwrap();
+            assert_eq!(result.steps.len(), 2);
+            assert!(matches!(result.steps.first(), Some(Step::Copy { .. })));
+            let Some(Step::Write { text: output, .. }) = result.steps.last() else { panic!("missing write") };
+            let rewritten = properties(output).unwrap();
+            assert_eq!(rewritten.get("extra"), original.get("extra"));
+            for name in ["version", "spec_version"] {
+                assert_eq!(rewritten.contains_key(name), original.contains_key(name));
+                if original.contains_key(name) {
+                    assert_eq!(rewritten.get(name), Some(&json!(CURRENT)));
+                }
+            }
+            assert!(plan(output, &keys).unwrap().is_empty());
+            assert_eq!(recover(&[document(output)], &[], "0.3.0", &keys), Recovery::Finished);
+        }
+    }
+
+    #[test]
+    fn custom_version_key_ignores_default_aliases() {
+        let keys = Keys::new("revision");
+        let text = "revision: '0.2.0'\nversion: '0.3'\nspec_version: broken\nother: value";
+        assert_eq!(version(text, &keys).as_deref(), Some(PREVIOUS));
+        let result = plan(text, &keys).unwrap();
+        let Some(Step::Write { text: output, .. }) = result.steps.last() else { panic!("missing write") };
+        let rewritten = properties(output).unwrap();
+        assert_eq!(rewritten.get("revision"), Some(&json!(CURRENT)));
+        assert_eq!(rewritten.get("version"), Some(&json!("0.3")));
+        assert_eq!(rewritten.get("spec_version"), Some(&json!("broken")));
+    }
 }
