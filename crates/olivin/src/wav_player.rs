@@ -1,37 +1,45 @@
-//! Playing a note's PCM WAV file through the default output device.
+//! Playing a note's WAV file through the default output device.
 //!
-//! Only what the recorder writes is read: 16-bit little-endian PCM samples,
-//! one to eight channels, 8_000 to 192_000 samples a second, at most 64 MiB of
-//! samples. Every chunk length is checked against the bytes that are really
-//! there, so a cut file is refused instead of read; the size in the RIFF
-//! header is not trusted. The stream asks for the output device's own sample
-//! format, rate and channel count. The note is resampled by advancing a fixed
-//! point position, and its channels are mixed to the device's channels inside
-//! the callback, which allocates and waits for nothing. Dropping the player
-//! stops the stream.
+//! Little-endian samples are read: 8, 16, 24 and 32 bit PCM, and 32 bit IEEE
+//! floating point, one to eight channels, 8_000 to 192_000 samples a second, at
+//! most 64 MiB of them in the file. Every chunk length is checked against the
+//! bytes that are really there, so a cut file is refused instead of read; the
+//! size in the RIFF header is not trusted, and neither is the frame size the
+//! format chunk claims: it has to be the one the channel count and the sample
+//! width give, or the file is refused as damaged. The stream asks for the
+//! output device's own sample format, rate and channel count. The note is
+//! resampled by advancing a fixed point position, and its channels are mixed to
+//! the device's channels inside the callback, which allocates and waits for
+//! nothing. Dropping the player stops the stream.
 //!
 //! Nothing is asked of the output device until someone plays: opening a file,
 //! seeking in it, pausing it and closing it make no stream, so a note touches
 //! the hardware only when it is heard. The stream is made by the first play,
 //! used again for every pause and resume, and made again after a failure or a
 //! stop, so a device that was not there the first time can still be found. The
-//! samples are decoded once, as 16 bit, and turned into the device's own
-//! samples inside the callback, so the note is held only once.
+//! callback reads compact PCM16 directly and converts other decoded formats
+//! from normalized floating point samples.
 //!
 //! These are the limits, and none of them is silent: a file outside them is
 //! refused with a sentence that says why.
 //!
-//! - Sample width: 16 bits only. 8, 24 and 32 bit samples, and floating point
-//!   ones, are not read.
-//! - Encoding: plain PCM (format tag 1). `WAVE_FORMAT_EXTENSIBLE` and
-//!   compressed files such as ADPCM or MP3 in a WAV container are not read.
+//! - Sample width: 8, 16, 24 and 32 bit PCM, and 32 bit IEEE floating point.
+//!   Eight bit samples are the unsigned ones of the format, 128 being silence;
+//!   the wider ones are signed and two's complement. Twelve, 20 and 64 bit
+//!   samples, and 64 bit floating point ones, are not read.
+//! - Encoding: plain PCM (format tag 1) and IEEE float (format tag 3).
+//!   `WAVE_FORMAT_EXTENSIBLE` and compressed files such as ADPCM or MP3 in a
+//!   WAV container are not read.
+//! - Samples: every sample of every channel in order, no byte left over and no
+//!   frame half written. A floating point file that holds a value that is not
+//!   a finite number is refused, because such a sample would reach the device.
 //! - Channels: one to eight in the file. The device's own count may differ;
 //!   mono is copied to every device channel, many channels are mixed together
 //!   for a mono device, and otherwise channels are picked in order.
 //! - Rate: 8_000 to 192_000 samples a second. The device's rate may differ:
 //!   the note is read at a step that keeps its pitch and its length.
-//! - Size: 64 MiB of samples, about six minutes of stereo at 44.1 kHz, because
-//!   the samples are held decoded in memory while the note plays.
+//! - Size is capped at 64 MiB for both input and decoded samples. PCM16
+//!   retains its original width. Other encodings take four bytes per sample.
 //! - Hardware: a device whose default sample format is not `f32`, `i16`,
 //!   `u16` or `i32` is refused, and so is a machine with no output device;
 //!   both are asked for again by the next play.
@@ -55,35 +63,109 @@ const FMT: &[u8] = b"fmt ";
 /// The chunk that holds the samples themselves.
 const DATA: &[u8] = b"data";
 
-/// The most sample bytes a note may hold: 64 MiB, about six minutes of stereo
-/// at 44.1 kHz.
+/// The most sample bytes a note may hold: 64 MiB, about six minutes of 16 bit
+/// stereo at 44.1 kHz.
 const MAX_DATA: usize = 64 << 20;
+/// Keep long PCM16 recordings playable without doubling their storage.
+const MAX_DECODED: usize = 64 << 20;
 /// The lowest rate of samples a note may hold.
 const MIN_RATE: u32 = 8_000;
 /// The highest rate of samples a note may hold.
 const MAX_RATE: u32 = 192_000;
 /// The most channels a note may hold.
 const MAX_CHANNELS: u16 = 8;
-/// The only sample width that is read.
-const BITS: u16 = 16;
+/// The format tag of plain PCM samples.
+const PCM: u16 = 1;
+/// The format tag of IEEE floating point samples.
+const FLOAT: u16 = 3;
+/// The format tag of `WAVE_FORMAT_EXTENSIBLE`, which names its real format in
+/// an extension of the format chunk.
+const EXTENSIBLE: u16 = 0xFFFE;
+/// Where an unsigned 8 bit sample sits when it is silence.
+const U8_SILENCE: f32 = 128.0;
+/// What the samples of each width are divided by to reach `-1.0` to `1.0`:
+/// full scale for the signed widths and half of it for 8 bit, whose range is
+/// centred on 128 rather than on zero.
+const U8_SCALE: f32 = 128.0;
+const I16_SCALE: f32 = 32_768.0;
+const I24_SCALE: f32 = 8_388_608.0;
+const I32_SCALE: f32 = 2_147_483_648.0;
 /// Samples converted in one pass of the callback, so it needs no allocation.
 const CHUNK: usize = 1024;
 /// A position in the note is fixed point with this many steps per frame, so
 /// resampling keeps its exactness and needs no division per sample.
 const STEP: u64 = 1 << 16;
 
+/// What one sample of a note is, once its format chunk is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sample {
+    /// Eight bits, unsigned, 128 being silence.
+    U8,
+    /// Sixteen bits, signed, two's complement.
+    I16,
+    /// Twenty-four bits, signed, two's complement.
+    I24,
+    /// Thirty-two bits, signed, two's complement.
+    I32,
+    /// Thirty-two bits of IEEE 754 floating point.
+    F32,
+}
+
+impl Sample {
+    /// The bytes one sample takes in the file.
+    fn width(self) -> usize {
+        match self {
+            Sample::U8 => 1,
+            Sample::I16 => 2,
+            Sample::I24 => 3,
+            Sample::I32 | Sample::F32 => 4,
+        }
+    }
+
+    /// The packing that `tag` and `bits` name, when this player reads it.
+    fn of(tag: u16, bits: u16) -> Result<Sample, PlayerError> {
+        match (tag, bits) {
+            (PCM, 8) => Ok(Sample::U8),
+            (PCM, 16) => Ok(Sample::I16),
+            (PCM, 24) => Ok(Sample::I24),
+            (PCM, 32) => Ok(Sample::I32),
+            (FLOAT, 32) => Ok(Sample::F32),
+            (FLOAT, other) => Err(PlayerError::Unsupported(format!(
+                "its samples are {other} bit floating point, and only 32 bit ones are read"
+            ))),
+            (PCM, other) => Err(PlayerError::Unsupported(format!(
+                "its samples are {other} bits wide, and only 8, 16, 24 and 32 bit ones are read"
+            ))),
+            (other, _) => Err(PlayerError::Unsupported(format!(
+                "it is WAV format {other}, and only PCM and 32 bit floating point are read"
+            ))),
+        }
+    }
+}
+
 /// The samples of one note, decoded and ready to be read at any rate.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 struct Wave {
     rate: u32,
     channels: u16,
-    samples: Vec<i16>,
+    /// Every channel of every frame in order, from `-1.0` to `1.0`.
+    samples: Samples,
+}
+
+#[derive(Debug, PartialEq)]
+enum Samples {
+    Pcm16(Vec<i16>),
+    Float(Vec<f32>),
 }
 
 impl Wave {
     /// How many frames, one sample per channel, the note holds.
     fn frames(&self) -> usize {
-        self.samples.len() / usize::from(self.channels.max(1))
+        let count = match &self.samples {
+            Samples::Pcm16(samples) => samples.len(),
+            Samples::Float(samples) => samples.len(),
+        };
+        count / usize::from(self.channels.max(1))
     }
 
     fn duration(&self) -> Duration {
@@ -94,9 +176,9 @@ impl Wave {
     /// wants. A frame or channel that is not there is silence.
     fn sample(&self, frame: usize, channel: usize) -> f32 {
         let at = frame.saturating_mul(usize::from(self.channels)).saturating_add(channel);
-        match self.samples.get(at) {
-            Some(sample) => f32::from(*sample) / 32768.0,
-            None => 0.0,
+        match &self.samples {
+            Samples::Pcm16(samples) => samples.get(at).map_or(0., |&n| f32::from(n) / I16_SCALE),
+            Samples::Float(samples) => samples.get(at).copied().unwrap_or(0.),
         }
     }
 
@@ -161,20 +243,27 @@ fn half(bytes: &[u8], at: usize) -> Option<u16> {
 struct Format {
     rate: u32,
     channels: u16,
+    sample: Sample,
+}
+
+impl Format {
+    /// The bytes one frame, one sample of every channel, takes.
+    fn frame(&self) -> usize {
+        usize::from(self.channels) * self.sample.width()
+    }
 }
 
 fn read_format(body: &[u8]) -> Result<Format, PlayerError> {
     let short = || damaged("the format chunk is too short");
-    let Some(kind) = half(body, 0) else { return Err(short()) };
+    let Some(tag) = half(body, 0) else { return Err(short()) };
     let Some(channels) = half(body, 2) else { return Err(short()) };
     let Some(rate) = word(body, 4) else { return Err(short()) };
+    let Some(align) = half(body, 12) else { return Err(short()) };
     let Some(bits) = half(body, 14) else { return Err(short()) };
-    if kind == 0xFFFE {
+    if tag == EXTENSIBLE {
         return Err(PlayerError::Unsupported("it is WAVE_FORMAT_EXTENSIBLE".to_owned()));
     }
-    if kind != 1 {
-        return Err(PlayerError::Unsupported(format!("it is WAV format {kind}, and only PCM is read")));
-    }
+    let sample = Sample::of(tag, bits)?;
     if channels == 0 || channels > MAX_CHANNELS {
         return Err(PlayerError::Unsupported(format!(
             "it holds {channels} channels, and only one to {MAX_CHANNELS} are read"
@@ -185,15 +274,94 @@ fn read_format(body: &[u8]) -> Result<Format, PlayerError> {
             "its samples are {rate} a second, and only {MIN_RATE} to {MAX_RATE} are read"
         )));
     }
-    if bits != BITS {
-        return Err(PlayerError::Unsupported(format!(
-            "its samples are {bits} bits wide, and only {BITS} bit samples are read"
+    // The frame size is what keeps every channel aligned in the sample chunk.
+    // A file that disagrees with itself would have its channels read from the
+    // wrong bytes, so it is refused rather than guessed at.
+    let frame = usize::from(channels) * sample.width();
+    if usize::from(align) != frame {
+        return Err(damaged(format!(
+            "it says a frame of {channels} channels is {align} bytes, and its samples need {frame}"
         )));
     }
-    Ok(Format { rate, channels })
+    Ok(Format { rate, channels, sample })
 }
 
-/// Read the samples out of the bytes of a PCM WAV file.
+/// Refuse samples that are too much to hold, both as bytes in the file and as
+/// their decoded representation.
+fn check_size(len: usize, width: usize) -> Result<(), PlayerError> {
+    if len > MAX_DATA {
+        return Err(PlayerError::Unsupported(format!(
+            "its samples take {} MiB, and at most {} MiB are read",
+            len >> 20,
+            MAX_DATA >> 20
+        )));
+    }
+    let decoded = if width == 2 { len } else { len / width.max(1) * 4 };
+    if decoded > MAX_DECODED {
+        return Err(PlayerError::Unsupported(format!(
+            "its samples take {} MiB once decoded, and at most {} MiB are held",
+            decoded >> 20,
+            MAX_DECODED >> 20
+        )));
+    }
+    Ok(())
+}
+
+/// Decode once. No temporary floating point buffer is needed for PCM16.
+fn decode(data: &[u8], sample: Sample) -> Result<Samples, PlayerError> {
+    let count = data.len() / sample.width();
+    let mut samples = Vec::new();
+    if !matches!(sample, Sample::I16) {
+        samples.reserve_exact(count);
+    }
+    match sample {
+        Sample::U8 => {
+            samples.extend(data.iter().map(|byte| (f32::from(*byte) - U8_SILENCE) / U8_SCALE));
+        }
+        Sample::I16 => {
+            let mut pcm = Vec::with_capacity(count);
+            pcm.extend(data.as_chunks::<2>().0.iter().copied().map(i16::from_le_bytes));
+            return Ok(Samples::Pcm16(pcm));
+        }
+        Sample::I24 => {
+            samples.extend(
+                data.chunks_exact(3)
+                    .filter_map(|triple| <[u8; 3]>::try_from(triple).ok())
+                    .map(|triple| twenty_four(triple) as f32 / I24_SCALE),
+            );
+        }
+        Sample::I32 => {
+            samples.extend(
+                data.chunks_exact(4)
+                    .filter_map(|quad| <[u8; 4]>::try_from(quad).ok())
+                    .map(|quad| i32::from_le_bytes(quad) as f32 / I32_SCALE),
+            );
+        }
+        Sample::F32 => {
+            for quad in data.chunks_exact(4) {
+                let Ok(quad) = <[u8; 4]>::try_from(quad) else { continue };
+                let value = f32::from_le_bytes(quad);
+                // A sample that is not a number or is infinite would reach the
+                // device as it is and could damage what is listening.
+                if !value.is_finite() {
+                    return Err(damaged("it holds a sample that is not a finite number"));
+                }
+                samples.push(value.clamp(-1., 1.));
+            }
+        }
+    }
+    Ok(Samples::Float(samples))
+}
+
+/// The signed twenty-four bit sample that `bytes` hold, little endian. The top
+/// byte is the sign, so it is the byte the number is extended with.
+fn twenty_four(bytes: [u8; 3]) -> i32 {
+    let [low, middle, high] = bytes;
+    let sign = if high & 0x80 == 0 { 0x00 } else { u8::MAX };
+    i32::from_le_bytes([low, middle, high, sign])
+}
+
+/// Read the samples out of the bytes of a WAV file, whatever width they are.
 fn parse(bytes: &[u8]) -> Result<Wave, PlayerError> {
     if tag(bytes, 0) != Some(RIFF) {
         return Err(PlayerError::NotWav);
@@ -227,14 +395,8 @@ fn parse(bytes: &[u8]) -> Result<Wave, PlayerError> {
     }
     let format = format.ok_or_else(|| damaged("it has no format chunk"))?;
     let data = samples.ok_or_else(|| damaged("it has no samples"))?;
-    if data.len() > MAX_DATA {
-        return Err(PlayerError::Unsupported(format!(
-            "its samples take {} MiB, and at most {} MiB are read",
-            data.len() >> 20,
-            MAX_DATA >> 20
-        )));
-    }
-    let frame = usize::from(format.channels) * 2;
+    check_size(data.len(), format.sample.width())?;
+    let frame = format.frame();
     if data.len() % frame != 0 {
         return Err(damaged(format!(
             "it holds {} bytes of samples, which is not a whole number of {} channel frames",
@@ -242,8 +404,7 @@ fn parse(bytes: &[u8]) -> Result<Wave, PlayerError> {
             format.channels
         )));
     }
-    let samples =
-        data.chunks_exact(2).filter_map(|pair| <[u8; 2]>::try_from(pair).ok().map(i16::from_le_bytes)).collect();
+    let samples = decode(data, format.sample)?;
     Ok(Wave { rate: format.rate, channels: format.channels, samples })
 }
 
@@ -445,9 +606,9 @@ pub(crate) struct Player {
 }
 
 impl Player {
-    /// Open the bytes of a PCM WAV file. No device is asked for here, and none
-    /// is asked for by reading or seeking: the stream is made the first time
-    /// someone plays.
+    /// Open the bytes of a WAV file of PCM or floating point samples. No device
+    /// is asked for here, and none is asked for by reading or seeking: the
+    /// stream is made the first time someone plays.
     pub(crate) fn open(bytes: &[u8]) -> Result<Player, PlayerError> {
         let wave = parse(bytes)?;
         Ok(Player {
@@ -652,8 +813,42 @@ mod tests {
         head
     }
 
-    fn sample_wave(rate: u32, channels: u16, samples: &[i16]) -> Wave {
-        Wave { rate, channels, samples: samples.to_vec() }
+    /// The bytes of 32 bit samples, as a file holds them.
+    fn thirty_two_data(samples: &[i32]) -> Vec<u8> {
+        samples.iter().flat_map(|sample| sample.to_le_bytes()).collect()
+    }
+
+    /// The three little-endian bytes of each 24 bit sample, its top byte kept
+    /// as the sign, as a file holds them.
+    fn twenty_four_data(samples: &[i32]) -> Vec<u8> {
+        samples
+            .iter()
+            .flat_map(|sample| {
+                let bytes = sample.to_le_bytes();
+                [bytes[0], bytes[1], bytes[2]]
+            })
+            .collect()
+    }
+
+    /// The bytes of 32 bit floating point samples, as a file holds them.
+    fn float_data(samples: &[f32]) -> Vec<u8> {
+        samples.iter().flat_map(|sample| sample.to_le_bytes()).collect()
+    }
+
+    /// The same file with the `at` field of its format chunk replaced: what a
+    /// file that contradicts itself holds.
+    fn with_field(bytes: Vec<u8>, at: usize, value: u16) -> Vec<u8> {
+        let mut bytes = bytes;
+        // The header is twelve bytes, the chunk name and its size eight more.
+        let body = 12 + 8 + at;
+        if let Some(field) = bytes.get_mut(body..body + 2) {
+            field.copy_from_slice(&value.to_le_bytes());
+        }
+        bytes
+    }
+
+    fn sample_wave(rate: u32, channels: u16, samples: &[f32]) -> Wave {
+        Wave { rate, channels, samples: Samples::Float(samples.to_vec()) }
     }
 
     /// The note, played by a stream of `rate` and `channels`, such as the one
@@ -721,7 +916,9 @@ mod tests {
     fn a_format_this_player_does_not_read_is_refused() {
         let refused = [
             wav(8_000, 1, 16, 3, &[0]),
-            wav(8_000, 1, 8, 1, &[0]),
+            wav(8_000, 1, 12, 1, &[0]),
+            wav(8_000, 1, 64, 3, &[0]),
+            wav(8_000, 1, 32, 2, &[0]),
             wav(8_000, 0, 16, 1, &[0]),
             wav(0, 1, 16, 1, &[0]),
             wav(8_000, 9, 16, 1, &[0]),
@@ -734,22 +931,138 @@ mod tests {
     }
 
     #[test]
+    fn eight_bit_samples_are_unsigned_around_silence() {
+        let bytes = wav_with(8_000, 1, 8, 1, &[0, 128, 255, 64]);
+        let wave = parse(&bytes).expect("eight bit samples are read");
+        assert_eq!(wave.channels, 1);
+        assert_eq!(wave.frames(), 4);
+        assert_eq!(wave.sample(0, 0), -1.0, "zero is the bottom of the range");
+        assert_eq!(wave.sample(1, 0), 0.0, "128 is silence");
+        assert_eq!(wave.sample(2, 0), 127.0 / 128.0, "255 is just below the top");
+        assert_eq!(wave.sample(3, 0), -0.5);
+    }
+
+    #[test]
+    fn twenty_four_bit_samples_are_sign_extended() {
+        let data = twenty_four_data(&[0, 8_388_607, -8_388_608, -65_536]);
+        let bytes = wav_with(8_000, 1, 24, 1, &data);
+        let wave = parse(&bytes).expect("twenty-four bit samples are read");
+        assert_eq!(wave.frames(), 4);
+        assert_eq!(wave.sample(0, 0), 0.0);
+        assert_eq!(wave.sample(1, 0), 8_388_607.0 / 8_388_608.0);
+        assert_eq!(wave.sample(2, 0), -1.0, "the top bit is the sign");
+        assert_eq!(wave.sample(3, 0), -65_536.0 / 8_388_608.0);
+    }
+
+    #[test]
+    fn thirty_two_bit_samples_are_scaled_by_full_scale() {
+        let data = thirty_two_data(&[0, i32::MAX, i32::MIN, 1 << 30]);
+        let bytes = wav_with(8_000, 1, 32, 1, &data);
+        let wave = parse(&bytes).expect("thirty-two bit samples are read");
+        assert_eq!(wave.frames(), 4);
+        assert_eq!(wave.sample(0, 0), 0.0);
+        assert_eq!(wave.sample(1, 0), 1.0);
+        assert_eq!(wave.sample(2, 0), -1.0);
+        // Signed PCM32 has a full scale of 2^31.
+        assert_eq!(wave.sample(3, 0), 0.5);
+    }
+
+    #[test]
+    fn floating_point_samples_are_read_as_they_are() {
+        let data = float_data(&[0.0, 0.5, -0.25, 1.0, f32::MAX, f32::MIN]);
+        let bytes = wav_with(48_000, 1, 32, 3, &data);
+        let wave = parse(&bytes).expect("floating point samples are read");
+        assert_eq!(wave.rate, 48_000);
+        assert_eq!(wave.frames(), 6);
+        assert_eq!(wave.sample(4, 0), 1.0);
+        assert_eq!(wave.sample(5, 0), -1.0);
+        assert_eq!(wave.sample(0, 0), 0.0);
+        assert_eq!(wave.sample(1, 0), 0.5);
+        assert_eq!(wave.sample(2, 0), -0.25);
+        assert_eq!(wave.sample(3, 0), 1.0);
+    }
+
+    #[test]
+    fn a_sample_that_is_not_a_finite_number_is_refused() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let data = float_data(&[0.5, bad, 0.5]);
+            let bytes = wav_with(8_000, 1, 32, 3, &data);
+            let error = parse(&bytes).expect_err("a sample that is not finite is refused");
+            assert!(matches!(error, PlayerError::Damaged(_)), "{error}");
+            assert!(error.to_string().contains("finite"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_frame_size_that_contradicts_the_samples_is_refused() {
+        // Two 16 bit channels are four bytes, and this file says six.
+        let bytes = with_field(wav(8_000, 2, 16, 1, &[0, 0, 0, 0]), 12, 6);
+        let error = parse(&bytes).expect_err("a frame size that disagrees is refused");
+        assert!(matches!(error, PlayerError::Damaged(_)), "{error}");
+        assert!(error.to_string().contains("frame of 2 channels is 6 bytes"), "{error}");
+    }
+
+    #[test]
+    fn channels_are_read_in_the_order_they_are_interleaved() {
+        let bytes = wav(8_000, 2, 16, 1, &[1000, -1000, 2000, -2000]);
+        let wave = parse(&bytes).expect("stereo frames are read");
+        assert_eq!(wave.frames(), 2);
+        assert_eq!(wave.sample(0, 0), 1000.0 / 32_768.0);
+        assert_eq!(wave.sample(0, 1), -1000.0 / 32_768.0);
+        assert_eq!(wave.sample(1, 0), 2000.0 / 32_768.0);
+        assert_eq!(wave.sample(1, 1), -2000.0 / 32_768.0);
+    }
+
+    #[test]
+    fn samples_that_are_too_much_to_hold_are_refused() {
+        assert!(check_size(MAX_DATA, 4).is_ok(), "64 MiB of 32 bit samples is held");
+        assert!(check_size(16 << 20, 1).is_ok(), "64 MiB decoded is held");
+        let too_long = check_size(MAX_DATA + 1, 4).expect_err("a file over the limit is refused");
+        assert!(matches!(too_long, PlayerError::Unsupported(_)), "{too_long}");
+        assert!(too_long.to_string().contains("64 MiB"), "{too_long}");
+        assert!(check_size(MAX_DATA, 2).is_ok(), "PCM16 retains its original storage size");
+        let too_wide = check_size(MAX_DATA, 3).expect_err("24-bit samples use four bytes each");
+        assert!(too_wide.to_string().contains("once decoded"), "{too_wide}");
+        let just_over = check_size((16 << 20) + 1, 1).expect_err("one byte over the decoded limit is refused");
+        assert!(just_over.to_string().contains("once decoded"), "{just_over}");
+    }
+
+    #[test]
     fn samples_that_are_not_whole_frames_are_refused() {
         let bytes = wav_with(8_000, 2, 16, 1, &[0, 0, 0]);
         let error = parse(&bytes).expect_err("three bytes are not stereo frames");
         assert!(error.to_string().contains("whole number of 2 channel frames"), "{error}");
+        let bytes = wav_with(8_000, 2, 8, 1, &[128, 128, 128]);
+        let error = parse(&bytes).expect_err("three eight bit bytes are not stereo frames");
+        assert!(error.to_string().contains("whole number of 2 channel frames"), "{error}");
+    }
+
+    #[test]
+    fn a_note_of_any_width_reaches_the_device() {
+        // The same 0.5 on the left and -0.5 on the right, at every width.
+        let eight = wav_with(48_000, 2, 8, 1, &[128 + 64, 128 - 64, 128 + 64, 128 - 64]);
+        let twenty_four =
+            wav_with(48_000, 2, 24, 1, &twenty_four_data(&[4_194_304, -4_194_304, 4_194_304, -4_194_304]));
+        let thirty_two = wav_with(48_000, 2, 32, 1, &thirty_two_data(&[1 << 30, -(1 << 30), 1 << 30, -(1 << 30)]));
+        let float = wav_with(48_000, 2, 32, 3, &float_data(&[0.5, -0.5, 0.5, -0.5]));
+        for bytes in [eight, twenty_four, thirty_two, float] {
+            let wave = parse(&bytes).expect("the note is read");
+            let shared = shared_at(wave, 48_000, 2);
+            shared.playing.store(true, Ordering::Relaxed);
+            assert_eq!(fill(&shared, 2), vec![0.5, -0.5, 0.5, -0.5]);
+        }
     }
 
     #[test]
     fn one_channel_of_a_note_reaches_every_channel_of_the_device() {
-        let shared = shared_at(sample_wave(48_000, 1, &[16384, -16384]), 48_000, 2);
+        let shared = shared_at(sample_wave(48_000, 1, &[0.5, -0.5]), 48_000, 2);
         shared.playing.store(true, Ordering::Relaxed);
         assert_eq!(fill(&shared, 2), vec![0.5, 0.5, -0.5, -0.5]);
     }
 
     #[test]
     fn a_stereo_note_mixed_down_to_one_channel_is_the_average_of_the_two() {
-        let shared = shared_at(sample_wave(48_000, 2, &[16384, 0, 16384, 0]), 48_000, 1);
+        let shared = shared_at(sample_wave(48_000, 2, &[0.5, 0.0, 0.5, 0.0]), 48_000, 1);
         shared.playing.store(true, Ordering::Relaxed);
         assert_eq!(fill(&shared, 2), vec![0.25, 0.25]);
     }
@@ -757,7 +1070,7 @@ mod tests {
     #[test]
     fn a_note_plays_at_the_rate_of_the_device() {
         // 8 kHz frames on a 16 kHz device: each device frame is half a note frame.
-        let shared = shared_at(sample_wave(8_000, 1, &[0, 16384]), 16_000, 1);
+        let shared = shared_at(sample_wave(8_000, 1, &[0.0, 0.5]), 16_000, 1);
         shared.playing.store(true, Ordering::Relaxed);
         assert_eq!(fill(&shared, 4), vec![0.0, 0.25, 0.5, 0.5]);
         assert!(!playing(&shared), "the note is over");
@@ -766,7 +1079,7 @@ mod tests {
 
     #[test]
     fn a_note_that_has_played_to_its_end_stays_finished() {
-        let shared = shared_at(sample_wave(8_000, 1, &[16384]), 8_000, 1);
+        let shared = shared_at(sample_wave(8_000, 1, &[0.5]), 8_000, 1);
         shared.playing.store(true, Ordering::Relaxed);
         assert_eq!(fill(&shared, 1), vec![0.5]);
         assert!(finished(&shared));
@@ -778,7 +1091,7 @@ mod tests {
 
     #[test]
     fn a_paused_note_is_silent_and_keeps_its_place() {
-        let shared = shared_at(sample_wave(8_000, 1, &[16384, 16384, 16384, 16384]), 8_000, 1);
+        let shared = shared_at(sample_wave(8_000, 1, &[0.5, 0.5, 0.5, 0.5]), 8_000, 1);
         shared.playing.store(true, Ordering::Relaxed);
         assert_eq!(fill(&shared, 2), vec![0.5, 0.5]);
         shared.playing.store(false, Ordering::Relaxed);
@@ -792,7 +1105,7 @@ mod tests {
 
     #[test]
     fn a_seek_stays_inside_the_note() {
-        let silence = [0i16; 1000];
+        let silence = [0.0f32; 1000];
         let shared = shared_at(sample_wave(1_000, 1, &silence), 1_000, 1);
         shared.seek(Duration::from_millis(500));
         assert_eq!(shared.position(), Duration::from_millis(500));
@@ -807,7 +1120,7 @@ mod tests {
 
     #[test]
     fn a_device_that_fails_tells_what_it_said() {
-        let shared = shared_at(sample_wave(8_000, 1, &[0, 0]), 8_000, 1);
+        let shared = shared_at(sample_wave(8_000, 1, &[0.0, 0.0]), 8_000, 1);
         shared.playing.store(true, Ordering::Relaxed);
         shared.failed("the device went away".to_owned());
         assert_eq!(shared.failure().as_deref(), Some("the device went away"));
