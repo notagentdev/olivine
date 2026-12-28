@@ -30,6 +30,12 @@ pub(super) enum Direction {
     Down,
 }
 
+impl GroupId {
+    /// The group of a tab that is shown in a window of its own (`detached.rs`). No group has this id: the
+    /// strips, the layout and the tab list of the window leave the tab out while its text stays loaded.
+    pub(super) const DETACHED: Self = Self(usize::MAX);
+}
+
 #[cfg(test)]
 impl GroupId {
     pub(super) fn default_for_test() -> Self {
@@ -816,6 +822,13 @@ impl Workspace {
         self.emit_active_tab_event();
     }
 
+    /// Forgets the menu of the tabs of `group`: the tab it belonged to is gone.
+    pub(super) fn forget_tab_menu(&mut self, group: GroupId) {
+        if self.groups.menu.is_some_and(|(shown, _, _)| shown == group) {
+            self.groups.menu = None;
+        }
+    }
+
     pub(super) fn take_group_tab(&mut self, index: usize) -> Tab {
         let tab = self.tabs.remove(index);
         if self.groups.menu.is_some_and(|(group, _, _)| group == tab.group) {
@@ -1422,9 +1435,15 @@ impl Workspace {
     }
 
     /// The body of one tab, whatever kind of tab it is.
-    fn tab_document(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn tab_document(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let tab = self.tabs.get(index)?;
         Some(match &tab.kind {
+            TabKind::Note(view) if tab.detached.is_some() => div()
+                .relative()
+                .size_full()
+                .when_some(self.text_family(), |pane, family| pane.font_family(family))
+                .child(view.clone())
+                .into_any_element(),
             TabKind::Note(view) => self.toolbar_document(tab.group, view, window, cx).into_any_element(),
             TabKind::Canvas(view) => view.clone().into_any_element(),
             TabKind::Base(base) => self.base_document(base, cx),

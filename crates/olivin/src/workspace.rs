@@ -230,6 +230,11 @@ mod close_question;
 mod conflict;
 #[cfg(test)]
 mod conflict_tests;
+#[path = "detached.rs"]
+mod detached;
+#[cfg(test)]
+#[path = "detached_tests.rs"]
+mod detached_tests;
 #[path = "file_actions.rs"]
 pub(crate) mod file_actions;
 #[path = "folds.rs"]
@@ -371,6 +376,7 @@ struct Tab {
     save: SaveState,
     /// Stands in front of the tabs of its group that are not pinned (`pins.rs`).
     pinned: bool,
+    detached: Option<usize>,
     handled_changes: usize,
     linked_scroll: bool,
     /// The texts read for a whiteboard's file cards, so a file is read once.
@@ -407,6 +413,7 @@ impl Tab {
             inline_title: None,
             terminal_title: None,
             kanban_source: None,
+            detached: None,
         }
     }
 
@@ -593,6 +600,7 @@ pub struct Workspace {
     splitter_drag: Option<SplitterDrag>,
     /// The tab being dragged, while one is.
     tab_drag: tab_drag::TabDrag,
+    detached: detached::DetachedTabs,
     /// Whether the links panel is shown.
     links_shown: bool,
     /// The graph's settings: its filters, the term of its search, what it shows
@@ -923,6 +931,7 @@ impl Workspace {
             inline_title: false,
             splitter_drag: None,
             tab_drag: tab_drag::TabDrag::default(),
+            detached: detached::DetachedTabs::default(),
             links_shown: true,
             graph_settings,
             graph_applied: String::new(),
@@ -4557,6 +4566,7 @@ impl Workspace {
     fn render_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = theme(cx).clone();
         self.tab_drag.begin_frame();
+        self.return_detached_tabs(window, cx);
         self.forget_missing_dock_note();
         if self.panel_shown(PanelKind::Search) {
             self.ensure_search(window, cx);
@@ -4689,6 +4699,7 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &keys::CloseAll, window, cx| this.close_many_of_active(Many::All, window, cx)))
         .on_action(cx.listener(|this, _: &keys::ReopenTab, window, cx| this.reopen_closed_tab(window, cx)))
         .on_action(cx.listener(|this, _: &keys::NewTab, window, cx| this.new_tab(this.groups.focused(), window, cx)))
+        .on_action(cx.listener(|this, _: &keys::DetachTab, window, cx| this.detach_active(window, cx)))
         .on_action(cx.listener(|this, _: &keys::CloseVault, _, cx| {
             this.close_vault(cx);
         }))
@@ -4932,7 +4943,7 @@ impl Workspace {
             MouseButton::Left,
             cx.listener(|this, event: &MouseUpEvent, window, cx| this.end_tab_drag(event.position, window, cx)),
         )
-        .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.cancel_tab_drag(cx)))
+        .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, window, cx| this.end_tab_drag_out(window, cx)))
         .capture_key_down(cx.listener(|this, event, _, cx| this.tab_drag_key(event, cx)))
         .children(graph_menu)
         .children(board_menu)

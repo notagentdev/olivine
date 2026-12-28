@@ -444,9 +444,25 @@ impl Workspace {
         self.tab_drag.press = None;
         self.tab_drag.cancelled = false;
         self.aim_tab_drag(position, cx);
+        let outside = !Bounds::new(point(px(0.), px(0.)), window.viewport_size()).contains(&position);
+        self.release_tab_drag(outside, window, cx);
+    }
+
+    /// The button came up outside the window: over the title bar, or off it altogether, where a dragged tab
+    /// is let go into a window of its own (`detached.rs`).
+    pub(super) fn end_tab_drag_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab_drag.press = None;
+        self.tab_drag.cancelled = false;
+        self.release_tab_drag(true, window, cx);
+    }
+
+    fn release_tab_drag(&mut self, outside: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(drag) = self.tab_drag.drag.take() else { return };
         self.tab_drag.end(cx);
-        self.drop_tab_drag(drag, window, cx);
+        match (drag.source, outside) {
+            (Source::Tab(index), true) => self.detach_tab(index, window, cx),
+            _ => self.drop_tab_drag(drag, window, cx),
+        }
         cx.notify();
     }
 
