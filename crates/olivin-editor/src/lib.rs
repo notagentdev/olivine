@@ -69,6 +69,9 @@ mod reading_tests;
 mod renumber_tests;
 #[cfg(test)]
 mod scale_tests;
+pub mod snippet;
+#[cfg(test)]
+mod snippet_tests;
 pub mod suggest;
 #[cfg(test)]
 mod suggest_tests;
@@ -1797,6 +1800,8 @@ impl Render for Editor {
                             highlight: colors.highlight,
                             border: colors.border,
                             hues: colors.palette,
+                            markdown: colors.markdown,
+                            snippets: crate::snippet::look(cx),
                             single_line,
                         };
                         let (mut viewport, scroll) =

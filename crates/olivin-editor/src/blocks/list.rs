@@ -430,7 +430,7 @@ pub(crate) fn paint_dots(dots: &[Pixels], line_height: Pixels, painted: &mut Pai
     for left in dots {
         let y = painted.bounds.top() + (line_height - dot) / 2.;
         let rect = Bounds::new(point(painted.bounds.left() + *left, y), size(dot, dot));
-        painted.window.paint_quad(fill(rect, painted.style.faint).corner_radii(dot / 2.));
+        painted.window.paint_quad(fill(rect, painted.style.markdown.list_bullet).corner_radii(dot / 2.));
     }
 }
 

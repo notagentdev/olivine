@@ -156,6 +156,7 @@ pub fn ensure(cx: &mut App) {
     }
     cx.set_global(Snippets::load(&folder(), None));
     watch_all(cx);
+    push(cx);
 }
 
 /// Reads both folders again, as a save in them or the Reload button asks.
@@ -176,7 +177,7 @@ pub fn reload(cx: &mut App) {
         *snippets = read;
     });
     watch_all(cx);
-    cx.refresh_windows();
+    push(cx);
 }
 
 /// Remembers the vault that is open, whose `.obsidian/snippets` holds snippets
@@ -210,13 +211,20 @@ pub fn set_on(cx: &mut App, file: &str, on: bool) {
             snippet.on = on;
         }
     });
-    cx.refresh_windows();
+    push(cx);
 }
 
 /// The note of a vault drawn with the snippets that are on, under the theme on
 /// screen: what the editor asks for.
 pub fn note(cx: &App) -> Option<Note> {
     cx.try_global::<Snippets>()?.note(olivin_ui::theme(cx))
+}
+
+/// Hands the snippets that are on to the editor: every note of the window draws
+/// its next frame with them.
+pub fn push(cx: &mut App) {
+    let note = note(cx);
+    olivin_editor::snippet::set_look(cx, note);
 }
 
 /// Shows the snippets folder in the file manager of the system.

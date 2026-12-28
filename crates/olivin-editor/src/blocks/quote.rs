@@ -10,7 +10,7 @@ use super::list;
 use super::{Answer, Caret, Click, Drawn, Edit, Keys, Own, Painted, Space, Stage};
 use crate::Editor;
 use crate::display::Piece;
-use crate::inline::{Face, Tone};
+use crate::inline::{Face, MarkdownRole, Tone};
 
 /// How far the text of a level is pushed in from the bar before it.
 pub const INDENT: Pixels = px(16.);
@@ -22,7 +22,7 @@ pub(crate) fn paint_bars(line: &Line, painted: &mut Painted<'_>) {
     for prefix in &line.prefix {
         if matches!(prefix, Prefix::Quote { callout: None, .. }) {
             let bar = Bounds::new(point(x, painted.bounds.top()), size(px(BAR), painted.bounds.size.height));
-            painted.window.paint_quad(fill(bar, painted.style.accent));
+            painted.window.paint_quad(fill(bar, painted.style.markdown.quote_border));
         }
         x += super::prefix_inset(prefix);
     }
@@ -31,7 +31,7 @@ pub(crate) fn paint_bars(line: &Line, painted: &mut Painted<'_>) {
 /// Draws one level of a quote: a bar, the text pushed in, the marker hidden.
 pub fn draw(drawn: &mut Drawn, marker: &Range<usize>, line: &Line, caret: &Caret<'_>, live: bool) {
     if !matches!(line.kind, LineKind::Fence | LineKind::Code) {
-        drawn.faces.push((line.range.clone(), Face::tone(Tone::Muted)));
+        drawn.faces.push((line.range.clone(), Face::tone(Tone::Markdown(MarkdownRole::Quote))));
     }
     drawn.faces.push((marker.clone(), Face::tone(Tone::Faint)));
     if live && !caret.touches(&line.range) {

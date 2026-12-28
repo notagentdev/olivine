@@ -113,7 +113,7 @@ use olivin_markdown::syntax::{Line, LineKind, Prefix, SpanKind, Syntax};
 
 use crate::Mode;
 use crate::display::Piece;
-use crate::inline::{self, Face};
+use crate::inline::{self, Face, MarkdownRole, Tone};
 use crate::layout::Style;
 use crate::{Editor, EditorEvent};
 
@@ -363,7 +363,10 @@ pub(crate) fn draw_with_code(
         }
     }
     match line.kind {
-        LineKind::Heading(_) | LineKind::HeadingUnderline(_) => drawn.faces.push((line.range.clone(), Face::bold())),
+        LineKind::Heading(_) | LineKind::HeadingUnderline(_) => drawn.faces.push((
+            line.range.clone(),
+            Face { bold: true, tone: Tone::Markdown(MarkdownRole::Heading), ..Face::default() },
+        )),
         LineKind::Html if !block => drawn.faces.push((line.range.clone(), Face::mono(inline::Tone::Faint))),
         // In Source mode the characters of a rule are drawn like any other.
         LineKind::Rule if live => rule::draw(&mut drawn, line, caret),

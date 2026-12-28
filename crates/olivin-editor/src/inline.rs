@@ -13,14 +13,14 @@ use std::ops::Range;
 
 use gpui::{Hsla, StrikethroughStyle, TextRun, UnderlineStyle, px};
 use olivin_markdown::syntax::{Line, LineKind, Span, SpanKind, Syntax};
-use olivin_ui::Hue;
+use olivin_ui::{Hue, MarkdownColours};
 
 use crate::blocks::{Caret, Patch, callout, embed};
 use crate::display::Piece;
 use crate::layout::Style;
 
 /// The colour an element is drawn with, from the theme the editor was given.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Tone {
     /// Body text.
     #[default]
@@ -35,7 +35,48 @@ pub enum Tone {
     Invisible,
     /// A colour of the theme's palette: the title and the icon of a callout.
     Hue(Hue),
+    /// A role of Markdown, the `md…` colours of a theme file.
+    Markdown(MarkdownRole),
     Rgb(u32),
+    /// A colour a CSS snippet asks for, with its alpha.
+    Colour(Hsla),
+}
+
+/// A role of Markdown in a theme file, the `md…` colours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkdownRole {
+    /// The text of a heading.
+    Heading,
+    /// A link.
+    Link,
+    /// The address of a link.
+    LinkUrl,
+    /// Inline code.
+    Code,
+    /// The text of a code block that has no language.
+    CodeBlock,
+    /// The text of a quote.
+    Quote,
+    /// A horizontal rule.
+    Hr,
+    /// The dot of a list item.
+    ListBullet,
+}
+
+impl MarkdownRole {
+    /// The colour of this role in `markdown`.
+    pub fn colour(self, markdown: MarkdownColours) -> Hsla {
+        match self {
+            MarkdownRole::Heading => markdown.heading,
+            MarkdownRole::Link => markdown.link,
+            MarkdownRole::LinkUrl => markdown.link_url,
+            MarkdownRole::Code => markdown.code,
+            MarkdownRole::CodeBlock => markdown.code_block,
+            MarkdownRole::Quote => markdown.quote,
+            MarkdownRole::Hr => markdown.hr,
+            MarkdownRole::ListBullet => markdown.list_bullet,
+        }
+    }
 }
 
 impl Tone {
@@ -49,13 +90,15 @@ impl Tone {
             Tone::Error => style.error,
             Tone::Invisible => gpui::transparent_black(),
             Tone::Hue(hue) => style.hue(hue),
+            Tone::Markdown(role) => role.colour(style.markdown),
             Tone::Rgb(rgb) => gpui::rgb(rgb).into(),
+            Tone::Colour(colour) => colour,
         }
     }
 }
 
 /// How the characters of one element are drawn.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Face {
     pub bold: bool,
     pub italic: bool,
@@ -92,6 +135,11 @@ impl Face {
         Self { underline: true, tone: Tone::Accent, ..Self::default() }
     }
 
+    /// A link: underlined, in the `mdLink` colour of the theme.
+    pub fn link() -> Self {
+        Self { underline: true, tone: Tone::Markdown(MarkdownRole::Link), ..Self::default() }
+    }
+
     /// `self` drawn around `inner`: either one makes the text bold, and the
     /// inner colour wins unless it is the body colour.
     pub fn over(self, inner: Self) -> Self {
@@ -112,9 +160,9 @@ impl Face {
             SpanKind::Strong => Self::bold(),
             SpanKind::Emphasis => Self::italic(),
             SpanKind::Strikethrough => Self::struck(),
-            SpanKind::Code => Self::mono(Tone::Body),
+            SpanKind::Code => Self::mono(Tone::Markdown(MarkdownRole::Code)),
             SpanKind::Math => Self::mono(Tone::Muted),
-            SpanKind::Link { .. } | SpanKind::Image { .. } => Self::accent(),
+            SpanKind::Link { .. } | SpanKind::Image { .. } => Self::link(),
             SpanKind::FootnoteRef | SpanKind::Tag => Self::tone(Tone::Accent),
             SpanKind::Comment | SpanKind::BlockId | SpanKind::Markup | SpanKind::Info => Self::tone(Tone::Faint),
             SpanKind::Html => Self::mono(Tone::Faint),
@@ -125,7 +173,34 @@ impl Face {
 
 /// The face of every span of `line`, in source offsets.
 pub fn faces(syntax: &Syntax, line: &Line) -> Vec<(Range<usize>, Face)> {
-    spans(syntax, line).map(|span| (span.range.clone(), Face::of(&span.kind))).collect()
+    let all = spans(syntax, line).collect::<Vec<_>>();
+    let enclosing = elements(&all);
+    all.iter().enumerate().map(|(at, span)| (span.range.clone(), face_at(&all, &enclosing, at))).collect()
+}
+
+/// The face of the span at `at` of `line`, by the order of its spans.
+pub fn face(syntax: &Syntax, line: &Line, at: usize) -> Face {
+    let all = spans(syntax, line).collect::<Vec<_>>();
+    face_at(&all, &elements(&all), at)
+}
+
+/// The face of one span, given the innermost element around each span of the
+/// line.
+fn face_at(all: &[&Span], enclosing: &[Option<usize>], at: usize) -> Face {
+    let Some(span) = all.get(at).copied() else { return Face::default() };
+    let element = enclosing.get(at).copied().flatten().and_then(|at| all.get(at).copied());
+    match element {
+        // A link is drawn as its text, and the address it goes to is drawn too:
+        // the syntax that writes that address wears the colour of an address.
+        Some(element)
+            if matches!(span.kind, SpanKind::Markup)
+                && matches!(element.kind, SpanKind::Link { url: Some(_) })
+                && span.range.start > element.range.start =>
+        {
+            Face::tone(Tone::Markdown(MarkdownRole::LinkUrl))
+        }
+        _ => Face::of(&span.kind),
+    }
 }
 
 /// The patches of every span of `line` that is drawn on a background.
@@ -747,6 +822,19 @@ mod tests {
             highlight: gpui::yellow(),
             border: gpui::black(),
             hues: [gpui::blue(); 8],
+            markdown: olivin_ui::MarkdownColours {
+                heading: gpui::blue(),
+                link: gpui::white(),
+                link_url: gpui::white(),
+                code: gpui::black(),
+                code_block: gpui::black(),
+                code_block_border: gpui::transparent_black(),
+                quote: gpui::red(),
+                quote_border: gpui::blue(),
+                hr: gpui::black(),
+                list_bullet: gpui::green(),
+            },
+            snippets: crate::snippet::Look::default(),
             single_line: false,
         };
         let run = text_run(&style, 3, Face::mono(Tone::Muted));

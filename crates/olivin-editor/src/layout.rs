@@ -19,14 +19,14 @@ use gpui::{
 };
 use olivin_core::Link;
 use olivin_markdown::syntax::{Line, LineKind, Prefix, SpanKind, Syntax, SyntaxCache};
-use olivin_ui::{FONT_UI_SMALLER, Hue, IconName, RADIUS_S, theme};
+use olivin_ui::{FONT_UI_SMALLER, Hue, IconName, MarkdownColours, RADIUS_S, css, theme};
 
 use crate::blocks::{self, Caret, Drawn, Patch, code, list, quote};
 use crate::buffer::Buffer;
 use crate::display::{Display, Piece};
 use crate::inline::{self, Face};
 use crate::math::{self, SpanPicture};
-use crate::{EditorOptions, Mode, pairs};
+use crate::{EditorOptions, Mode, pairs, snippet};
 
 #[path = "fold.rs"]
 pub(crate) mod fold;
@@ -126,6 +126,10 @@ pub struct Style {
     pub border: Hsla,
     /// The eight colours of the theme's palette, in the order of [`Hue::ALL`].
     pub hues: [Hsla; 8],
+    /// Markdown in a note: the roles `md…` of a theme file.
+    pub markdown: MarkdownColours,
+    /// The CSS snippets of the vault, drawn over the theme.
+    pub snippets: snippet::Look,
     /// A one-line input field: no wrapping, no Markdown.
     pub single_line: bool,
 }
@@ -158,6 +162,9 @@ struct Shaped {
     /// The faces and the font size it was shaped with: a face bakes a font and a
     /// colour into the runs, so a line whose faces changed is shaped again.
     faces: Vec<(Range<usize>, Face)>,
+    /// The family the runs were shaped in, when a snippet named one: a family
+    /// bakes into every run, so a line whose family changed is shaped again.
+    family: Option<String>,
     object_widths: Vec<Pixels>,
     font_size: Pixels,
     /// The colours of the runs it was shaped with, so a test can see that a shape
@@ -242,6 +249,9 @@ struct Paragraph {
     details: Option<Rc<crate::html_block::Details>>,
     /// A block of HTML drawn as a page, on its first line.
     page: Option<Rc<crate::html::Page>>,
+    /// What the CSS snippets of the vault say about the line, where they say
+    /// anything: the faces, the box and the hiding of it.
+    look: Option<snippet::LineLook>,
 }
 
 impl Paragraph {
@@ -649,6 +659,30 @@ impl Layout {
             {
                 (paragraph.font_size, paragraph.line_height) = blocks::metrics(kind, pass.font_size);
             }
+            // What the CSS snippets of the vault say about this line, over the look
+            // the theme gives it: the size and the family of the text, the side it
+            // stands on, its colours, and whether it is drawn at all. The size is
+            // set before the space of the line is worked out, so the pictures and
+            // the formulas of the line are laid out at it too.
+            let look = if pass.single_line || pass.heading_input {
+                None
+            } else {
+                paragraph.line.as_ref().and_then(|line| pass.style.snippets.line(line))
+            };
+            paragraph.look = look.clone();
+            if let Some(size) = look.as_ref().and_then(|look| look.size) {
+                // The line height keeps its share of the size of the text.
+                let spacing = if paragraph.font_size > px(0.) {
+                    paragraph.line_height / paragraph.font_size
+                } else {
+                    LINE_SPACING
+                };
+                paragraph.font_size = px(size);
+                paragraph.line_height = px(size * spacing);
+            }
+            if let Some(spacing) = look.as_ref().and_then(|look| look.spacing) {
+                paragraph.line_height = px(spacing);
+            }
             let space = blocks::Space {
                 style: pass.style,
                 width: pass.width,
@@ -674,6 +708,15 @@ impl Layout {
             paragraph.label = drawn.label.take();
             paragraph.strip = drawn.strip;
             paragraph.align = drawn.align;
+            if let Some(align) = look.as_ref().and_then(|look| look.align) {
+                match align {
+                    css::Align::Left => paragraph.align = TextAlign::Left,
+                    css::Align::Center => paragraph.align = TextAlign::Center,
+                    css::Align::Right => paragraph.align = TextAlign::Right,
+                    // gpui cannot stretch a line to both sides: it stays where it is.
+                    css::Align::Justify => {}
+                }
+            }
             paragraph.details = html.and_then(|html| html.details(drawn_mode, &caret));
             paragraph.page = html.and_then(|html| html.page(drawn_mode, &caret));
             if live {
@@ -738,6 +781,46 @@ impl Layout {
                     after = next_line.range.end;
                 }
             }
+            // The colours of the text, and whether the line is drawn, over the look
+            // the theme gives the block it is in.
+            if let Some(look) = &look {
+                // A line of plain text draws no face of its own, and would keep the
+                // colour of the theme: it gets the one of the snippet as its base.
+                if look.touches_text() {
+                    drawn.faces.insert(0, (paragraph.start..paragraph.text_end, Face::default()));
+                }
+                for (_, face) in &mut drawn.faces {
+                    *face = look.face(*face);
+                }
+                if look.hidden {
+                    // `display: none`: nothing of the line is drawn, and only the
+                    // height of the line is kept. Every byte of it is drawn as no
+                    // text at all, so the line still shapes the row it stands in.
+                    drawn.pieces.clear();
+                    drawn.pieces.push(Piece { range: paragraph.start..paragraph.text_end, shown: Some(String::new()) });
+                    drawn.faces.clear();
+                    drawn.patches.clear();
+                    paragraph.dots.clear();
+                    paragraph.bars = 0;
+                    paragraph.band = false;
+                    paragraph.strip = false;
+                    paragraph.own = None;
+                }
+            }
+            // The elements the line draws itself, each with what a snippet says
+            // about that element: the colour of a link, of code, of strong and
+            // emphasis, over the face the theme gives the element.
+            if !look.as_ref().is_some_and(|look| look.hidden)
+                && !pass.single_line
+                && let Some(syntax_line) = &paragraph.line
+            {
+                let spans = pass.syntax.spans.get(syntax_line.spans.clone()).unwrap_or_default();
+                for (at, span) in spans.iter().enumerate() {
+                    let Some(own) = pass.style.snippets.inline(syntax_line, &span.kind) else { continue };
+                    let face = own.own_face(inline::face(pass.syntax, syntax_line, at));
+                    drawn.faces.push((span.range.clone(), face));
+                }
+            }
             let pieces = if self.password {
                 source
                     .char_indices()
@@ -762,6 +845,7 @@ impl Layout {
                 && paragraph.shaped.as_ref().is_some_and(|shaped| {
                     shaped.wrap_width == wrap
                         && shaped.font_size == paragraph.font_size
+                        && shaped.family.as_deref() == paragraph.look.as_ref().and_then(|look| look.family.as_deref())
                         && shaped.faces == paragraph.faces
                         && shaped
                             .object_widths
@@ -796,7 +880,16 @@ impl Layout {
                             &paragraph.faces,
                             paragraph.font_size,
                             wrap,
-                            Content { formulas: &paragraph.formulas, breaks: &breaks },
+                            Content {
+                                formulas: &paragraph.formulas,
+                                breaks: &breaks,
+                                family: paragraph.look.as_ref().and_then(|look| look.family.as_deref()),
+                                // Only the lines of a block of code keep the family of code.
+                                family_of_code: paragraph
+                                    .line
+                                    .as_ref()
+                                    .is_some_and(|line| matches!(line.kind, LineKind::Code | LineKind::Fence)),
+                            },
                             text_system,
                         )
                     )
@@ -1517,7 +1610,13 @@ impl Layout {
                 let height = last.top + last.height - first.top - below;
                 if top + height >= from && top <= to {
                     let band = Bounds::new(point(origin.x, top), size(self.width, height));
-                    window.paint_quad(fill(band, style.surface).corner_radii(RADIUS_S));
+                    let mut quad = fill(band, style.surface).corner_radii(RADIUS_S);
+                    // A theme file may frame a code block; by default it has none.
+                    let border = style.markdown.code_block_border;
+                    if border.a > 0. {
+                        quad = quad.border_widths(px(1.)).border_color(border);
+                    }
+                    window.paint_quad(quad);
                 }
             }
         });
@@ -1530,6 +1629,10 @@ impl Layout {
             // The block of the line paints of its own twice: under its text, and
             // over it. A line it draws instead of its text has no text to paint.
             let bounds = Bounds::new(point(origin.x, top), size(self.width, paragraph.height));
+            // The box a CSS snippet asks for, under the text of the line.
+            if let Some(look) = paragraph.look.as_ref().filter(|look| look.has_box() && !look.hidden) {
+                snippet::paint(look, bounds, window);
+            }
             let own = paragraph.own.map(|own| {
                 Bounds::new(point(origin.x, top + paragraph.height - own.height), size(self.width, own.height))
             });
@@ -1558,7 +1661,7 @@ impl Layout {
                             Patch::Rule => {
                                 let y = top + (paragraph.height - px(quote::BAR)) / 2.;
                                 let rect = Bounds::new(point(origin.x, y), size(self.width, px(quote::BAR)));
-                                window.paint_quad(fill(rect, style.border));
+                                window.paint_quad(fill(rect, style.markdown.hr));
                             }
                             Patch::Math => {
                                 if let Some(span) = paragraph.formulas.iter().find(|span| span.range == *range)
@@ -1869,6 +1972,16 @@ impl Layout {
         self.paragraphs.get(index).map_or(&[], |paragraph| paragraph.patches.as_slice())
     }
 
+    /// Whether the CSS snippets of the vault put a box around the paragraph at
+    /// `index`, a background or a border.
+    #[cfg(test)]
+    pub fn line_boxed(&self, index: usize) -> bool {
+        self.paragraphs
+            .get(index)
+            .and_then(|paragraph| paragraph.look.as_ref())
+            .is_some_and(|look| look.has_box() && !look.hidden)
+    }
+
     /// The font size the paragraph at `index` was shaped with.
     #[cfg(test)]
     pub fn shaped_font_size(&self, index: usize) -> Option<Pixels> {
@@ -2055,6 +2168,7 @@ fn paragraph(
         align: TextAlign::Left,
         details: None,
         page: None,
+        look: None,
     }
 }
 
@@ -2118,6 +2232,10 @@ fn estimated_height(line: &str, font_size: Pixels, line_height: Pixels, pass: &P
 struct Content<'a> {
     formulas: &'a [SpanPicture],
     breaks: &'a [usize],
+    /// The family the whole line is drawn in, when a snippet names one.
+    family: Option<&'a str>,
+    /// Whether the line is drawn in the family of code, or in the family asked for.
+    family_of_code: bool,
 }
 
 /// Shapes one paragraph: the faces of its source, mapped onto the text drawn,
@@ -2131,13 +2249,25 @@ fn shape(
     content: Content<'_>,
     text_system: &WindowTextSystem,
 ) -> Option<Shaped> {
-    let Content { formulas, breaks } = content;
+    let Content { formulas, breaks, family, family_of_code } = content;
     let text: SharedString = SharedString::new(display.text());
     let drawn: Vec<(Range<usize>, Face)> =
         faces.iter().filter_map(|(range, face)| Some((display.range(range.clone())?, *face))).collect();
     let faces_of_runs = timed!("runs", inline::runs(&drawn, text.len()));
-    let runs: Vec<TextRun> =
-        faces_of_runs.iter().map(|(range, face)| inline::text_run(pass.style, range.len(), *face)).collect();
+    let runs: Vec<TextRun> = faces_of_runs
+        .iter()
+        .map(|(range, face)| {
+            let mut run = inline::text_run(pass.style, range.len(), *face);
+            // Code keeps the family of code unless a snippet names the family of
+            // the line itself: a snippet cannot name the family of one span.
+            if let Some(family) = family
+                && (family_of_code || !face.mono)
+            {
+                run.font.family = SharedString::new(family);
+            }
+            run
+        })
+        .collect();
     let len = text.len();
     let objects: Vec<_> =
         formulas.iter().map(|span| (display.to_display(span.range.start), span.picture.width)).collect();
@@ -2182,6 +2312,7 @@ fn shape(
         boundaries,
         wrap_width,
         faces: faces.to_vec(),
+        family: family.map(str::to_owned),
         object_widths: objects.into_iter().map(|(_, width)| width).collect(),
         font_size,
         #[cfg(test)]

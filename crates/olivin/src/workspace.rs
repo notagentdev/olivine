@@ -809,7 +809,11 @@ impl Workspace {
         .detach();
 
         let mut status = warnings_line(&warnings);
-        let recolour = cx.observe_global::<Theme>(|this, cx| this.set_groups(cx));
+        let recolour = cx.observe_global::<Theme>(|this, cx| {
+            this.set_groups(cx);
+            // The snippets of the vault are read under the theme on screen.
+            crate::snippets::push(cx);
+        });
         let agents_switch = cx.observe_global_in::<agent_api::AgentsSwitch>(window, |this, window, cx| {
             this.on_agents_switch(window, cx);
         });

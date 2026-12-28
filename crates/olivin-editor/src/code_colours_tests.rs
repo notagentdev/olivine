@@ -53,9 +53,11 @@ fn count(view: &Entity<Editor>, cx: &mut VisualTestContext) -> usize {
     view.read_with(cx, |editor, _| editor.state.borrow().code.highlights)
 }
 
+/// A line of a block whose language is not known, or of a block without one:
+/// drawn in the code-block colour of the theme.
 fn plain(view: &Entity<Editor>, cx: &mut VisualTestContext, index: usize) {
     view.read_with(cx, |editor, cx| {
-        assert_eq!(editor.layout.borrow().run_colours(index).unwrap(), [theme(cx).text]);
+        assert_eq!(editor.layout.borrow().run_colours(index).unwrap(), [theme(cx).markdown.code_block]);
     });
 }
 

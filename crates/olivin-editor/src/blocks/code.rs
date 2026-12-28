@@ -8,7 +8,7 @@ use olivin_markdown::syntax::{Line, LineKind, Prefix, SpanKind, Syntax};
 
 use super::{Answer, Click, Drawn, Edit, Keys, Own, Painted, Space, Stage, container_inset, room};
 use crate::Editor;
-use crate::inline::{Face, Tone};
+use crate::inline::{Face, MarkdownRole, Tone};
 
 /// Space kept free inside the block, at its left.
 pub const INSET: Pixels = px(12.);
@@ -37,20 +37,20 @@ pub fn draw(drawn: &mut Drawn, syntax: &Syntax, line: &Line, text: &str) {
 }
 
 pub(crate) fn draw_with_colours(drawn: &mut Drawn, syntax: &Syntax, line: &Line, text: &str, state: Option<&State>) {
+    // The colours of the tokens of a block, and none while its language is not
+    // known: the text of a block without a language is the code-block colour of
+    // the theme, and the one of a block with a language the theme's text.
+    let tones =
+        if line.kind == LineKind::Code { state.map(|state| state.tones(line)).unwrap_or_default() } else { Vec::new() };
     let tone = match line.kind {
         LineKind::Fence => Tone::Faint,
         LineKind::FrontMatter | LineKind::FrontMatterEdge | LineKind::Math | LineKind::MathEdge => Tone::Muted,
+        LineKind::Code if tones.is_empty() => Tone::Markdown(MarkdownRole::CodeBlock),
         _ => Tone::Body,
     };
     drawn.faces.push((line.range.clone(), Face::mono(tone)));
-    if line.kind == LineKind::Code
-        && let Some(state) = state
-    {
-        let start = line.range.start;
-        drawn.faces.extend(
-            state.tones(line).iter().map(|(range, tone)| (start + range.start..start + range.end, Face::mono(*tone))),
-        );
-    }
+    let start = line.range.start;
+    drawn.faces.extend(tones.iter().map(|(range, tone)| (start + range.start..start + range.end, Face::mono(*tone))));
     drawn.label = language(syntax, line, text).map(str::to_owned);
 }
 
