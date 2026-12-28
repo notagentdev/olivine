@@ -5,16 +5,19 @@
 //! Contract: `docs/contracts.md`, "olivin (the app): more panels".
 
 use gpui::{
-    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, Stateful, Subscription,
-    Window, actions, div, prelude::*, px, transparent_black,
+    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, MouseButton,
+    MouseDownEvent, Pixels, Point, Stateful, Subscription, Window, actions, anchored, deferred, div, prelude::*, px,
+    transparent_black,
 };
 use olivin_core::{Edit, VaultPath};
 use olivin_editor::Editor;
-use olivin_markdown::{Property, PropertyValue, properties, remove_property, rename_property, set_property};
-use olivin_ui::{FONT_UI_SMALL, IconName, RADIUS_S, icon, theme, tooltip};
+use olivin_markdown::{Property, PropertyValue, remove_property, rename_property, set_property};
+use olivin_ui::{FONT_UI_SMALL, IconName, RADIUS_S, Theme, icon, theme, tooltip};
 
 use crate::named;
-use crate::properties_all::AllProperties;
+use crate::properties_all::{AllProperties, AllPropertiesEvent};
+use crate::workspace::note_menu::{menu_item, menu_surface};
+use crate::workspace::property_kind::holds;
 
 /// The key context the panel registers, and every key below asks for.
 const CONTEXT: &str = "Properties";
@@ -141,6 +144,8 @@ pub struct PropertiesPanel {
     new_error: bool,
     /// The field that takes the focus at the next frame.
     pending: Option<Slot>,
+    /// The row whose values the menu lists, with where it was clicked.
+    row_menu: Option<(Point<Pixels>, String, Vec<String>)>,
 }
 
 impl EventEmitter<PropertiesEvent> for PropertiesPanel {}
@@ -160,13 +165,20 @@ fn field_text(value: &PropertyValue) -> String {
     }
 }
 
-/// Whether the writer's text for `value` reads back as `value`: the type holds it.
-fn holds(value: &PropertyValue) -> bool {
-    let edit = set_property("", "k", value);
-    edit.range == (0..0) && properties(&edit.text).first().is_some_and(|property| property.value == *value)
+/// The text of every value `value` holds, in the order the menu lists them.
+fn values(value: &PropertyValue) -> Vec<String> {
+    match value {
+        PropertyValue::Text(text) | PropertyValue::Date(text) | PropertyValue::DateTime(text) => {
+            vec![text.clone()]
+        }
+        PropertyValue::List(items) => items.clone(),
+        PropertyValue::Number(number) => vec![number.to_string()],
+        PropertyValue::Checkbox(on) => vec![on.to_string()],
+        PropertyValue::Other(_) => Vec::new(),
+    }
 }
 
-/// What the text of a field says, as the type of `old`; `None` when the type cannot hold it.
+/// Whether the writer's text for `value` reads back as `value`: the type holds it.
 fn parse(old: &PropertyValue, text: &str) -> Option<PropertyValue> {
     let text = text.trim();
     let value = match old {
@@ -193,6 +205,7 @@ impl PropertiesPanel {
             new_field: None,
             new_error: false,
             pending: None,
+            row_menu: None,
             all: AllProperties::default(),
         }
     }
@@ -215,6 +228,7 @@ impl PropertiesPanel {
             self.new_open = false;
             self.new_field = None;
             self.pending = None;
+            self.row_menu = None;
             Vec::new()
         };
         self.note = note;
@@ -590,6 +604,7 @@ impl PropertiesPanel {
             }
         };
         let removed = key.clone();
+        let (menu_key, menu_values) = (key.clone(), values(&row.property.value));
         named(
             div()
                 .group("properties-row")
@@ -622,6 +637,17 @@ impl PropertiesPanel {
             )
             .child(icon(IconName::Close).size(px(14.)))
             .on_click(cx.listener(move |this, _, _, cx| this.remove(&removed, cx))),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                if menu_values.is_empty() {
+                    return;
+                }
+                cx.stop_propagation();
+                this.row_menu = Some((event.position, menu_key.clone(), menu_values.clone()));
+                cx.notify();
+            }),
         )
     }
 
@@ -658,6 +684,42 @@ impl PropertiesPanel {
             .when(width != px(0.), |this| this.w(width).flex_none())
             .children(field.map(|field| field.editor.clone()))
             .into_any_element()
+    }
+}
+
+impl PropertiesPanel {
+    /// What a right click on a row offers: each value it holds, to rename.
+    fn value_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (position, key, values) = self.row_menu.as_ref()?;
+        let items: Vec<Stateful<Div>> = values
+            .iter()
+            .enumerate()
+            .map(|(index, value)| {
+                let (from, key) = (value.clone(), key.clone());
+                let label = format!("Rename \"{value}\"…");
+                menu_item(format!("prop-value-rename-{key}-{index}"), label, theme.text, theme).on_click(cx.listener(
+                    move |panel, _, _, cx| {
+                        panel.row_menu = None;
+                        cx.emit(AllPropertiesEvent::RenameValue { key: key.clone(), from: from.clone() });
+                        cx.notify();
+                    },
+                ))
+            })
+            .collect();
+        Some(
+            deferred(
+                anchored().position(*position).snap_to_window().child(
+                    menu_surface(theme)
+                        .w(px(200.))
+                        .on_mouse_down_out(cx.listener(|panel, _, _, cx| {
+                            panel.row_menu = None;
+                            cx.notify();
+                        }))
+                        .children(items),
+                ),
+            )
+            .into_any_element(),
+        )
     }
 }
 
@@ -736,6 +798,7 @@ impl Render for PropertiesPanel {
         )
         .relative()
         .child(olivin_ui::scrollbar("properties-bar", gpui::Axis::Vertical, &self.scroll))
+        .children(self.value_menu(&theme, cx))
     }
 }
 

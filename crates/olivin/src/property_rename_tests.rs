@@ -9,7 +9,7 @@ use olivin_vault::{Snapshots, Vault, VaultConfig, generate_vault};
 
 use crate::root::Launch;
 use crate::ui_tests::{
-    Fixture, advance, bounds, click, disk, opening, path, repaint, start, status, tabs, text, workspace,
+    Fixture, advance, bounds, click, disk, opening, path, repaint, right_click, start, status, tabs, text, workspace,
 };
 use crate::workspace::Workspace;
 
@@ -61,15 +61,36 @@ fn rename(cx: &mut VisualTestContext, key: &str, new_key: &str) {
 }
 
 fn wait_done(cx: &mut VisualTestContext, ws: &Entity<Workspace>) -> String {
+    wait_message(cx, ws, "Renamed \"")
+}
+
+/// Waits until the status line says what the property change did.
+fn wait_message(cx: &mut VisualTestContext, ws: &Entity<Workspace>, start: &str) -> String {
     for _ in 0..2500 {
         if !cx.read(|app| ws.read(app).property_rename_running_for_test())
-            && let Some(line) = status(cx, ws).filter(|line| line.starts_with("Renamed \""))
+            && let Some(line) = status(cx, ws).filter(|line| line.starts_with(start))
         {
             return line;
         }
         advance(cx, 16);
     }
-    panic!("property rename did not finish: {:?}", status(cx, ws));
+    panic!("property change did not finish: {:?}", status(cx, ws));
+}
+
+/// Picks the kind `slug` in the row menu of the All tab for `key`.
+fn kind(cx: &mut VisualTestContext, key: &str, slug: &str) {
+    right_click(cx, &format!("properties-all-row-{key}"));
+    click(cx, "properties-all-kind");
+    repaint(cx);
+    click(cx, &format!("properties-all-kind-{slug}"));
+    repaint(cx);
+}
+
+/// Takes the last property change back from the row menu of the All tab.
+fn undo(cx: &mut VisualTestContext, key: &str) {
+    right_click(cx, &format!("properties-all-row-{key}"));
+    click(cx, "properties-all-undo");
+    repaint(cx);
 }
 
 #[gpui::test]
@@ -247,7 +268,7 @@ fn refuses_a_second_rename_while_the_first_runs(cx: &mut TestAppContext) {
     assert_eq!(status(cx, &ws).as_deref(), Some("Renaming property…"));
     assert_eq!(disk(&fixture, "a.md"), BEFORE);
     dialog(cx, "priority");
-    assert_eq!(status(cx, &ws).as_deref(), Some("A property rename is already in progress"));
+    assert_eq!(status(cx, &ws).as_deref(), Some("A property change is already in progress"));
     assert!(!cx.read(|app| ws.read(app).property_rename_open_for_test()));
     release.try_send(()).unwrap();
     assert_eq!(wait_done(cx, &ws), "Renamed \"status\" to \"state\" in 1 notes");
@@ -289,6 +310,69 @@ fn a_case_only_rename_changes_other_spellings_but_not_collisions(cx: &mut TestAp
     assert_eq!(Some(wait_done(cx, &ws)), previous);
     assert!(cx.read(|app| ws.read(app).property_rename_open_for_test()));
     assert_eq!(disk(&fixture, "b.md"), "---\nSTATUS: open\n---\n");
+}
+
+#[gpui::test]
+fn renames_a_value_of_a_property_in_every_note(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[
+        ("a.md", "---\ntags: [draft, ready]\n---\n\nbody\n"),
+        ("b.md", "---\ntags: draft\n---\n"),
+        ("c.md", "---\ntags: [ready]\n---\n"),
+    ]);
+    let (ws, cx) = launch(cx, &fixture, &["a.md"], false);
+    click(cx, "properties-file");
+    repaint(cx);
+    right_click(cx, "prop-row-tags");
+    click(cx, "prop-value-rename-tags-0");
+    repaint(cx);
+    cx.simulate_input("final");
+    press(cx, "enter");
+    assert_eq!(
+        wait_message(cx, &ws, "Renamed the value"),
+        "Renamed the value \"draft\" of \"tags\" to \"final\" in 2 notes"
+    );
+    let a = disk(&fixture, "a.md");
+    assert!(a.contains("final") && a.contains("ready") && !a.contains("draft"), "{a}");
+    assert!(a.ends_with("\nbody\n"), "{a}");
+    let b = disk(&fixture, "b.md");
+    assert!(b.contains("final") && !b.contains("draft"), "{b}");
+    assert_eq!(disk(&fixture, "c.md"), "---\ntags: [ready]\n---\n");
+}
+
+#[gpui::test]
+fn changes_the_kind_of_a_property_where_the_value_holds_it(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "---\npriority: 2\n---\n"), ("b.md", "---\npriority: high\n---\n")]);
+    let (ws, cx) = launch(cx, &fixture, &[], false);
+    kind(cx, "priority", "text");
+    assert_eq!(wait_message(cx, &ws, "Changed "), "Changed \"priority\" to Text in 1 notes");
+    let a = disk(&fixture, "a.md");
+    assert_eq!(a, "---\npriority: \"2\"\n---\n");
+    assert_eq!(disk(&fixture, "b.md"), "---\npriority: high\n---\n");
+}
+
+#[gpui::test]
+fn undo_puts_back_what_the_last_change_wrote(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "---\npriority: 2\n---\n")]);
+    let (ws, cx) = launch(cx, &fixture, &[], false);
+    kind(cx, "priority", "text");
+    assert_eq!(wait_message(cx, &ws, "Changed "), "Changed \"priority\" to Text in 1 notes");
+    assert!(cx.read(|app| ws.read(app).property_undo_for_test()).is_some());
+    undo(cx, "priority");
+    assert_eq!(wait_message(cx, &ws, "Undid "), "Undid the last property change in 1 notes");
+    assert_eq!(disk(&fixture, "a.md"), "---\npriority: 2\n---\n");
+    assert_eq!(cx.read(|app| ws.read(app).property_undo_for_test()), None);
+}
+
+#[gpui::test]
+fn undo_leaves_a_note_that_changed_since_the_change_alone(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "---\npriority: 2\n---\n")]);
+    let (ws, cx) = launch(cx, &fixture, &[], false);
+    kind(cx, "priority", "text");
+    assert_eq!(wait_message(cx, &ws, "Changed "), "Changed \"priority\" to Text in 1 notes");
+    fs::write(fixture.root.join("a.md"), "---\npriority: 3\n---\n").unwrap();
+    undo(cx, "priority");
+    assert_eq!(wait_message(cx, &ws, "Undid "), "Undid the last property change in 0 notes; 1 notes left as they are");
+    assert_eq!(disk(&fixture, "a.md"), "---\npriority: 3\n---\n");
 }
 
 #[gpui::test]

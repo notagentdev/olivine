@@ -93,6 +93,8 @@ pub(crate) mod pdf_tab;
 mod pins;
 #[path = "preview.rs"]
 pub(crate) mod preview;
+#[path = "property_kind.rs"]
+pub(crate) mod property_kind;
 #[path = "property_rename.rs"]
 mod property_rename;
 #[path = "same_note.rs"]
@@ -765,6 +767,11 @@ impl Workspace {
                 }
             }
             AllPropertiesEvent::Rename(key, notes) => this.rename_property_dialog(key, *notes, window, cx),
+            AllPropertiesEvent::RenameValue { key, from } => {
+                this.rename_value_dialog(key, from, window, cx);
+            }
+            AllPropertiesEvent::ChangeKind { key, to } => this.change_property_kind(key, *to, window, cx),
+            AllPropertiesEvent::Undo => this.undo_property_change(window, cx),
         })
         .detach();
         cx.subscribe_in(&tags, window, |this, _, event: &TagsEvent, window, cx| {

@@ -15,11 +15,15 @@ use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, IconName, RADIUS_S, Theme, icon,
 use crate::named;
 use crate::properties::PropertiesPanel;
 use crate::workspace::note_menu::{menu_item, menu_surface};
+use crate::workspace::property_kind::{self, Kind};
 
 pub(crate) enum AllPropertiesEvent {
     ModeChanged,
     Search(String),
     Rename(String, u32),
+    RenameValue { key: String, from: String },
+    ChangeKind { key: String, to: Kind },
+    Undo,
 }
 
 impl EventEmitter<AllPropertiesEvent> for PropertiesPanel {}
@@ -38,6 +42,7 @@ pub(crate) struct AllProperties {
     sort: Sort,
     sort_menu: bool,
     row_menu: Option<(Point<Pixels>, String, u32)>,
+    kind_menu: bool,
     revision: Option<u64>,
     rows: Rc<Vec<PropertyCount>>,
     #[cfg(test)]
@@ -122,6 +127,7 @@ impl AllProperties {
                                 panel.all.shown = show_all;
                                 panel.all.sort_menu = false;
                                 panel.all.row_menu = None;
+                                panel.all.kind_menu = false;
                                 cx.emit(AllPropertiesEvent::ModeChanged);
                                 cx.notify();
                             }
@@ -195,21 +201,17 @@ impl AllProperties {
             .child(olivin_ui::scrollbar("properties-all-bar", gpui::Axis::Vertical, &self.scroll))
             .children(self.row_menu.as_ref().map(|(position, key, notes)| {
                 let (key, notes) = (key.clone(), *notes);
+                let items = if self.kind_menu { kinds(&key, &theme, cx) } else { actions(&key, notes, &theme, cx) };
                 deferred(
                     anchored().position(*position).snap_to_window().child(
                         menu_surface(&theme)
                             .w(px(184.))
                             .on_mouse_down_out(cx.listener(|panel, _, _, cx| {
                                 panel.all.row_menu = None;
+                                panel.all.kind_menu = false;
                                 cx.notify();
                             }))
-                            .child(menu_item("properties-all-rename".into(), "Rename…", theme.text, &theme).on_click(
-                                cx.listener(move |panel, _, _, cx| {
-                                    panel.all.row_menu = None;
-                                    cx.emit(AllPropertiesEvent::Rename(key.clone(), notes));
-                                    cx.notify();
-                                }),
-                            )),
+                            .children(items),
                     ),
                 )
             }))
@@ -220,6 +222,53 @@ impl AllProperties {
     pub(crate) fn rows_for_test(&self) -> Vec<(&str, u32, IconName)> {
         self.rows.iter().map(|row| (row.key.as_str(), row.notes, kind_icon(row.kind))).collect()
     }
+}
+
+/// What a right click on the row of `key` offers.
+fn actions(key: &str, notes: u32, theme: &Theme, cx: &mut Context<PropertiesPanel>) -> Vec<Stateful<Div>> {
+    let rename = key.to_owned();
+    vec![
+        menu_item("properties-all-rename".to_owned(), "Rename…", theme.text, theme).on_click(cx.listener(
+            move |panel, _, _, cx| {
+                panel.all.row_menu = None;
+                cx.emit(AllPropertiesEvent::Rename(rename.clone(), notes));
+                cx.notify();
+            },
+        )),
+        menu_item("properties-all-kind".to_owned(), "Change kind…", theme.text, theme).on_click(cx.listener(
+            |panel, _, _, cx| {
+                panel.all.kind_menu = true;
+                cx.notify();
+            },
+        )),
+        menu_item("properties-all-undo".to_owned(), "Undo last change", theme.text, theme).on_click(cx.listener(
+            |panel, _, _, cx| {
+                panel.all.row_menu = None;
+                panel.all.kind_menu = false;
+                cx.emit(AllPropertiesEvent::Undo);
+                cx.notify();
+            },
+        )),
+    ]
+}
+
+/// The kinds the row of `key` can be changed to.
+fn kinds(key: &str, theme: &Theme, cx: &mut Context<PropertiesPanel>) -> Vec<Stateful<Div>> {
+    property_kind::ALL
+        .iter()
+        .map(|kind| {
+            let key = key.to_owned();
+            let to = *kind;
+            menu_item(format!("properties-all-kind-{}", to.slug()), to.label(), theme.text, theme).on_click(
+                cx.listener(move |panel, _, _, cx| {
+                    panel.all.row_menu = None;
+                    panel.all.kind_menu = false;
+                    cx.emit(AllPropertiesEvent::ChangeKind { key: key.clone(), to });
+                    cx.notify();
+                }),
+            )
+        })
+        .collect()
 }
 
 fn kind_icon(kind: Option<PropertyKind>) -> IconName {
@@ -265,6 +314,7 @@ fn row(property: &PropertyCount, panel: &WeakEntity<PropertiesPanel>, theme: &Th
         menu_panel
             .update(cx, |panel, cx| {
                 panel.all.row_menu = Some((event.position, menu_key.clone(), notes));
+                panel.all.kind_menu = false;
                 cx.notify();
             })
             .ok();
