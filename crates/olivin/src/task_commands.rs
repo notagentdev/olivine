@@ -10,8 +10,14 @@ use olivin_tasks::{
     notes, time,
 };
 
+#[path = "task_backup_apply.rs"]
+mod task_backup_apply;
+#[path = "task_backup_preview.rs"]
+mod task_backup_preview;
 #[path = "task_mdbase.rs"]
 mod task_mdbase;
+#[path = "task_mdbase_backup.rs"]
+mod task_mdbase_backup;
 #[path = "task_mdbase_repair.rs"]
 mod task_mdbase_repair;
 #[path = "task_repair_dialog.rs"]
@@ -40,6 +46,7 @@ pub(super) enum Operation {
     ArchiveDone,
     CheckCollection,
     RepairNote,
+    PreviewUpgrade,
 }
 
 impl Workspace {
@@ -50,6 +57,7 @@ impl Workspace {
             Operation::Refresh => return self.refresh_feeds(cx),
             Operation::ArchiveDone => return self.archive_done_tasks(cx),
             Operation::CheckCollection => return self.check_task_mdbase(cx),
+            Operation::PreviewUpgrade => return self.preview_task_mdbase_upgrade(window, cx),
             Operation::RepairNote => return self.repair_task_note(window, cx),
             Operation::Search => {
                 let search = cx.new(|cx| Search::new(self, cx));
