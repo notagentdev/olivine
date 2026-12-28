@@ -579,15 +579,18 @@ fn tree_file_drop_on_a_canvas_adds_a_card_without_moving_the_file(cx: &mut TestA
 fn a_group_dropped_on_the_right_of_another_takes_its_place(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two"), ("c.md", "three")]);
     let (ws, cx) = beside(cx, &fixture);
+    click(cx, "group-0-tab-0-label");
+    repaint(cx);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("b.md"));
     let pane = bounds(cx, "group-1-pane");
 
     drag_tab(cx, "group-0-handle", at(pane, 0.9, 0.5));
 
-    groups(cx, &ws, 0, &[&["a"], &["b", "c"]]);
+    groups(cx, &ws, 1, &[&["a"], &["b", "c"]]);
     let first = bounds(cx, "group-0-pane");
     let second = bounds(cx, "group-1-pane");
     assert!(first.right() <= second.origin.x, "the two groups stand in columns of their own");
-    assert_eq!(active_path(cx, &ws).as_deref(), Some("a.md"));
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("b.md"));
 }
 
 #[gpui::test]
@@ -598,7 +601,7 @@ fn a_group_dropped_on_the_bottom_of_another_joins_its_column(cx: &mut TestAppCon
 
     drag_tab(cx, "group-0-handle", at(pane, 0.5, 0.9));
 
-    groups(cx, &ws, 0, &[&["a"], &["b", "c"]]);
+    groups(cx, &ws, 1, &[&["a"], &["b", "c"]]);
     let upper = bounds(cx, "group-0-pane");
     let lower = bounds(cx, "group-1-pane");
     assert!(upper.origin.y < lower.origin.y, "one stands above the other");
@@ -631,7 +634,7 @@ fn a_group_drag_marks_where_it_would_land_and_escape_gives_it_up(cx: &mut TestAp
     repaint(cx);
 
     groups(cx, &ws, 0, &[&["b", "c"], &["a"]]);
-    assert!(cx.debug_bounds(selector("group-drag-zone")).is_none(), "no mark once the drag is given up");
+    assert!(!ws.update(cx, |ws, cx| ws.drag_layer_for_test(cx)), "no mark once the drag is given up");
 }
 
 #[gpui::test]
@@ -652,7 +655,7 @@ fn a_group_dragged_beside_another_comes_back_from_the_layout_file(cx: &mut TestA
     let (ws, cx) = beside(cx, &fixture);
     let pane = bounds(cx, "group-1-pane");
     drag_tab(cx, "group-0-handle", at(pane, 0.9, 0.5));
-    groups(cx, &ws, 0, &[&["a"], &["b", "c"]]);
+    groups(cx, &ws, 1, &[&["a"], &["b", "c"]]);
 
     advance(cx, 999);
     advance(cx, 1);

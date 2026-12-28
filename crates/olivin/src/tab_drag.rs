@@ -606,6 +606,10 @@ fn dropping_past_the_last_visible_dock_icon_appends_the_panel(cx: &mut gpui::Tes
 
 #[cfg(test)]
 impl Workspace {
+    pub(crate) fn drag_layer_for_test(&self, cx: &mut Context<Self>) -> bool {
+        self.tab_drag_layer(cx).is_some()
+    }
+
     /// The frames that aimed a drag; a frame without one adds nothing.
     pub(crate) fn drag_work_for_test(&self) -> u64 {
         self.tab_drag.work

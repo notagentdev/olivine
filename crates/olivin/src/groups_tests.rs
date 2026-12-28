@@ -422,6 +422,9 @@ fn a_lower_document_takes_focus_and_the_switcher_reuses_its_open_tabs(cx: &mut T
 fn stacked_tabs_show_a_strip_and_a_document_per_tab_and_close_the_one_clicked(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "three small words"), ("b.md", "one"), ("c.md", "two")]);
     let (ws, cx) = open(cx, &fixture, &["a", "b", "c"]);
+    // Keep all three columns visible for these clicks. The narrow window is tested separately.
+    cx.simulate_resize(size(px(1800.), px(800.)));
+    repaint(cx);
     assert_eq!(ws.read_with(cx, |ws, _| ws.side_by_side_for_test()), vec![false]);
     command(cx, "Toggle stacked tabs");
     assert_eq!(ws.read_with(cx, |ws, _| ws.side_by_side_for_test()), vec![true]);
@@ -449,12 +452,14 @@ fn stacked_tabs_show_a_strip_and_a_document_per_tab_and_close_the_one_clicked(cx
     click(cx, "group-0-stack-close-1");
     groups(cx, &ws, 0, &[&["a", "c"]]);
     assert_eq!(disk(&fixture, "b.md"), "one");
+    let stacked_width = bounds(cx, "group-0-stack-document-0").size.width;
     // Switching back leaves the tabs and their order alone.
     command(cx, "Toggle stacked tabs");
     assert_eq!(ws.read_with(cx, |ws, _| ws.side_by_side_for_test()), vec![false]);
     assert_eq!(status(cx, &ws).as_deref(), Some("Standard tabs"));
     groups(cx, &ws, 0, &[&["a", "c"]]);
-    assert!(cx.debug_bounds(selector("group-0-stack-strip-0")).is_none());
+    // The standard document fills the space previously shared by two columns.
+    assert!(bounds(cx, "document").size.width > stacked_width);
     assert!(cx.debug_bounds(selector("tab-0")).is_some());
 }
 

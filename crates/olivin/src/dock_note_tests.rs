@@ -9,8 +9,7 @@ use olivin_editor::Editor;
 
 use crate::root::Launch;
 use crate::ui_tests::{
-    Fixture, active_path, advance, bounds, click, disk, opening, path, repaint, selector, start, status, text, titles,
-    workspace,
+    Fixture, active_path, advance, bounds, click, disk, opening, path, repaint, start, status, text, titles, workspace,
 };
 use crate::workspace::Workspace;
 
@@ -61,8 +60,9 @@ fn panel_note(cx: &TestAppContext, ws: &Entity<Workspace>) -> Option<String> {
     ws.read_with(cx, |ws, _| ws.panel_note_for_test())
 }
 
-fn dock_is_drawn(cx: &mut VisualTestContext) -> bool {
-    cx.debug_bounds(selector("dock-note")).is_some()
+fn dock_is_drawn(cx: &mut VisualTestContext, ws: &Entity<Workspace>) -> bool {
+    // A selector can still carry the bounds of an earlier frame.
+    cx.update(|window, cx| ws.update(cx, |ws, cx| ws.dock_row_for_test(window, cx)))
 }
 
 fn fixture() -> Fixture {
@@ -147,7 +147,7 @@ fn the_button_of_the_dock_returns_the_note_to_the_document(cx: &mut TestAppConte
     assert_eq!(active_path(cx, &ws).as_deref(), Some("b.md"), "the note is back in the document");
     assert_eq!(text(cx, &ws).as_deref(), Some("two"));
     assert_eq!(docked(cx, &ws), None);
-    assert!(!dock_is_drawn(cx), "the dock went away");
+    assert!(!dock_is_drawn(cx, &ws), "the dock went away");
     assert_eq!(titles(cx, &ws), ["a", "b"], "no tab was closed or made");
 }
 
@@ -156,12 +156,13 @@ fn closing_the_dock_keeps_the_tab_of_its_note(cx: &mut TestAppContext) {
     let fixture = fixture();
     let (ws, cx) = open(cx, &fixture, &["a", "b"]);
     dock(cx);
+    assert!(dock_is_drawn(cx, &ws));
 
     click(cx, "dock-note-close");
     repaint(cx);
 
     assert_eq!(docked(cx, &ws), None);
-    assert!(!dock_is_drawn(cx));
+    assert!(!dock_is_drawn(cx, &ws));
     assert_eq!(titles(cx, &ws), ["a", "b"], "the note keeps its tab");
     assert_eq!(active_path(cx, &ws).as_deref(), Some("a.md"));
 }
@@ -178,7 +179,7 @@ fn the_tab_of_the_note_of_the_dock_brings_it_back_to_the_document(cx: &mut TestA
 
     assert_eq!(active_path(cx, &ws).as_deref(), Some("b.md"));
     assert_eq!(docked(cx, &ws), None, "a note cannot stand in the dock and in the document at once");
-    assert!(!dock_is_drawn(cx));
+    assert!(!dock_is_drawn(cx, &ws));
 }
 
 #[gpui::test]
@@ -191,7 +192,7 @@ fn closing_the_tab_of_the_note_of_the_dock_empties_the_dock(cx: &mut TestAppCont
     repaint(cx);
 
     assert_eq!(docked(cx, &ws), None);
-    assert!(!dock_is_drawn(cx));
+    assert!(!dock_is_drawn(cx, &ws));
     assert_eq!(titles(cx, &ws), ["a"]);
 }
 
@@ -244,7 +245,7 @@ fn a_window_without_a_note_says_there_is_none(cx: &mut TestAppContext) {
     dock(cx);
 
     assert_eq!(docked(cx, &ws), None);
-    assert!(!dock_is_drawn(cx));
+    assert!(!dock_is_drawn(cx, &ws));
     let message = status(cx, &ws).unwrap_or_default();
     assert!(message.contains("no note"), "the status bar said {message:?}");
 }

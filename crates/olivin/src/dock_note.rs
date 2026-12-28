@@ -186,6 +186,10 @@ impl Workspace {
 
 #[cfg(test)]
 impl Workspace {
+    pub(crate) fn dock_row_for_test(&self, window: &Window, cx: &mut Context<Self>) -> bool {
+        self.note_dock_row(Side::Right, window, cx).is_some()
+    }
+
     /// The path of the note of the dock, as the user reads it.
     pub(crate) fn dock_note_for_test(&self) -> Option<String> {
         let tab = self.tabs.get(self.docked_note_index()?)?;

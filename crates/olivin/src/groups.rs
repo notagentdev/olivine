@@ -1495,6 +1495,7 @@ impl Workspace {
                             .flex_col()
                             .items_center()
                             .flex_1()
+                            .w_full()
                             .min_h(px(0.))
                             .overflow_hidden()
                             .text_size(FONT_UI_SMALLER)
