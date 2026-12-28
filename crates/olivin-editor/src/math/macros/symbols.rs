@@ -3,6 +3,17 @@
 //! The text companion characters are the characters their names describe, written as the
 //! typesetter can read them. A name whose character the font has no glyph for stays as it is,
 //! because an empty box would say less than the name.
+//!
+//! Thirteen text companion names have a character of their own in Unicode and still no glyph in
+//! STIX Two Math, so they stay names: `textbaht`, `textcolonmonetary`, `textcompwordmark`,
+//! `textcopyleft`, `textgravedbl`, `textguarani`, `textinterrobang`, `textinterrobangdown`,
+//! `textlquill`, `textnaira`, `textpeso`, `textrquill` and `textwon`. They are listed with the
+//! character each one would need in the test
+//! `the_text_companion_names_without_a_glyph_stay_names`, and a second test reads the bundled
+//! font to hold that list to it. `textcompwordmark` is the mark TeX prints as nothing at all (its
+//! whole work is to stop a ligature): it is invisible by design and has no code point of its own,
+//! so it stays a name too rather than becoming an empty replacement that deletes what the author
+//! wrote.
 
 /// TeX keeps upright Greek separate from ordinary math letters.
 pub(super) fn replacement(name: &str) -> Option<&'static str> {
@@ -259,6 +270,48 @@ mod tests {
         assert_eq!(macros.expand(r"\\upalpha").unwrap(), r"\\upalpha");
         assert_eq!(macros.expand(r"\renewcommand{\upalpha}{Q}\upalpha").unwrap(), "Q");
         assert_eq!(macros.expand(r"\upalpha").unwrap(), "Q");
+    }
+
+    /// The text companion characters of Unicode for the names that have no mapping. What the font
+    /// cannot draw, the note author's name keeps.
+    const WITHOUT_A_GLYPH: &[(&str, char)] = &[
+        ("textbaht", '\u{e3f}'),             // Thai currency symbol baht
+        ("textcolonmonetary", '\u{20a1}'),   // colon sign
+        ("textcompwordmark", '\u{2060}'),    // word joiner: the invisible mark
+        ("textcopyleft", '\u{1f12f}'),       // copyleft symbol
+        ("textgravedbl", '\u{2f5}'),         // modifier letter middle double grave accent
+        ("textguarani", '\u{20b2}'),         // guarani sign
+        ("textinterrobang", '\u{203d}'),     // interrobang
+        ("textinterrobangdown", '\u{2e18}'), // inverted interrobang
+        ("textlquill", '\u{2045}'),          // left square bracket with quill
+        ("textnaira", '\u{20a6}'),           // naira sign
+        ("textpeso", '\u{20b1}'),            // peso sign
+        ("textrquill", '\u{2046}'),          // right square bracket with quill
+        ("textwon", '\u{20a9}'),             // won sign
+    ];
+
+    #[test]
+    fn the_text_companion_names_without_a_glyph_stay_names() {
+        let mut unmapped = Vec::new();
+        for line in include_str!("../mathjax_commands.txt").lines() {
+            let Some((command, package)) = line.split_once('\t') else { continue };
+            if package != "textcomp" {
+                continue;
+            }
+            let Some(name) = command.strip_prefix('\\') else { continue };
+            if replacement(name).is_none() {
+                unmapped.push(name);
+            }
+        }
+        assert_eq!(unmapped, WITHOUT_A_GLYPH.iter().map(|(name, _)| *name).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn those_characters_are_the_ones_the_math_font_cannot_draw() {
+        let font = latex_rust::MathFont::stix_two_math().expect("the bundled math font");
+        for (name, character) in WITHOUT_A_GLYPH {
+            assert!(font.glyph(*character).is_err(), "\\{name}: the font draws {character:?} already");
+        }
     }
 
     #[test]

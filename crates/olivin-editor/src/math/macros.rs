@@ -1,10 +1,19 @@
 //! Macros as MathJax keeps them: `\newcommand`, `\renewcommand`, `\providecommand`, `\def`, `\let` and
 //! `\DeclareMathOperator` hold from where they stand to the end of the note. Rules:
 //! <https://docs.mathjax.org/en/latest/input/tex/macros.html>.
+//!
+//! Two built-in families are lowered here rather than substituted as a name: the AMS `\genfrac`, whose
+//! six arguments hold a rule thickness, a style and a pair of delimiters the typesetter cannot draw as
+//! they stand, and the negated relations (`\nleqq`, `\npreceq`, `\nsubseteqq`, `\nuparrow` and their
+//! mirrors) that no character writes as one glyph. Both are replaced by plain TeX the typesetter
+//! already reads.
 
 mod ams_operators;
 mod colon_relations;
+mod general_fraction;
 mod mathtools;
+mod modulo;
+mod paired_operators;
 mod physics;
 mod spacing;
 mod symbols;
@@ -182,6 +191,7 @@ impl Macros {
                         .or_else(|| colon_relations::replacement(name))
                         .or_else(|| ams_operators::replacement(name))
                         .or_else(|| spacing::replacement(name))
+                        .or_else(|| paired_operators::replacement(name))
                     {
                         Some(symbol) => out.push_str(symbol),
                         None => out.push_str(rest.get(..len).unwrap_or_default()),
@@ -203,6 +213,16 @@ impl Macros {
             || out.contains(r"\prescript")
         {
             mathtools::expand(&out)?
+        } else {
+            out
+        };
+        // `\genfrac` reads six arguments the typesetter cannot draw as they stand, so it is lowered
+        // into the fractions, stacks and delimited groups that it can. Only a formula that writes the
+        // name needs the pass, which is the fast path here: a built-in name of another family never
+        // reaches it, and the lowered text is ordinary TeX the typesetter already knows.
+        let out = if out.contains(r"\genfrac") { general_fraction::expand(&out)? } else { out };
+        let out = if out.contains(r"\bmod") || out.contains(r"\pmod") || out.contains(r"\pod") {
+            modulo::expand(&out)?
         } else {
             out
         };
@@ -444,6 +464,9 @@ fn find_delimiter(text: &str, delimiter: &str) -> Option<usize> {
 }
 
 #[cfg(test)]
+mod coverage_cases;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -508,5 +531,49 @@ mod tests {
     fn control_symbols_and_double_backslashes_are_kept() {
         let out = run(&[r"\newcommand{\x}{y}a\\ \x \{ \\\x"]);
         assert_eq!(out[0].as_deref(), Ok(r"a\\ y\{ \\y"));
+    }
+
+    #[test]
+    fn the_fraction_generator_is_lowered_before_the_typesetter_sees_it() {
+        let out = run(&[
+            r"\genfrac{}{}{}{}{a}{b}",
+            r"\genfrac{}{}{0pt}{}{a}{b}",
+            r"\genfrac{(}{)}{0pt}{}{n}{k}",
+            r"\genfrac{\{}{\}}{}{}{a}{b}",
+            r"\def\g{\genfrac{}{}{0pt}{}{a}{b}}\g",
+        ]);
+        assert_eq!(out[0].as_deref(), Ok(r"\frac{a}{b}"));
+        assert_eq!(out[1].as_deref(), Ok(r"\begin{matrix}a\\b\end{matrix}"));
+        assert_eq!(out[2].as_deref(), Ok(r"\left(\begin{matrix}n\\k\end{matrix}\right)"));
+        assert_eq!(out[3].as_deref(), Ok(r"\left\{\frac{a}{b}\right\}"));
+        // A macro that writes the generator is substituted first, and its text is then lowered.
+        assert_eq!(out[4].as_deref(), Ok(r"\begin{matrix}a\\b\end{matrix}"));
+    }
+
+    #[test]
+    fn the_generator_keeps_its_refusals_and_a_user_definition_wins() {
+        let out = run(&[
+            r"\genfrac{}{}{}{}{a}",
+            r"\genfrac{}{}{2.5pt}{}{a}{b}",
+            r"\genfrac{}{}{}{2}{a}{b}",
+            r"\renewcommand{\genfrac}[6]{#5/#6}\genfrac{}{}{}{}{a}{b}",
+            r"\genfrac{}{}{}{}{a}",
+        ]);
+        assert!(out[0].as_ref().is_err_and(|error| error.contains("Missing argument for \\genfrac")), "{:?}", out[0]);
+        assert!(out[1].as_ref().is_err_and(|error| error.contains("rule thickness")), "{:?}", out[1]);
+        assert!(out[2].as_ref().is_err_and(|error| error.contains("style")), "{:?}", out[2]);
+        assert_eq!(out[3].as_deref(), Ok("a/b"));
+        assert!(out[4].is_err(), "{:?}", out[4]);
+    }
+
+    #[test]
+    fn the_negated_relations_are_expanded_as_built_in_names() {
+        let out = run(&[r"\nleqq", r"\nsupseteqq", r"\nleqqX", r"\renewcommand{\nleqq}{Q}\nleqq", r"\nleqq", r"\nleq"]);
+        assert_eq!(out[0].as_deref(), Ok(r"\not\leqq "));
+        assert_eq!(out[1].as_deref(), Ok(r"\not\supseteqq "));
+        assert_eq!(out[2].as_deref(), Ok(r"\nleqqX"));
+        assert_eq!(out[3].as_deref(), Ok("Q"));
+        assert_eq!(out[4].as_deref(), Ok("Q"));
+        assert_eq!(out[5].as_deref(), Ok(r"\nleq"));
     }
 }
