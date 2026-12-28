@@ -9,10 +9,12 @@
 //! already reads.
 
 mod ams_operators;
+mod base_delimiters;
 mod blackboard;
 mod chemistry;
 mod colon_relations;
 mod general_fraction;
+mod infix;
 mod mathtools;
 mod modulo;
 mod paired_operators;
@@ -190,6 +192,7 @@ impl Macros {
                     }
                     // Explicit definitions take precedence over the built-in symbol names.
                     match symbols::replacement(name)
+                        .or_else(|| base_delimiters::replacement(name))
                         .or_else(|| blackboard::replacement(name))
                         .or_else(|| chemistry::replacement(name))
                         .or_else(|| colon_relations::replacement(name))
@@ -207,6 +210,11 @@ impl Macros {
             at = start + len + used;
         }
         out.push_str(work.get(at..).unwrap_or_default());
+        let out = if out.contains(r"\overwithdelims") {
+            infix::expand(&out, MAX_MACROS.saturating_sub(count), source.len().saturating_add(MAX_GROWTH))?
+        } else {
+            out
+        };
         // A declared pair can override a physics command such as \abs.
         let out = if out.contains(r"\DeclarePaired")
             || out.contains(r"\x")
