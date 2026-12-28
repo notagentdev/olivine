@@ -1,13 +1,14 @@
 //! Pasted HTML as Markdown: the converter on its own, and the paste paths of
 //! the editor that use it.
 
+use std::path::Path;
 use std::rc::Rc;
 
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use olivin_core::Link;
 
 use crate::carets::Caret;
-use crate::html_paste::markdown;
+use crate::html_paste::{MAX_HTML_FILE, is_html, markdown, read_html};
 use crate::ui_tests::{focus, open, paint};
 use crate::{Editor, Embed, HtmlSource, Mode};
 
@@ -84,6 +85,49 @@ fn script_style_and_head_content_is_dropped_and_empty_html_gives_nothing() {
     assert_eq!(markdown(""), None);
     assert_eq!(markdown("   "), None);
     assert_eq!(markdown("<p>   </p>"), None);
+}
+
+#[test]
+fn only_html_files_are_html() {
+    assert!(is_html(Path::new("page.html")));
+    assert!(is_html(Path::new("PAGE.HTM")));
+    assert!(is_html(Path::new("/tmp/a.b/page.html")));
+    assert!(!is_html(Path::new("page.txt")));
+    assert!(!is_html(Path::new("page.html.txt")));
+    assert!(!is_html(Path::new("html")));
+}
+
+#[test]
+fn an_html_file_is_read_only_when_it_is_a_small_utf8_regular_file() {
+    let folder = std::env::temp_dir().join(format!("olivin-html-file-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let page = folder.join("page.html");
+    std::fs::write(&page, "<h1>Title</h1>").unwrap();
+    assert_eq!(read_html(&page).as_deref(), Some("<h1>Title</h1>"));
+    assert_eq!(read_html(&folder.join("missing.html")), None);
+    assert_eq!(read_html(&folder), None);
+    let broken = folder.join("broken.html");
+    std::fs::write(&broken, b"<p>\xff</p>").unwrap();
+    assert_eq!(read_html(&broken), None);
+    let big = folder.join("big.html");
+    std::fs::File::create(&big).unwrap().set_len(MAX_HTML_FILE + 1).unwrap();
+    assert_eq!(read_html(&big), None);
+    let empty = folder.join("empty.html");
+    std::fs::write(&empty, "").unwrap();
+    assert_eq!(read_html(&empty).as_deref(), Some(""));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symbolic_link_to_a_page_is_not_read() {
+    let folder = std::env::temp_dir().join(format!("olivin-html-link-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let page = folder.join("page.html");
+    std::fs::write(&page, "<h1>Title</h1>").unwrap();
+    let link = folder.join("link.html");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(&page, &link).unwrap();
+    assert_eq!(read_html(&link), None);
 }
 
 #[gpui::test]

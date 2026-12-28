@@ -1,8 +1,13 @@
 //! Pasted HTML as Markdown, from a reader the host gives to the editor.
 //!
+//! A dropped `.html` or `.htm` file is converted like a paste of its page, with the same conditions,
+//! so a page written into a note looks like the same page pasted into it.
+//!
 //! Contract: `docs/contracts.md`, "Stage 8, thirteenth set: pasted HTML as Markdown (olivin-editor)".
 
+use std::io::Read;
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{Context, Task, Window};
@@ -10,7 +15,7 @@ use htmd::HtmlToMarkdown;
 use htmd::options::{BulletListMarker, Options};
 use olivin_markdown::syntax::{LineKind, Syntax};
 
-use crate::{Editor, pairs};
+use crate::{Editor, EditorEvent, pairs};
 
 type Fragment = Task<Result<(String, String), String>>;
 
@@ -54,6 +59,49 @@ impl Editor {
         })
         .detach();
     }
+
+    /// Puts the Markdown of a dropped HTML file where it was dropped, and answers whether it took it.
+    ///
+    /// Only a drop of exactly one HTML file converts, and only where a paste would: with a source,
+    /// with the caret outside code and the front matter, with one caret, and not in the reading view.
+    /// Any other drop takes the host's attachment path whole and in its own order, so nothing is
+    /// read twice or reordered. The page is read and converted on a background thread, so a large one
+    /// never stalls the UI thread, and its text goes in only when the note is still as it was. A page
+    /// that cannot be converted, or a note that changed meanwhile, is handed back to the host through
+    /// [`EditorEvent::Dropped`], so a dropped file is never lost.
+    pub(crate) fn drop_html(&mut self, paths: &[PathBuf], at: usize, cx: &mut Context<Self>) -> bool {
+        if paths.len() != 1 {
+            return false;
+        }
+        let Some(path) = paths.first().cloned() else {
+            return false;
+        };
+        if !is_html(&path) || self.html_paste.is_none() || crate::reading::on(self.mode) {
+            return false;
+        }
+        if self.buffer.multiple() || !self.layout.borrow_mut().paste_converts(self.buffer.text(), &[at..at]) {
+            return false;
+        }
+        let version = self.buffer.version();
+        let read = path.clone();
+        cx.spawn(async move |this, cx| {
+            let found =
+                cx.background_executor().spawn(async move { read_html(&read).and_then(|html| markdown(&html)) }).await;
+            this.update(cx, |editor, cx| {
+                let unchanged = editor.buffer.version() == version && !crate::reading::on(editor.mode);
+                match found.filter(|_| unchanged) {
+                    Some(markdown) => {
+                        editor.move_to(at, cx);
+                        editor.insert(&markdown, cx);
+                    }
+                    None => cx.emit(EditorEvent::Dropped(vec![path])),
+                }
+            })
+            .ok();
+        })
+        .detach();
+        true
+    }
 }
 
 /// Reads the HTML the system clipboard holds now, or `None` when it holds none.
@@ -75,6 +123,34 @@ pub(crate) fn markdown(html: &str) -> Option<String> {
         .convert(html)
         .ok()?;
     (!markdown.trim().is_empty()).then_some(markdown)
+}
+
+/// The most of an HTML file a drop reads.
+pub(crate) const MAX_HTML_FILE: u64 = 4 << 20;
+
+/// Whether `path` names an HTML page: `.html` or `.htm`, in any case.
+pub(crate) fn is_html(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm"))
+}
+
+/// The HTML of the regular file at `path`, when it is at most [`MAX_HTML_FILE`] bytes of UTF-8.
+///
+/// The link's own metadata is read first and only a regular file is opened: a symbolic link or a
+/// pipe named like a page is refused, so a drop never waits on something that may never end.
+pub(crate) fn read_html(path: &Path) -> Option<String> {
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_HTML_FILE {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_HTML_FILE + 1).read_to_end(&mut bytes).ok()?;
+    if u64::try_from(bytes.len()).is_ok_and(|length| length > MAX_HTML_FILE) {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
 }
 
 /// Whether a paste at these selections may convert: outside code and the front matter.

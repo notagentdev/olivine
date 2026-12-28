@@ -190,6 +190,9 @@ impl Editor {
         let from = self.buffer.cursor();
         self.buffer.move_to(self.offset_for(position), false);
         self.moved(from, cx);
-        cx.emit(EditorEvent::Dropped(paths));
+        let at = self.buffer.cursor();
+        if !self.drop_html(&paths, at, cx) {
+            cx.emit(EditorEvent::Dropped(paths));
+        }
     }
 }

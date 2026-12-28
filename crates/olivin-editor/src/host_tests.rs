@@ -1,9 +1,11 @@
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{AnyView, ClipboardItem, Entity, Image, ImageFormat, TestAppContext, VisualTestContext, point, px, size};
 use olivin_core::Edit;
 
+use crate::html_paste::MAX_HTML_FILE;
 use crate::{Editor, EditorEvent, init};
 
 fn paint(view: &Entity<Editor>, cx: &mut VisualTestContext) {
@@ -25,6 +27,44 @@ fn events(view: &Entity<Editor>, cx: &mut VisualTestContext) -> Rc<RefCell<Vec<E
         app.subscribe(view, move |_, event: &EditorEvent, _| sink.borrow_mut().push(event.clone())).detach()
     });
     events
+}
+
+/// The paths of the last drop the editor left for the host to attach.
+fn attached(log: &Rc<RefCell<Vec<EditorEvent>>>) -> Vec<PathBuf> {
+    log.borrow()
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            EditorEvent::Dropped(paths) => Some(paths.clone()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// A folder of this test's own.
+fn folder(tag: &str) -> PathBuf {
+    let folder = std::env::temp_dir().join(format!("olivin-drop-{}-{tag}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+/// A file of `contents` in this test's folder.
+fn file(tag: &str, name: &str, contents: &[u8]) -> PathBuf {
+    let path = folder(tag).join(name);
+    std::fs::write(&path, contents).unwrap();
+    path
+}
+
+/// An HTML file that claims more bytes than a drop reads, without writing them.
+fn oversized(tag: &str) -> PathBuf {
+    let path = folder(tag).join("big.html");
+    std::fs::File::create(&path).unwrap().set_len(MAX_HTML_FILE + 1).unwrap();
+    path
+}
+
+/// Gives the editor the clipboard source a drop needs to convert a page.
+fn paste_source(view: &Entity<Editor>, cx: &mut VisualTestContext) {
+    view.update(cx, |view, cx| view.set_html_paste(Some(Rc::new(|| None)), cx));
 }
 
 #[gpui::test]
@@ -219,4 +259,107 @@ fn text_clipboard_takes_precedence_and_empty_drop_does_nothing(cx: &mut TestAppC
     view.update(cx, |v, cx| v.drop_paths(Vec::new(), point(px(200.), px(200.)), cx));
     assert_eq!(log.borrow().len(), count);
     assert!(!log.borrow().iter().any(|e| matches!(e, EditorEvent::Pasted(_))));
+}
+
+#[gpui::test]
+fn a_dropped_html_file_becomes_markdown_where_it_is_dropped(cx: &mut TestAppContext) {
+    let (view, cx) = open("", cx);
+    paste_source(&view, cx);
+    let log = events(&view, cx);
+    let page = file("html", "page.html", b"<h1>Title</h1>");
+    view.update(cx, |v, cx| v.drop_paths(vec![page], point(px(0.), px(0.)), cx));
+    cx.run_until_parked();
+    paint(&view, cx);
+    assert_eq!(view.read_with(cx, |v, _| v.text().to_owned()), "# Title");
+    assert_eq!(view.read_with(cx, |v, _| v.cursor()), "# Title".len());
+    assert!(attached(&log).is_empty());
+    view.update(cx, |v, _| assert!(v.buffer.undo()));
+    assert_eq!(view.read_with(cx, |v, _| v.text().to_owned()), "");
+}
+
+#[gpui::test]
+fn a_drop_of_several_files_attaches_all_of_them_in_their_own_order(cx: &mut TestAppContext) {
+    let (view, cx) = open("note\n", cx);
+    paste_source(&view, cx);
+    let log = events(&view, cx);
+    let page = file("several", "page.HTM", b"<h1>Title</h1>");
+    let more = file("several", "more.html", b"<ul><li>a</li><li>b</li></ul>");
+    let shot = PathBuf::from("shot.png");
+    let drop = vec![page.clone(), shot.clone(), more.clone()];
+    view.update(cx, |v, cx| v.drop_paths(drop, point(px(0.), px(0.)), cx));
+    cx.run_until_parked();
+    paint(&view, cx);
+    assert_eq!(view.read_with(cx, |v, _| v.text().to_owned()), "note\n");
+    assert_eq!(attached(&log), vec![page, shot, more]);
+}
+
+#[gpui::test]
+fn a_page_a_drop_cannot_read_is_attached_instead(cx: &mut TestAppContext) {
+    let (view, cx) = open("note", cx);
+    paste_source(&view, cx);
+    let log = events(&view, cx);
+    let broken = file("unreadable", "broken.html", b"<p>\xff</p>");
+    view.update(cx, |v, cx| v.drop_paths(vec![broken.clone()], point(px(0.), px(0.)), cx));
+    cx.run_until_parked();
+    paint(&view, cx);
+    assert_eq!(view.read_with(cx, |v, _| v.text().to_owned()), "note");
+    assert_eq!(attached(&log), vec![broken]);
+}
+
+#[gpui::test]
+fn a_page_too_large_for_a_drop_is_attached_instead(cx: &mut TestAppContext) {
+    let (view, cx) = open("note", cx);
+    paste_source(&view, cx);
+    let log = events(&view, cx);
+    let big = oversized("oversized");
+    view.update(cx, |v, cx| v.drop_paths(vec![big.clone()], point(px(0.), px(0.)), cx));
+    cx.run_until_parked();
+    paint(&view, cx);
+    assert_eq!(view.read_with(cx, |v, _| v.text().to_owned()), "note");
+    assert_eq!(attached(&log), vec![big]);
+}
+
+#[gpui::test]
+fn an_html_file_dropped_into_code_is_attached_instead(cx: &mut TestAppContext) {
+    let (view, cx) = open("```\ncode\n```", cx);
+    paste_source(&view, cx);
+    let log = events(&view, cx);
+    let page = file("code", "page.html", b"<h1>Title</h1>");
+    view.update(cx, |v, cx| {
+        let origin = v.text_origin(v.column.get());
+        let y = v.layout.borrow().caret(6).y;
+        let position = point(origin.x, origin.y + y);
+        let at = v.offset_for(position);
+        assert!((4..=8).contains(&at), "{at} is not inside the fenced code");
+        v.drop_paths(vec![page.clone()], position, cx);
+    });
+    paint(&view, cx);
+    assert_eq!(view.read_with(cx, |v, _| v.text().to_owned()), "```\ncode\n```");
+    assert_eq!(attached(&log), vec![page]);
+}
+
+#[gpui::test]
+fn a_page_dropped_while_the_note_is_edited_is_attached_instead(cx: &mut TestAppContext) {
+    let (view, cx) = open("note", cx);
+    paste_source(&view, cx);
+    let log = events(&view, cx);
+    let page = file("edited", "page.html", b"<h1>Title</h1>");
+    view.update(cx, |v, cx| v.drop_paths(vec![page.clone()], point(px(0.), px(0.)), cx));
+    view.update(cx, |v, cx| v.insert("x", cx));
+    cx.run_until_parked();
+    paint(&view, cx);
+    assert_eq!(view.read_with(cx, |v, _| v.text().to_owned()), "xnote");
+    assert_eq!(attached(&log), vec![page]);
+}
+
+#[gpui::test]
+fn a_page_dropped_without_a_source_is_attached_instead(cx: &mut TestAppContext) {
+    let (view, cx) = open("note", cx);
+    let log = events(&view, cx);
+    let page = file("unsourced", "page.html", b"<h1>Title</h1>");
+    view.update(cx, |v, cx| v.drop_paths(vec![page.clone()], point(px(0.), px(0.)), cx));
+    cx.run_until_parked();
+    paint(&view, cx);
+    assert_eq!(view.read_with(cx, |v, _| v.text().to_owned()), "note");
+    assert_eq!(attached(&log), vec![page]);
 }
