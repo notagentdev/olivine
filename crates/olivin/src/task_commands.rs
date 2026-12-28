@@ -12,6 +12,10 @@ use olivin_tasks::{
 
 #[path = "task_mdbase.rs"]
 mod task_mdbase;
+#[path = "task_mdbase_repair.rs"]
+mod task_mdbase_repair;
+#[path = "task_repair_dialog.rs"]
+mod task_repair_dialog;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Operation {
@@ -35,6 +39,7 @@ pub(super) enum Operation {
     Refresh,
     ArchiveDone,
     CheckCollection,
+    RepairNote,
 }
 
 impl Workspace {
@@ -45,6 +50,7 @@ impl Workspace {
             Operation::Refresh => return self.refresh_feeds(cx),
             Operation::ArchiveDone => return self.archive_done_tasks(cx),
             Operation::CheckCollection => return self.check_task_mdbase(cx),
+            Operation::RepairNote => return self.repair_task_note(window, cx),
             Operation::Search => {
                 let search = cx.new(|cx| Search::new(self, cx));
                 self.show_task_dialog(search, window, cx);

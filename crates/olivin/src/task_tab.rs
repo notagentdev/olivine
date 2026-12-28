@@ -151,6 +151,7 @@ pub(crate) static COMMANDS: &[Command] = &[
     task_command!("edit","Create or edit task",Operation::Edit),
     task_command!("new-note","Create task note",Operation::CreateNote),
     task_command!("edit-note","Edit current task note",Operation::EditNote),
+    task_command!("repair-note","Repair current task note",Operation::RepairNote),
     task_command!("quick-search","Quick search",Operation::Search),
     Command { id: "tasks:sync-caldav", title: "Tasks: Sync with CalDAV", key: None, action: || Box::new(actions::SyncCalDav) },
     Command { id: "tasks:set-caldav-password", title: "Tasks: Set CalDAV password", key: None, action: || Box::new(actions::SetCalDavPassword) },
