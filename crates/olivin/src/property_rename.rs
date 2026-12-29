@@ -367,6 +367,25 @@ impl Work {
         let mut skipped = 0;
         let mut failed = false;
         let vault = Vault::open(&self.root).ok();
+        // Check every undo target before writing any of them. A note changed since the bulk
+        // operation must not leave the other notes partially undone.
+        if let Change::Undo(entries) = &self.change
+            && entries.iter().any(|entry| {
+                vault.as_ref().and_then(|vault| self.read(vault, &entry.path)).as_deref() != Some(entry.after.as_str())
+            })
+        {
+            return Intake {
+                change: self.change,
+                disk,
+                open,
+                undo: Vec::new(),
+                changed: 0,
+                skipped: self.paths.len(),
+                failed: true,
+                batch: 8,
+                background: start.elapsed(),
+            };
+        }
         for path in &self.paths {
             match vault.as_ref().and_then(|vault| self.rename(vault, path, snapshot)) {
                 Some(Renamed::Open(edit)) => open.push_back(edit),

@@ -364,6 +364,29 @@ fn undo_puts_back_what_the_last_change_wrote(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn undo_checks_all_notes_before_writing_and_can_be_retried(cx: &mut TestAppContext) {
+    let before = "---\npriority: 2\n---\n";
+    let after = "---\npriority: \"2\"\n---\n";
+    let fixture = Fixture::new(&[("a.md", before), ("b.md", before)]);
+    let (ws, cx) = launch(cx, &fixture, &[], false);
+    kind(cx, "priority", "text");
+    assert_eq!(wait_message(cx, &ws, "Changed "), "Changed \"priority\" to Text in 2 notes");
+    fs::write(fixture.root.join("b.md"), "---\npriority: outside\n---\n").unwrap();
+    undo(cx, "priority");
+    assert_eq!(wait_message(cx, &ws, "Undid "), "Undid the last property change in 0 notes; 2 notes left as they are");
+    assert_eq!(disk(&fixture, "a.md"), after);
+    assert_eq!(disk(&fixture, "b.md"), "---\npriority: outside\n---\n");
+    assert!(cx.read(|app| ws.read(app).property_undo_for_test()).is_some());
+
+    fs::write(fixture.root.join("b.md"), after).unwrap();
+    undo(cx, "priority");
+    assert_eq!(wait_message(cx, &ws, "Undid "), "Undid the last property change in 2 notes");
+    assert_eq!(disk(&fixture, "a.md"), before);
+    assert_eq!(disk(&fixture, "b.md"), before);
+    assert_eq!(cx.read(|app| ws.read(app).property_undo_for_test()), None);
+}
+
+#[gpui::test]
 fn undo_leaves_a_note_that_changed_since_the_change_alone(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "---\npriority: 2\n---\n")]);
     let (ws, cx) = launch(cx, &fixture, &[], false);
