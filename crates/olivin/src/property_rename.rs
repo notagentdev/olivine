@@ -125,6 +125,10 @@ enum Step {
 }
 
 impl Change {
+    fn transactional(&self) -> bool {
+        !matches!(self, Self::Bulk(Bulk::Key { .. }))
+    }
+
     fn status(&self) -> &'static str {
         match self {
             Self::Bulk(Bulk::Key { .. }) => RENAMING,
@@ -307,6 +311,22 @@ fn undo_record(entries: Vec<UndoEntry>) -> Option<Vec<UndoEntry>> {
     (bytes <= UNDO_LIMIT).then_some(entries)
 }
 
+/// Only reverse our own write. In particular a replacement, a symlink or
+/// a subsequent external edit must survive a failed transaction.
+fn restore_entry(vault: &Vault, entry: &UndoEntry) -> bool {
+    checked_version(vault, &entry.path, &entry.after)
+        .is_some_and(|version| vault.replace_read(version, &entry.before).is_ok())
+}
+
+fn checked_version(vault: &Vault, path: &VaultPath, expected: &str) -> Option<olivin_vault::ReadVersion> {
+    let file = path.to_fs(vault.root());
+    if file.canonicalize().ok()? != file || !file.is_file() {
+        return None;
+    }
+    let version = vault.read_for_replace(path).ok()?;
+    (version.text() == expected).then_some(version)
+}
+
 impl Work {
     fn read(&self, vault: &Vault, path: &VaultPath) -> Option<String> {
         #[cfg(test)]
@@ -326,6 +346,17 @@ impl Work {
         vault.write(path, text).is_ok()
     }
 
+    fn commit_edit(&self, vault: &Vault, path: &VaultPath, before: &str, after: &str) -> bool {
+        let Some(version) = checked_version(vault, path, before) else {
+            return false;
+        };
+        #[cfg(test)]
+        if let Some(write) = self.tests.write {
+            return write(vault, path, after);
+        }
+        vault.replace_read(version, after).is_ok()
+    }
+
     fn rename(&self, vault: &Vault, path: &VaultPath, snapshot: Option<(&Snapshots, u64)>) -> Option<Renamed> {
         if path.kind() != FileKind::Note {
             return None;
@@ -340,7 +371,7 @@ impl Work {
             if let Some((store, now)) = snapshot {
                 store.take_forced(path, &text, now).ok()?;
             }
-            if self.open.contains(path) {
+            if self.change.transactional() || self.open.contains(path) {
                 let after = edit.apply(&text)?;
                 return Some(Renamed::Open(OpenEdit { path: path.clone(), text, after, edit }));
             }
@@ -367,35 +398,45 @@ impl Work {
         let mut skipped = 0;
         let mut failed = false;
         let vault = Vault::open(&self.root).ok();
-        // Check every undo target before writing any of them. A note changed since the bulk
-        // operation must not leave the other notes partially undone.
-        if let Change::Undo(entries) = &self.change
-            && entries.iter().any(|entry| {
-                vault.as_ref().and_then(|vault| self.read(vault, &entry.path)).as_deref() != Some(entry.after.as_str())
-            })
-        {
-            return Intake {
-                change: self.change,
-                disk,
-                open,
-                undo: Vec::new(),
-                changed: 0,
-                skipped: self.paths.len(),
-                failed: true,
-                batch: 8,
-                background: start.elapsed(),
-            };
-        }
+        let mut planned = Vec::new();
+        // Keep the original text of every participating note until the batch
+        // commits. A late change must never become the new input of an undo.
         for path in &self.paths {
             match vault.as_ref().and_then(|vault| self.rename(vault, path, snapshot)) {
-                Some(Renamed::Open(edit)) => open.push_back(edit),
+                Some(Renamed::Open(edit)) if self.open.contains(path) => open.push_back(edit),
+                Some(Renamed::Open(edit)) => planned.push(edit),
                 Some(Renamed::Disk(entry)) => disk.push_back(entry),
                 Some(Renamed::Absent) => {}
-                Some(Renamed::Unchanged) => skipped += 1,
+                Some(Renamed::Unchanged) => {
+                    skipped += 1;
+                    failed |= matches!(self.change, Change::Undo(_));
+                }
                 None => {
                     failed = true;
                     skipped += 1;
                 }
+            }
+        }
+        if self.change.transactional() {
+            if !failed && let Some(vault) = &vault {
+                for edit in planned {
+                    let OpenEdit { path, text, after, .. } = edit;
+                    if !self.commit_edit(vault, &path, &text, &after) {
+                        failed = true;
+                        break;
+                    }
+                    if let Ok(mut written) = self.written.lock() {
+                        written.insert(path.clone());
+                    }
+                    disk.push_back(UndoEntry { path, before: text, after });
+                }
+            }
+            if failed {
+                open.clear();
+                if let Some(vault) = &vault {
+                    disk.retain(|entry| !restore_entry(vault, entry));
+                }
+                skipped = self.paths.len().saturating_sub(disk.len());
             }
         }
         Intake {
@@ -616,8 +657,20 @@ impl Workspace {
                 window.defer(cx, move |window, cx| {
                     this.update(cx, |this, cx| {
                         let saved = this.index_of(&Target::File(open.path.clone())).is_some_and(|index| {
+                            // A user or the watcher may have advanced the note since the
+                            // editor emitted Changed. Never save a later edit as this batch.
+                            if result.change.transactional()
+                                && (!this
+                                    .open_editor(&open.path)
+                                    .is_some_and(|editor| editor.read(cx).text() == open.after)
+                                    || checked_version(this.session.vault(), &open.path, &open.text).is_none())
+                            {
+                                return false;
+                            }
                             this.save(index, cx);
                             this.tabs.get(index).is_some_and(|tab| !tab.save.dirty)
+                                && (!result.change.transactional()
+                                    || this.session.vault().read(&open.path).is_ok_and(|text| text == open.after))
                         });
                         if saved {
                             result.changed += 1;
@@ -629,6 +682,16 @@ impl Workspace {
                         } else {
                             result.skipped += 1;
                             result.failed = true;
+                            if result.change.transactional() {
+                                if let Some(editor) = this.open_editor(&open.path)
+                                    && editor.read(cx).text() == open.after
+                                {
+                                    let revert = Edit { range: 0..open.after.len(), text: open.text };
+                                    editor.update(cx, |editor, cx| editor.edit(&revert, cx));
+                                }
+                                this.rollback_property_change(result, window, cx);
+                                return;
+                            }
                         }
                         this.next_property_rename_frame(result, start, window, cx);
                     })
@@ -638,10 +701,49 @@ impl Workspace {
             }
             result.skipped += 1;
             result.failed = true;
+            if result.change.transactional() {
+                self.rollback_property_change(result, window, cx);
+                return;
+            }
         }
         let elapsed = start.elapsed().as_micros().max(1);
         result.batch = usize::try_from((take as u128 * 4_000) / elapsed).unwrap_or(1).clamp(1, 32);
         self.next_property_rename_frame(result, start, window, cx);
+    }
+
+    // A tab may have become dirty while the background phase ran. Refresh
+    // restored notes through the same conflict-aware path as file watcher events.
+    fn rollback_property_change(&mut self, mut result: Intake, window: &mut Window, cx: &mut Context<Self>) {
+        result.skipped += result.open.len();
+        result.open.clear();
+        let root = self.session.vault().root().to_owned();
+        let this = cx.weak_entity();
+        window
+            .spawn(cx, async move |cx| {
+                let (result, changes) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let mut changes = Vec::new();
+                        if let Ok(vault) = Vault::open(root) {
+                            result.undo.retain(|entry| {
+                                changes.push(VaultEvent::Changed(entry.path.clone()));
+                                !restore_entry(&vault, entry)
+                            });
+                            result.skipped += result.changed.saturating_sub(result.undo.len());
+                            result.changed = result.undo.len();
+                        }
+                        (result, changes)
+                    })
+                    .await;
+                cx.update(|window, cx| {
+                    this.update(cx, |this, cx| {
+                        this.apply_events(changes, cx);
+                        this.next_property_rename_frame(result, Instant::now(), window, cx);
+                    })
+                })
+                .ok();
+            })
+            .detach();
     }
 
     fn edit_open_property(&mut self, open: &OpenEdit, cx: &mut Context<Self>) -> bool {
@@ -696,6 +798,10 @@ impl Workspace {
             Change::Bulk(_) => {}
             // A step that put nothing back keeps its record, so it can be
             // asked again once the notes it needs are as it wrote them.
+            Change::Undo(entries) if result.failed && result.changed > 0 => {
+                let pending = entries.iter().filter(|old| !result.undo.iter().any(|entry| entry.path == old.path));
+                self.property_rename.undo = undo_record(pending.cloned().collect());
+            }
             Change::Undo(_) if result.failed || result.changed == 0 => {}
             Change::Undo(_) => self.property_rename.undo = None,
         }

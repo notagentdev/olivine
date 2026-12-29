@@ -423,3 +423,44 @@ fn rename_property_in_two_thousand_of_ten_thousand_notes(cx: &mut TestAppContext
         "property rename, 10,000 notes / 2,000 changed: background {background:?}; longest intake frame {max_frame:?}"
     );
 }
+
+#[gpui::test]
+fn a_late_undo_conflict_rolls_back_earlier_writes(cx: &mut TestAppContext) {
+    let before = "---\npriority: 2\n---\n";
+    let after = "---\npriority: \"2\"\n---\n";
+    let fixture = Fixture::new(&[("a.md", before), ("b.md", before)]);
+    let (ws, cx) = launch(cx, &fixture, &[], false);
+    kind(cx, "priority", "text");
+    assert_eq!(wait_message(cx, &ws, "Changed "), "Changed \"priority\" to Text in 2 notes");
+    ws.update(cx, |ws, _| {
+        ws.property_rename_write_for_test(|vault, path, text| {
+            let other = if path.as_str() == "a.md" { "b.md" } else { "a.md" };
+            fs::write(vault.root().join(other), "outside").unwrap();
+            vault.write(path, text).is_ok()
+        })
+    });
+    undo(cx, "priority");
+    assert_eq!(wait_message(cx, &ws, "Undid "), "Undid the last property change in 0 notes; 2 notes left as they are");
+    let pair = [disk(&fixture, "a.md"), disk(&fixture, "b.md")];
+    assert!(pair.iter().any(|text| text == "outside"));
+    assert!(pair.iter().any(|text| text == after));
+    assert!(cx.read(|app| ws.read(app).property_undo_for_test()).is_some());
+}
+
+#[gpui::test]
+fn a_failed_type_change_rolls_back_the_successful_write(cx: &mut TestAppContext) {
+    let before = "---\npriority: 2\n---\n";
+    let fixture = Fixture::new(&[("a.md", before), ("b.md", before)]);
+    let (ws, cx) = launch(cx, &fixture, &[], false);
+    ws.update(cx, |ws, _| {
+        ws.property_rename_write_for_test(|vault, path, text| {
+            let other = if path.as_str() == "a.md" { "b.md" } else { "a.md" };
+            fs::read_to_string(vault.root().join(other)).unwrap() != text && vault.write(path, text).is_ok()
+        })
+    });
+    kind(cx, "priority", "text");
+    assert_eq!(wait_message(cx, &ws, "Changed "), "Changed \"priority\" to Text in 0 notes; 2 notes left as they are");
+    assert_eq!(disk(&fixture, "a.md"), before);
+    assert_eq!(disk(&fixture, "b.md"), before);
+    assert!(cx.read(|app| ws.read(app).property_undo_for_test()).is_none());
+}
