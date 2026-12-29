@@ -83,10 +83,28 @@ impl Workspace {
             // No timer at all while the assistant is off: this runs on every key.
             return;
         }
+        // A pause belongs to the editor and caret that produced the edit, not
+        // whichever note happens to be active when the timer fires.
+        let Some(view) = self.toolbar_editor() else { return };
+        let editor = view.read(cx);
+        let at = editor.cursor();
+        let version = editor.text_version();
+        let service = self.toolbar.config.ai.clone();
+        let view = view.downgrade();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(DEBOUNCE).await;
             this.update(cx, |this, cx| {
-                if this.toolbar.inline.generation == generation {
+                if this.toolbar.inline.generation != generation || this.toolbar.config.ai != service {
+                    return;
+                }
+                let Some(view) = view.upgrade() else { return };
+                let editor = view.read(cx);
+                if this.toolbar_editor().as_ref() == Some(&view)
+                    && editor.text_version() == version
+                    && editor.cursor() == at
+                    && editor.mode() != Mode::Reading
+                    && editor.selection().is_empty()
+                {
                     this.inline_send(generation, false, cx);
                 }
             })
@@ -206,7 +224,10 @@ impl Workspace {
         let in_front = self.toolbar_editor().as_ref() == Some(&view);
         let stands = {
             let editor = view.read(cx);
-            asked.stands(in_front, editor.text(), editor.cursor(), &self.toolbar.config.ai)
+            let selection = editor.selection();
+            editor.mode() != Mode::Reading
+                && selection.start == selection.end
+                && asked.stands(in_front, editor.text(), editor.cursor(), &self.toolbar.config.ai)
         };
         if !stands {
             return;

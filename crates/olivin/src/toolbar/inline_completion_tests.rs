@@ -125,6 +125,31 @@ fn typing_asks_once_after_the_pause(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_cursor_move_cancels_the_pending_automatic_request(cx: &mut TestAppContext) {
+    let (setup, _fixture, offline, cx) = open(cx, "The garden has ", true, vec![Ok("a shed.".to_owned())]);
+    let editor = editor_of(cx, &setup);
+    setup.update(cx, |workspace, cx| workspace.inline_typed(cx));
+    cx.simulate_keystrokes("left");
+    repaint(cx);
+    advance(cx, 500);
+    assert!(asked(&offline).is_empty());
+    assert_eq!(shown(cx, &editor), None);
+}
+
+#[gpui::test]
+fn a_manual_request_supersedes_the_pending_automatic_request(cx: &mut TestAppContext) {
+    let (setup, _fixture, offline, cx) = open(cx, "The garden has ", true, vec![Ok("a shed.".to_owned())]);
+    setup.update(cx, |workspace, cx| workspace.inline_typed(cx));
+    setup.update(cx, |workspace, cx| workspace.inline_now(cx));
+    repaint(cx);
+    advance(cx, 500);
+    assert_eq!(asked(&offline).len(), 1);
+    cx.simulate_keystrokes("tab");
+    repaint(cx);
+    assert_eq!(text_of(cx, &editor_of(cx, &setup)), "The garden has a shed.");
+}
+
+#[gpui::test]
 fn an_inline_suggestion_uses_the_configured_fast_model(cx: &mut TestAppContext) {
     let (setup, _fixture, offline, cx) = open(cx, "The garden has ", true, vec![Ok("a shed.".to_owned())]);
     setup.update(cx, |workspace, _| workspace.toolbar.config.ai.routing.fast_model = Some("fast-model".to_owned()));
