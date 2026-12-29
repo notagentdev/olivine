@@ -2,6 +2,7 @@
 //! on when its script is read from the right.
 
 use gpui::{TestAppContext, TextAlign, point, px};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     bidi::{Carets, Direction, Edge, levels},
@@ -198,6 +199,35 @@ fn typing_at_the_end_of_a_line_read_to_the_right_keeps_its_bytes(cx: &mut TestAp
     view.read_with(cx, |view, _| {
         assert_eq!(view.layout.borrow().paragraph_align(0), Some(TextAlign::Right));
     });
+}
+
+#[gpui::test]
+fn wrapped_mixed_direction_movement_stays_on_grapheme_boundaries(cx: &mut TestAppContext) {
+    let source = "abc שלום, 123! a\u{301} ".repeat(16);
+    let boundaries: Vec<usize> = source.grapheme_indices(true).map(|(at, _)| at).chain([source.len()]).collect();
+    let (view, cx) = open(&source, cx);
+    focus(&view, cx);
+    let (first, last) = view.read_with(cx, |view, _| {
+        let layout = view.layout.borrow();
+        (layout.caret(0), layout.caret(source.len()))
+    });
+    assert!(last.y > first.y, "the paragraph must wrap");
+    let mut visited = Vec::new();
+    for start in [0, source.len() - "abc שלום, 123! a\u{301} ".len()] {
+        view.update(cx, |view, cx| view.move_to(start, cx));
+        paint(&view, cx);
+        for key in ["right", "left", "right", "left"] {
+            for _ in 0..30 {
+                cx.simulate_keystrokes(key);
+                paint(&view, cx);
+                let at = view.read_with(cx, |view, _| view.buffer.cursor());
+                assert!(boundaries.contains(&at), "{key} landed inside a grapheme at {at}");
+                visited.push(at);
+            }
+        }
+    }
+    assert!(visited.iter().any(|at| *at >= "abc שלום, 123!".len()));
+    assert_eq!(view.read_with(cx, |view, _| view.text().to_owned()), source);
 }
 
 #[gpui::test]
