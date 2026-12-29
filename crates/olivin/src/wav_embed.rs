@@ -36,6 +36,7 @@ pub(super) struct WavEmbed {
     playback: Playback,
     /// Counts the reads, so a read that arrives after a newer one is dropped.
     job: u64,
+    release_registered: bool,
 }
 
 enum Playback {
@@ -49,11 +50,18 @@ enum Playback {
 impl WavEmbed {
     /// An audio file of `name` whose bytes are still being read.
     pub(super) fn reading(name: String) -> Self {
-        Self { name, playback: Playback::Reading, job: 0 }
+        Self { name, playback: Playback::Reading, job: 0, release_registered: false }
     }
 
     /// Reads `path` of the vault at `root` for `gate`, and shows its controls when the bytes are here.
     pub(super) fn open(&mut self, path: VaultPath, root: PathBuf, gate: Gate, cx: &mut Context<Self>) {
+        if !self.release_registered {
+            self.release_registered = true;
+            cx.on_release(|this, cx| this.stop(cx)).detach();
+        }
+        self.stop(cx);
+        self.playback = Playback::Reading;
+        cx.notify();
         self.job += 1;
         let job = self.job;
         cx.spawn(async move |this, cx| {
@@ -70,6 +78,15 @@ impl WavEmbed {
             .ok();
         })
         .detach();
+    }
+
+    fn stop(&mut self, cx: &mut App) {
+        if let Playback::Ready(controls) = &self.playback {
+            controls.update(cx, |controls, cx| {
+                controls.pause_when(Rc::new(|_| true));
+                controls.stop(cx);
+            });
+        }
     }
 
     /// What went wrong, when the file could not become a note.
@@ -91,7 +108,7 @@ impl WavEmbed {
         cx: &mut Context<Self>,
     ) -> Self {
         let playback = Playback::Ready(controls_with(bytes, opener, gate, cx));
-        Self { name: name.to_owned(), playback, job: 0 }
+        Self { name: name.to_owned(), playback, job: 0, release_registered: false }
     }
 }
 

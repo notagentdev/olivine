@@ -139,6 +139,21 @@ fn a_video_file_in_a_note_shows_its_player(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn reopening_a_video_embed_stops_the_old_player_before_reading(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("clip.avi"), avi(2)).unwrap();
+    let path = VaultPath::new("clip.avi").unwrap();
+    let (embed, hidden, cx) = window(cx);
+    open(&embed, path.clone(), dir.path().to_path_buf(), hidden.clone(), cx);
+    let old = player(&embed, cx);
+    click(cx, "video-play");
+    assert!(playing(&old, cx));
+    embed.update(cx, |embed, cx| embed.open(path, dir.path().to_path_buf(), gate(hidden), cx));
+    assert!(!playing(&old, cx));
+    assert!(embed.read_with(cx, |embed, _| embed.player_for_test()).is_none());
+}
+
+#[gpui::test]
 fn a_note_that_is_hidden_pauses_its_player(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().expect("a temporary vault");
     fs::write(dir.path().join("clip.avi"), avi(2)).expect("write the video file");

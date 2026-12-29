@@ -133,6 +133,18 @@ fn a_note_plays_only_when_its_controls_are_pressed(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn reopening_an_audio_embed_stops_the_old_sound_before_reading(cx: &mut TestAppContext) {
+    let (embed, note, hidden, cx) = window(cx, Duration::from_secs(4));
+    click(cx, "wav-play");
+    assert!(note.borrow().playing);
+    let dir = tempfile::tempdir().unwrap();
+    let path = VaultPath::new("beep.wav").unwrap();
+    embed.update(cx, |embed, cx| embed.open(path, dir.path().to_path_buf(), gate(hidden), cx));
+    assert!(!note.borrow().playing);
+    assert!(note.borrow().stopped > 0);
+}
+
+#[gpui::test]
 fn a_note_that_is_no_longer_shown_pauses_and_comes_back_paused(cx: &mut TestAppContext) {
     let (_, note, hidden, cx) = window(cx, Duration::from_secs(4));
     click(cx, "wav-play");

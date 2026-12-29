@@ -32,6 +32,7 @@ pub(super) struct VideoEmbed {
     playback: Playback,
     /// Counts the reads, so a read that arrives after a newer one is dropped.
     job: u64,
+    release_registered: bool,
     /// Whether the note this embed is written in is the one on screen. True means hidden.
     gate: Option<Gate>,
     /// A resolved vault path and its workspace, used only when the user requests the file tab.
@@ -49,11 +50,18 @@ enum Playback {
 impl VideoEmbed {
     /// A video file of `name` whose bytes are still being read.
     pub(super) fn reading(name: String) -> Self {
-        Self { name, playback: Playback::Reading, job: 0, gate: None, original: None }
+        Self { name, playback: Playback::Reading, job: 0, release_registered: false, gate: None, original: None }
     }
 
     /// Reads `path` of the vault at `root` for `gate`, and shows its player when the bytes are here.
     pub(super) fn open(&mut self, path: VaultPath, root: PathBuf, gate: Gate, cx: &mut Context<Self>) {
+        if !self.release_registered {
+            self.release_registered = true;
+            cx.on_release(|this, cx| this.stop(cx)).detach();
+        }
+        self.stop(cx);
+        self.playback = Playback::Reading;
+        cx.notify();
         self.job += 1;
         let job = self.job;
         self.gate = Some(gate);
@@ -74,6 +82,12 @@ impl VideoEmbed {
             .ok();
         })
         .detach();
+    }
+
+    fn stop(&mut self, cx: &mut App) {
+        if let Playback::Ready(player) = &self.playback {
+            player.update(cx, |player, cx| player.set_visible(false, cx));
+        }
     }
 
     /// The player of `bytes`, hidden while the gate says the note is not the one shown.
