@@ -17,8 +17,10 @@ mod general_fraction;
 mod infix;
 mod mathtools;
 mod modulo;
+mod overlap;
 mod paired_operators;
 mod physics;
+mod shifts;
 mod spacing;
 mod symbols;
 
@@ -210,6 +212,16 @@ impl Macros {
             at = start + len + used;
         }
         out.push_str(work.get(at..).unwrap_or_default());
+        let out = if out.contains(r"\raise") || out.contains(r"\lower") {
+            shifts::expand(&out, MAX_MACROS.saturating_sub(count), source.len().saturating_add(MAX_GROWTH))?
+        } else {
+            out
+        };
+        let out = if out.contains(r"\mathllap") || out.contains(r"\mathrlap") || out.contains(r"\mathclap") {
+            overlap::expand(&out, MAX_MACROS.saturating_sub(count), source.len().saturating_add(MAX_GROWTH))?
+        } else {
+            out
+        };
         let out = if out.contains(r"\overwithdelims") {
             infix::expand(&out, MAX_MACROS.saturating_sub(count), source.len().saturating_add(MAX_GROWTH))?
         } else {

@@ -6,6 +6,7 @@ use latex_rust::{BoxContent, Color, Dim, MathBox, MathFont};
 
 pub(crate) const LLAP: u8 = 4;
 pub(crate) const RLAP: u8 = 5;
+pub(crate) const CLAP: u8 = 15;
 pub(crate) const SMASH: u8 = 6;
 pub(crate) const SMASH_TOP: u8 = 7;
 /// The glyph of the part drawn as three dashes on its ink (`\tripledash` of mhchem).
@@ -280,6 +281,15 @@ pub(crate) fn apply(node: &mut MathBox, font: &MathFont) -> bool {
     let outer = em(&node.shift);
     let mut result = match (kind, code) {
         (RAISE, amount) => {
+            // The color marker bypasses the row's italic correction for a single variable.
+            // Compound rows and scripted bases already include their own correction.
+            if let BoxContent::Glyph { ch, .. } = &inner.content
+                && ch.is_alphabetic()
+                && !inner.italic.is_zero()
+            {
+                let correction = MathBox::kern(inner.italic.clone());
+                inner = hlist(vec![inner, correction]);
+            }
             inner.shift = dim(em(&inner.shift) + (f32::from(amount) - 128.) / 100.);
             inner
         }
@@ -290,6 +300,10 @@ pub(crate) fn apply(node: &mut MathBox, font: &MathFont) -> bool {
         (_, RLAP) => {
             let width = inner.width.clone();
             hlist(vec![inner, MathBox::kern(-width)])
+        }
+        (_, CLAP) => {
+            let half = inner.width.clone() / Dim::from_i64(2);
+            hlist(vec![MathBox::kern(-half.clone()), inner, MathBox::kern(-half)])
         }
         (_, SMASH) => {
             let mut wrapped = hlist(vec![inner]);
