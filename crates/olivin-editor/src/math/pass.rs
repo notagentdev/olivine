@@ -111,7 +111,10 @@ pub(crate) fn run(syntax: &Syntax, text: &str) -> Vec<Resolved> {
         let result = macros
             .expand(&without_comments(&formula.raw))
             .and_then(|source| chem::expand(&source))
-            .and_then(|source| structure(&source, formula.display, &mut own))
+            .and_then(|source| {
+                envs::validate_columns(&source)?;
+                structure(&source, formula.display, &mut own)
+            })
             .map(|(source, tags)| (envs::rewrite(&source), tags));
         let source = result.and_then(|(source, tags)| {
             for (label, tag) in &own {
@@ -543,6 +546,23 @@ mod tests {
             assert_eq!(out[0].tags, vec![Arc::from(r"\text{(1)}"), Arc::from(r"\text{(3)}")]);
             assert_eq!(&*out[1].source, r"\text{1}\text{3}");
         }
+    }
+
+    #[test]
+    fn alignat_validates_declared_columns_before_tag_processing() {
+        for count in ["", "0", "-1", "abc", "999999999999999999999999999999999"] {
+            let note = format!("$$\n\\begin{{alignat}}{{{count}}}a&=b\\end{{alignat}}\n$$");
+            let out = pass(&note);
+            assert!(out[0].source.starts_with(ERROR), "{count}: {}", out[0].source);
+        }
+        let too_many = pass("$$\n\\begin{alignat}{1}a&b&c\\end{alignat}\n$$");
+        assert!(too_many[0].source.contains("Too many columns"));
+        let eqnarray = pass("$$\n\\begin{eqnarray}a&b&c&d\\end{eqnarray}\n$$");
+        assert!(eqnarray[0].source.contains("Too many columns"));
+        let note = "$$\n\\begin{alignat}{1}a&=\\begin{aligned}b&=c\\\\d&=e\\end{aligned}\\tag{1}\\\\f&=g\\tag{2}\\end{alignat}\n$$";
+        let out = pass(note);
+        assert!(!out[0].source.starts_with(ERROR), "{}", out[0].source);
+        assert_eq!(out[0].tags.len(), 2);
     }
 
     #[test]

@@ -42,6 +42,49 @@ fn rewrite_inner(source: &str, depth: usize) -> String {
     out
 }
 
+/// Reject invalid declared widths before lowering can discard the declaration.
+pub(crate) fn validate_columns(source: &str) -> Result<(), String> {
+    fn visit(source: &str, depth: usize) -> Result<(), String> {
+        if depth >= 128 {
+            return Err("Math environment nesting limit exceeded".into());
+        }
+        let mut rest = source;
+        while let Some((_, end, begin, name)) = environment_token(rest, 0) {
+            let after = rest.get(end..).unwrap_or_default();
+            if !begin {
+                rest = after;
+                continue;
+            }
+            let Some((body_end, end)) = environment_end(after, name) else { break };
+            let body = after.get(..body_end).unwrap_or_default();
+            let bare = name.trim_end_matches('*');
+            let (limit, content) = match bare {
+                "alignat" | "alignedat" | "xalignat" | "xxalignat" => {
+                    let input = if bare == "alignedat" { optional(body).1 } else { body };
+                    let (count, content) = argument(input);
+                    let count = count
+                        .and_then(|value| value.trim().parse::<usize>().ok())
+                        .filter(|value| *value > 0)
+                        .and_then(|value| value.checked_mul(2))
+                        .ok_or_else(|| format!("Invalid column count for {name}"))?;
+                    (Some(count), content)
+                }
+                "eqnarray" => (Some(3), body),
+                _ => (None, body),
+            };
+            if let Some(limit) = limit
+                && rows(content).iter().any(|row| cells(row).len() > limit)
+            {
+                return Err(format!("Too many columns in {name}"));
+            }
+            visit(content, depth + 1)?;
+            rest = after.get(end..).unwrap_or_default();
+        }
+        Ok(())
+    }
+    visit(source, 0)
+}
+
 /// The end of the body of `name` in `text` and the end of its `\end{name}`, past environments of the same name
 /// inside it.
 fn end_of(text: &str, name: &str) -> Option<(usize, usize)> {
@@ -614,6 +657,63 @@ fn prooftree(body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aligned_pairs_leave_space_for_nested_fractions() {
+        use latex_rust::{BoxContent, MathBox};
+        use std::sync::Arc;
+
+        fn walk(node: &MathBox, x: f32, parent: f32, out: &mut Vec<(char, f32, f32, f32)>) {
+            let y = parent - super::super::boxes::em(&node.shift);
+            let em = super::super::boxes::em;
+            match &node.content {
+                BoxContent::Glyph { ch, .. } => out.push((*ch, x, x + em(&node.width), y)),
+                BoxContent::HList(kids) => {
+                    let mut at = x;
+                    for kid in kids {
+                        walk(kid, at, y, out);
+                        at += em(&kid.width);
+                    }
+                }
+                BoxContent::VList(kids) => {
+                    let mut below = 0.;
+                    for (index, kid) in kids.iter().enumerate() {
+                        let at = if index == 0 { y } else { y + below + em(&kid.height) };
+                        walk(kid, x, at, out);
+                        below += if index == 0 { em(&kid.depth) } else { em(&kid.height) + em(&kid.depth) };
+                    }
+                }
+                BoxContent::Overlap(kids) => kids.iter().for_each(|kid| walk(kid, x, y, out)),
+                BoxContent::Color(_, inner) | BoxContent::BackColor(_, inner) => walk(inner, x, y, out),
+                BoxContent::Frame { inner, .. } => walk(inner, x, y, out),
+                _ => {}
+            }
+        }
+
+        for (env, argument) in [("alignat", "{2}"), ("alignedat", "{2}"), ("align", ""), ("aligned", "")] {
+            let source = format!(
+                r"\begin{{{env}}}{argument} 1 &= \frac{{2}}{{\frac{{3}}{{4}}}} & 5 &= 6 \tag{{11}} \\ 7 &= 8 & 9 &= 0 \end{{{env}}}"
+            );
+            let text = format!("$$\n{source}\n$$");
+            let resolved = super::super::pass::run(&olivin_markdown::syntax(&text), &text);
+            let recipe = super::super::Recipe { source: Arc::clone(&resolved.first().unwrap().source), display: true };
+            let layout = super::super::layout(&recipe).unwrap();
+            let mut glyphs = Vec::new();
+            walk(&layout, 0., 0., &mut glyphs);
+            let glyph = |ch| {
+                *glyphs
+                    .iter()
+                    .find(|(found, ..)| *found == ch)
+                    .unwrap_or_else(|| panic!("{env}: missing {ch} from {glyphs:?}"))
+            };
+            let (a, c, d, e, f, g, h) =
+                (glyph('1'), glyph('5'), glyph('6'), glyph('7'), glyph('8'), glyph('9'), glyph('0'));
+            let (x, y, z) = (glyph('2'), glyph('3'), glyph('4'));
+            assert!(c.1 > x.2.max(y.2).max(z.2) && g.1 > f.2, "{env}: {glyphs:?}");
+            assert!(a.1 < c.1 && c.1 < d.1 && e.1 < f.1 && f.1 < g.1 && g.1 < h.1, "{env}: {glyphs:?}");
+            assert!(x.3 < y.3 && y.3 < z.3, "{env}: {glyphs:?}");
+        }
+    }
 
     #[test]
     fn every_second_column_starts_with_an_empty_atom() {
