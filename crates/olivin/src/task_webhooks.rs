@@ -2,7 +2,10 @@
 //! of TaskNotes' webhooks. Also the credential store all task integrations keep their secrets in.
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -82,7 +85,7 @@ impl Secrets {
 }
 
 /// One webhook as the settings keep it. The signing secret is in the credential store under `webhook:<id>`.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Webhook {
     pub id: String,
@@ -123,11 +126,37 @@ pub(crate) struct Webhooks {
     /// Deliveries of a webhook that failed in the end, since the last that arrived.
     failures: BTreeMap<String, u32>,
     pub delays: [Duration; 3],
+    pending: Vec<(String, Arc<AtomicBool>)>,
 }
 
 impl Default for Webhooks {
     fn default() -> Self {
-        Self { deliveries: VecDeque::new(), failures: BTreeMap::new(), delays: [1, 2, 4].map(Duration::from_secs) }
+        Self {
+            deliveries: VecDeque::new(),
+            failures: BTreeMap::new(),
+            delays: [1, 2, 4].map(Duration::from_secs),
+            pending: Vec::new(),
+        }
+    }
+}
+
+impl Webhooks {
+    fn cancel_pending(&mut self, id: &str) {
+        self.pending.retain(|(target, pending)| {
+            if target == id {
+                pending.store(true, Ordering::SeqCst);
+            }
+            target != id
+        });
+        self.failures.remove(id);
+    }
+}
+
+impl Drop for Webhooks {
+    fn drop(&mut self) {
+        for (_, pending) in &self.pending {
+            pending.store(true, Ordering::SeqCst);
+        }
     }
 }
 
@@ -200,6 +229,7 @@ struct Sending {
     id: String,
     body: String,
     delays: [Duration; 3],
+    cancelled: Arc<AtomicBool>,
 }
 
 impl Sending {
@@ -253,6 +283,9 @@ impl Sending {
         for wait in waits {
             if !wait.is_zero() {
                 tokio::time::sleep(wait).await;
+            }
+            if self.cancelled.load(Ordering::SeqCst) {
+                break;
             }
             delivery.attempts += 1;
             (delivery.status, delivery.response) = self.attempt(&client, &secret).await;
@@ -374,7 +407,17 @@ impl Workspace {
             "vault": {"name": name, "path": vault.to_string_lossy()}, "data": data});
         let template = VaultPath::new(&hook.transform).and_then(|p| self.task_source(&p, cx));
         let body = transformed(&payload, template.as_deref());
-        let send = Sending { id: uuid_like(), event: event.into(), body, delays: self.tasks.webhooks.delays, hook };
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.tasks.webhooks.pending.push((hook.id.clone(), cancelled.clone()));
+        let send = Sending {
+            id: uuid_like(),
+            event: event.into(),
+            body,
+            delays: self.tasks.webhooks.delays,
+            hook,
+            cancelled: cancelled.clone(),
+        };
+        let original_hook = send.hook.clone();
         let secrets = Secrets::of(cx);
         let work = cx.background_spawn(async move {
             let secret = secrets.get(&format!("webhook:{}", send.hook.id)).ok().flatten().unwrap_or_default();
@@ -382,9 +425,16 @@ impl Workspace {
             Some(runtime.block_on(send.run(secret)))
         });
         cx.spawn(async move |this, cx| {
-            if let Some(delivery) = work.await {
-                let _ = this.update(cx, |this, cx| this.delivered(delivery, cx));
-            }
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.tasks.webhooks.pending.retain(|(_, pending)| !Arc::ptr_eq(pending, &cancelled));
+                if let Some(delivery) = result
+                    && !cancelled.load(Ordering::SeqCst)
+                    && this.webhooks().contains(&original_hook)
+                {
+                    this.delivered(delivery, cx);
+                }
+            });
         })
         .detach();
     }
@@ -411,14 +461,14 @@ impl Workspace {
         let mut hooks = self.webhooks();
         let Some(hook) = hooks.iter_mut().find(|h| h.id == id && h.active) else { return };
         hook.active = false;
-        let url = hook.url.clone();
+        self.tasks.webhooks.cancel_pending(&id);
         if let Some((_, settings)) = &mut self.settings
             && let Ok(value) = serde_json::to_value(&hooks)
         {
             settings.task_notes.insert("webhooks".into(), value);
             self.save_settings(cx);
         }
-        self.report(format!("Webhook switched off after failed deliveries: {url}"), cx);
+        self.report("Webhook switched off after failed deliveries".to_owned(), cx);
     }
 }
 
@@ -499,8 +549,15 @@ impl Dialog {
             row.hook.transform = text(&row.transform);
             hooks.push(row.hook.clone());
         }
-        let Ok(value) = serde_json::to_value(hooks) else { return };
-        let _ = self.workspace.update(cx, |w, cx| w.set_task_setting("webhooks", value, cx));
+        let Ok(value) = serde_json::to_value(&hooks) else { return };
+        let _ = self.workspace.update(cx, |w, cx| {
+            for old in w.webhooks() {
+                if !hooks.contains(&old) {
+                    w.tasks.webhooks.cancel_pending(&old.id);
+                }
+            }
+            w.set_task_setting("webhooks", value, cx);
+        });
     }
 
     fn keep_secret(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -513,6 +570,7 @@ impl Dialog {
             let _ = self.workspace.update(cx, |w, cx| w.report(e, cx));
             return;
         }
+        let _ = self.workspace.update(cx, |w, _| w.tasks.webhooks.cancel_pending(&row.hook.id));
         let empty = cx.new(|cx| Editor::password("Secret kept", cx));
         if let Some(row) = self.rows.get_mut(index) {
             row.secret = empty;

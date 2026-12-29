@@ -3,6 +3,25 @@ use super::*;
 use crate::ui_tests::{Fixture, opening, start, status, workspace};
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 
+#[test]
+fn changing_hooks_cancels_pending_deliveries_and_failure_counts() {
+    let mut state = Webhooks::default();
+    let pending = Arc::new(AtomicBool::new(false));
+    state.pending.push(("same-id".into(), pending.clone()));
+    let other = Arc::new(AtomicBool::new(false));
+    state.pending.push(("other".into(), other.clone()));
+    state.failures.insert("other".into(), 5);
+    state.failures.insert("same-id".into(), 10);
+    state.cancel_pending("same-id");
+    assert!(pending.load(Ordering::SeqCst));
+    assert_eq!(state.pending.len(), 1);
+    assert!(!state.failures.contains_key("same-id"));
+    assert_eq!(state.failures.get("other"), Some(&5));
+    assert!(!other.load(Ordering::SeqCst));
+    drop(state);
+    assert!(other.load(Ordering::SeqCst));
+}
+
 /// A receiver on the loopback that answers `status` and keeps what it got.
 fn receiver(status: u16) -> (Server, Arc<Mutex<Vec<Request>>>, String) {
     let (send, requests) = async_channel::unbounded();
