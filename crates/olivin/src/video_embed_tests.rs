@@ -9,7 +9,7 @@ use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use image::{Rgb, RgbImage, codecs::jpeg::JpegEncoder};
 use olivin_core::VaultPath;
 
-use super::{Gate, VideoEmbed};
+use super::{Gate, VideoEmbed, is_video};
 use crate::ui_tests::{advance, bounds, click, repaint, selector};
 use crate::video::VideoView;
 
@@ -41,6 +41,13 @@ fn list(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
 }
 
 /// A little AVI file with the given number of coloured frames.
+#[test]
+fn recognizes_mp4_and_avi_embeds() {
+    assert!(is_video(&VaultPath::new("movie.MP4").unwrap()));
+    assert!(is_video(&VaultPath::new("movie.avi").unwrap()));
+    assert!(!is_video(&VaultPath::new("movie.txt").unwrap()));
+}
+
 fn avi(frames: usize) -> Vec<u8> {
     let mut avih = vec![0_u8; 56];
     avih[24..28].copy_from_slice(&1_u32.to_le_bytes());
@@ -237,4 +244,21 @@ fn a_file_that_is_not_a_movie_says_why(cx: &mut TestAppContext) {
 
     bounds(cx, "video-error");
     assert!(cx.debug_bounds(selector("video-play")).is_none(), "there is nothing to play");
+}
+
+#[gpui::test]
+fn an_mp4_embed_has_playback_controls(cx: &mut TestAppContext) {
+    if std::process::Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("clip.mp4"), include_bytes!("../tests/fixtures/short.mp4")).unwrap();
+    let (embed, hidden, cx) = window(cx);
+    open(&embed, VaultPath::new("clip.mp4").unwrap(), dir.path().to_path_buf(), hidden, cx);
+    bounds(cx, "video-embed");
+    bounds(cx, "video-play");
 }

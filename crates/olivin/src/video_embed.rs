@@ -23,8 +23,6 @@ pub(super) type Gate = Rc<dyn Fn(&App) -> bool>;
 const LEAST_HEIGHT: f32 = 240.;
 /// What a video file too large to play says in place of its player.
 const TOO_LARGE: &str = "This video file is too large to play";
-/// The ending of the video files the player takes.
-const ENDING: &str = "avi";
 
 /// A video file a note shows: its name, and the player of its note once the bytes are here.
 pub(super) struct VideoEmbed {
@@ -238,7 +236,7 @@ pub(super) fn editor_is_hidden(workspace: &Workspace, editor_id: gpui::EntityId)
 
 /// Whether `path` names a video file the player takes.
 fn is_video(path: &VaultPath) -> bool {
-    path.extension().is_some_and(|ending| ending.eq_ignore_ascii_case(ENDING))
+    path.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("avi") || ending.eq_ignore_ascii_case("mp4"))
 }
 
 /// The bytes of the video at `path`, or why they cannot be played.

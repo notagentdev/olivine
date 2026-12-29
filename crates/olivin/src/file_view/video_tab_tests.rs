@@ -341,3 +341,20 @@ fn the_header_of_a_movie_tells_what_it_holds() {
     assert!(!video_tab::supported(b"not a movie"));
     assert!(!video_tab::supported(&[]));
 }
+
+#[gpui::test]
+fn an_mp4_opens_in_a_video_tab(cx: &mut TestAppContext) {
+    if std::process::Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return;
+    }
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    put(&fixture, "movie.mp4", include_bytes!("../../tests/fixtures/short.mp4"));
+    let (ws, cx) = open(cx, &fixture);
+    show(cx, &ws, "movie.mp4");
+    let tab = view(cx, &ws);
+    assert!(tab.read_with(cx, |view, _| view.shows_video()));
+}

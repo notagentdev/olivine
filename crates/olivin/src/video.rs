@@ -12,6 +12,7 @@ mod pcm;
 pub(crate) mod read;
 mod sound;
 mod timeline;
+mod transcode;
 
 use std::{
     cell::RefCell,

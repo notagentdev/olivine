@@ -143,13 +143,13 @@ fn failed_video_embed_opens_its_vault_file_only_on_click(cx: &mut TestAppContext
 
 #[gpui::test]
 fn unsupported_video_embed_remains_an_openable_file(cx: &mut TestAppContext) {
-    let host = "![[clip.mp4]]\n";
-    let fixture = Fixture::new(&[("Host.md", host), ("clip.mp4", "not an avi")]);
+    let host = "![[clip.mkv]]\n";
+    let fixture = Fixture::new(&[("Host.md", host), ("clip.mkv", "not an avi")]);
     let (root, cx) = start(cx, &fixture, launch(&fixture, &["Host.md"]));
     let ws = workspace(cx, &root);
     repaint(cx);
     assert!(cx.read(|app| ws.read(app).embeds_trace.iter().any(|(_, embed)| matches!(embed, Embed::File { .. }))));
     assert!(cx.debug_bounds(selector("video-embed")).is_none());
     emit(cx, &ws, EditorEvent::OpenLink(parse(host).links.remove(0)));
-    assert_eq!(active_path(cx, &ws).as_deref(), Some("clip.mp4"));
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("clip.mkv"));
 }

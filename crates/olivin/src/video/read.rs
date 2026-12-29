@@ -39,9 +39,14 @@ pub(crate) fn read(root: &Path, path: &VaultPath) -> Result<Vec<u8>, ReadError> 
     let vault = Vault::open(root).map_err(|error| ReadError::Io(io::Error::other(error)))?;
     let path = path.to_fs(vault.root());
     check(&fs::metadata(&path).map_err(ReadError::Io)?, MAX_BYTES)?;
-    let file = File::open(path).map_err(ReadError::Io)?;
+    let file = File::open(&path).map_err(ReadError::Io)?;
     check(&file.metadata().map_err(ReadError::Io)?, MAX_BYTES)?;
-    bounded(file, MAX_BYTES)
+    let bytes = bounded(file, MAX_BYTES)?;
+    if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("mp4")) {
+        super::transcode::mp4(bytes).map_err(ReadError::Io)
+    } else {
+        Ok(bytes)
+    }
 }
 
 #[cfg(test)]
