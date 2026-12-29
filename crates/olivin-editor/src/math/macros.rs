@@ -222,7 +222,7 @@ impl Macros {
         } else {
             out
         };
-        let out = if out.contains(r"\overwithdelims") {
+        let out = if out.contains(r"\overwithdelims") || out.contains(r"\atop") {
             infix::expand(&out, MAX_MACROS.saturating_sub(count), source.len().saturating_add(MAX_GROWTH))?
         } else {
             out

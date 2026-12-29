@@ -28,7 +28,7 @@ impl Scanner<'_> {
             return Err("Infix fraction nesting limit exceeded".into());
         }
         let mut out = String::new();
-        let mut infix: Option<(usize, String, String)> = None;
+        let mut infix: Option<(usize, String, String, bool)> = None;
         let mut other_infix = false;
         let mut closed = false;
         while let Some(rest) = self.text.get(self.at..) {
@@ -75,9 +75,24 @@ impl Scanner<'_> {
                                 .ok_or("MathJax maximum macro substitution count exceeded")?;
                             let left = self.delimiter()?;
                             let right = self.delimiter()?;
-                            infix = Some((out.len(), left, right));
+                            infix = Some((out.len(), left, right, false));
                         }
-                        "over" | "choose" | "atop" | "above" | "atopwithdelims" | "abovewithdelims" => {
+                        "atop" | "atopwithdelims" => {
+                            if infix.is_some() || other_infix {
+                                return Err("Invalid or duplicate infix fraction".into());
+                            }
+                            self.budget = self
+                                .budget
+                                .checked_sub(1)
+                                .ok_or("MathJax maximum macro substitution count exceeded")?;
+                            let (left, right) = if name == "atopwithdelims" {
+                                (self.delimiter()?, self.delimiter()?)
+                            } else {
+                                (".".into(), ".".into())
+                            };
+                            infix = Some((out.len(), left, right, true));
+                        }
+                        "over" | "choose" | "above" | "abovewithdelims" => {
                             if infix.is_some() {
                                 return Err("Duplicate infix fraction".into());
                             }
@@ -96,11 +111,17 @@ impl Scanner<'_> {
         if nested && !closed {
             return Err("Unclosed group in infix fraction".into());
         }
-        if let Some((split, left, right)) = infix {
+        if let Some((split, left, right, no_rule)) = infix {
             let numerator = out.get(..split).unwrap_or_default();
             let denominator = out.get(split..).unwrap_or_default().trim_start();
+            let fraction = format!("\\frac{{{numerator}}}{{{denominator}}}");
+            let fraction = if no_rule {
+                crate::math::boxes::op(crate::math::boxes::NO_FRACTION_RULE, &fraction)
+            } else {
+                fraction
+            };
             let mut result = String::new();
-            for piece in ["\\left", &left, "\\frac{", numerator, "}{", denominator, "}\\right", &right] {
+            for piece in ["\\left", &left, &fraction, "\\right", &right] {
                 self.push(&mut result, piece)?;
             }
             Ok(result)
@@ -139,6 +160,22 @@ mod tests {
     use super::{super::Macros, expand};
     use crate::math::{Recipe, typeset};
     use std::sync::Arc;
+
+    #[test]
+    fn atop_typesets_without_its_rule_and_preserves_nested_rules() {
+        for (input, rules) in [
+            (r"{a\atop b}", 0),
+            (r"x^{a\atop b}", 0),
+            (r"{\frac{a}{b}\atop\frac{c}{d}}", 2),
+            (r"{a\atopwithdelims() b}", 0),
+        ] {
+            let source = Macros::default().expand(input).unwrap();
+            let formula = typeset(&Recipe { source: source.into(), display: true }).unwrap();
+            assert_eq!(formula.svg.matches("<rect ").count(), rules, "{input}");
+        }
+        assert!(Macros::default().expand(r"{a\atop b\atop c}").is_err());
+        assert!(Macros::default().expand(r"{a\atopwithdelims( b}").is_err());
+    }
 
     #[test]
     fn grouped_fractions_typeset_as_native_equivalents() {

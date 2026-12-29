@@ -47,8 +47,8 @@ fn the_commands_of_more_than_two_arguments_render_with_their_own() {
     for (body, lowered) in [
         // The generator of fractions: the default rule, no rule, and a pair of delimiters around no rule.
         (r"\genfrac{}{}{}{}{n}{k}", r"\frac{n}{k}"),
-        (r"\genfrac{}{}{0pt}{}{n}{k}", r"\begin{matrix}n\\k\end{matrix}"),
-        (r"\genfrac{(}{)}{0pt}{}{n}{k}", r"\left(\begin{matrix}n\\k\end{matrix}\right)"),
+        (r"\genfrac{}{}{0pt}{}{n}{k}", r"\textcolor[RGB]{1,2,16}{\frac{n}{k}}"),
+        (r"\genfrac{(}{)}{0pt}{}{n}{k}", r"\left(\textcolor[RGB]{1,2,16}{\frac{n}{k}}\right)"),
         // The two rows the split fractions stack.
         (r"\splitfrac{a+b}{c+d}", r"\begin{matrix}a+b\\c+d\end{matrix}"),
         (r"\splitdfrac{\alpha}{\beta}", r"\begin{matrix}\alpha\\\beta\end{matrix}"),

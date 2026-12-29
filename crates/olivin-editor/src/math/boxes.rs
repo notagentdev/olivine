@@ -23,10 +23,18 @@ const UNDER: u8 = 12;
 pub(crate) const FIRST_ROW: u8 = 13;
 /// A part that is measured and then takes no room and is not drawn.
 pub(crate) const VANISH: u8 = 14;
+/// A fraction whose own rule is invisible, without changing its layout.
+pub(crate) const NO_FRACTION_RULE: u8 = 16;
 
 /// The colour of the line marker of [`super::pass::MARKER`].
 pub(crate) const MARKER: Color = Color::rgb(1, 2, 3);
 const RAISE: u8 = 3;
+const FRACTION_RULE: u8 = 4;
+
+/// Encode hundredths of a point for the marked fraction's own rule.
+pub(crate) fn fraction_rule(hundredths: u8, body: &str) -> String {
+    format!("\\textcolor[RGB]{{1,{FRACTION_RULE},{hundredths}}}{{{body}}}")
+}
 
 /// `body` marked with the operation `code`.
 pub(crate) fn op(code: u8, body: &str) -> String {
@@ -117,7 +125,7 @@ fn dim(value: f32) -> Dim {
 /// The operation of a marking colour, and its parameter.
 fn operation(colour: &Color) -> Option<(u8, u8)> {
     let [r, g, b] = [colour.r, colour.g, colour.b];
-    (r == 1 && ((g == 2 && b != 3) || g == RAISE)).then_some((g, b))
+    (r == 1 && ((g == 2 && b != 3) || g == RAISE || (g == FRACTION_RULE && b != 0))).then_some((g, b))
 }
 
 /// Width, height and depth of `node` from its children again, after one of them changed.
@@ -259,6 +267,55 @@ fn dash(node: &mut MathBox, font: &MathFont) -> bool {
     found
 }
 
+/// Hide only the rule of the fraction immediately enclosed by a marker. A fraction is an
+/// overlap of numerator, rule and denominator; rows may wrap it in a one-child hlist.
+fn hide_fraction_rule(node: &mut MathBox) -> bool {
+    match &mut node.content {
+        BoxContent::HList(kids) if kids.len() == 1 => kids.first_mut().is_some_and(hide_fraction_rule),
+        BoxContent::Overlap(kids) if kids.len() == 3 => {
+            let Some(rule) = kids.get_mut(1) else { return false };
+            if !matches!(rule.content, BoxContent::Rule) {
+                return false;
+            }
+            rule.content = BoxContent::Empty;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Resize the immediately marked fraction, leaving nested fractions untouched.
+fn resize_fraction_rule(node: &mut MathBox, height: f32) -> bool {
+    match &mut node.content {
+        BoxContent::HList(kids) if kids.len() == 1 => {
+            let changed = kids.first_mut().is_some_and(|kid| resize_fraction_rule(kid, height));
+            if changed {
+                refit(node);
+            }
+            changed
+        }
+        BoxContent::Overlap(kids) if kids.len() == 3 => {
+            let Some(rule) = kids.get_mut(1) else { return false };
+            if !matches!(rule.content, BoxContent::Rule) {
+                return false;
+            }
+            let old = em(&rule.height);
+            let extra = (height - old).max(0.) / 2.;
+            rule.shift = dim(em(&rule.shift) + (old - height) / 2.);
+            rule.height = dim(height);
+            if let Some(num) = kids.first_mut() {
+                num.shift = dim(em(&num.shift) + extra);
+            }
+            if let Some(den) = kids.get_mut(2) {
+                den.shift = dim(em(&den.shift) - extra);
+            }
+            refit(node);
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Does the marked operations in `node`; true when its size may have changed.
 pub(crate) fn apply(node: &mut MathBox, font: &MathFont) -> bool {
     let mut changed = false;
@@ -280,6 +337,10 @@ pub(crate) fn apply(node: &mut MathBox, font: &MathFont) -> bool {
     let mut inner = std::mem::replace(inner.as_mut(), MathBox::empty());
     let outer = em(&node.shift);
     let mut result = match (kind, code) {
+        (FRACTION_RULE, amount) => {
+            resize_fraction_rule(&mut inner, f32::from(amount) / 1000.);
+            inner
+        }
         (RAISE, amount) => {
             // The color marker bypasses the row's italic correction for a single variable.
             // Compound rows and scripted bases already include their own correction.
@@ -369,6 +430,10 @@ pub(crate) fn apply(node: &mut MathBox, font: &MathFont) -> bool {
             inner
         }
         (_, VANISH) => MathBox::empty(),
+        (_, NO_FRACTION_RULE) => {
+            hide_fraction_rule(&mut inner);
+            inner
+        }
         _ => inner,
     };
     result.shift = dim(outer + em(&result.shift));

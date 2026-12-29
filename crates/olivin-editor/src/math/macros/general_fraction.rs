@@ -7,17 +7,16 @@
 //! the style are lost, and a delimiter other than a parenthesis cannot be asked for. This module
 //! lowers the command into plain TeX before the typesetter sees it:
 //!
-//! - a fraction with the default rule becomes `\frac`; with a thickness of zero it becomes the two
-//!   centered rows of a one-column matrix, which is the same stack without the rule that
-//!   `\splitfrac` writes;
+//! - both cases use `\frac`; a zero thickness marks its rule for removal after layout.
+//!   The backend's ruled-fraction vertical metrics remain in use;
 //! - a delimiter comes from `\left` and `\right`, with `.` on the side that is left empty. The
 //!   delimiters are the ones the typesetter draws: brackets, bars, floor, ceiling, angle brackets,
 //!   braces and arrows. Anything else, such as `\lgroup`, is refused rather than drawn wrong;
 //! - the styles it can draw are the empty one and `0`, the display size a formula between `$$` is
 //!   already laid in. The styles `1` to `3` shrink the fraction, which the typesetter has no switch
 //!   for, so they are refused;
-//! - a thickness other than zero is refused too: it would change the weight of the rule, and the
-//!   typesetter draws one weight only.
+//! - positive point thicknesses in hundredths of a point are applied to the fraction after layout;
+//!   unsupported units and values outside the marker's range are refused.
 //!
 //! Names and meanings follow the MathJax `ams` extension. The output is ordinary TeX and is scanned
 //! once more, so an argument may hold another command; the work is bounded by the same limits as the
@@ -113,7 +112,7 @@ fn genfrac(after: &str, limit: usize) -> Result<(String, usize), String> {
     let style = argument(after, &mut at)?;
     let numerator = argument(after, &mut at)?;
     let denominator = argument(after, &mut at)?;
-    let ruled = rule(thickness.trim())?;
+    let thickness = rule(thickness.trim())?;
     if !matches!(style.trim(), "" | "0") {
         return Err(format!(
             "The style {} of \\genfrac is not one this typesetter draws; it draws the empty one and 0",
@@ -123,18 +122,18 @@ fn genfrac(after: &str, limit: usize) -> Result<(String, usize), String> {
     let open = delimiter(left.trim())?;
     let close = delimiter(right.trim())?;
     let mut body = String::new();
-    if ruled {
-        push(&mut body, "\\frac{", limit)?;
-        push(&mut body, numerator.trim(), limit)?;
-        push(&mut body, "}{", limit)?;
-        push(&mut body, denominator.trim(), limit)?;
-        push(&mut body, "}", limit)?;
-    } else {
-        push(&mut body, "\\begin{matrix}", limit)?;
-        push(&mut body, numerator.trim(), limit)?;
-        push(&mut body, "\\\\", limit)?;
-        push(&mut body, denominator.trim(), limit)?;
-        push(&mut body, "\\end{matrix}", limit)?;
+    push(&mut body, "\\frac{", limit)?;
+    push(&mut body, numerator.trim(), limit)?;
+    push(&mut body, "}{", limit)?;
+    push(&mut body, denominator.trim(), limit)?;
+    push(&mut body, "}", limit)?;
+    body = match thickness {
+        Rule::Default => body,
+        Rule::None => crate::math::boxes::op(crate::math::boxes::NO_FRACTION_RULE, &body),
+        Rule::Points(value) => crate::math::boxes::fraction_rule(value, &body),
+    };
+    if body.len() > limit {
+        return Err("MathJax internal buffer size exceeded".into());
     }
     let tex = if open.is_some() || close.is_some() {
         let mut tex = String::new();
@@ -158,18 +157,29 @@ fn argument(after: &str, at: &mut usize) -> Result<String, String> {
     Ok(text)
 }
 
-/// Whether the fraction has the rule: `true` for the default one, `false` for a thickness of zero.
-/// A rule of another thickness is refused, because it would change the weight of the line.
-fn rule(thickness: &str) -> Result<bool, String> {
+enum Rule {
+    Default,
+    None,
+    Points(u8),
+}
+
+fn rule(thickness: &str) -> Result<Rule, String> {
     if thickness.is_empty() {
-        return Ok(true);
+        return Ok(Rule::Default);
     }
     if zero(thickness) {
-        return Ok(false);
+        return Ok(Rule::None);
     }
-    Err(format!(
-        "The rule thickness {thickness} of \\genfrac is not one this typesetter draws; it draws the default one and 0"
-    ))
+    if let Some(number) = thickness.strip_suffix("pt").map(|n| n.strip_prefix('+').unwrap_or(n))
+        && number.chars().all(|ch| ch.is_ascii_digit() || ch == '.')
+        && let Ok(value) = number.parse::<f64>()
+    {
+        let scaled = value * 100.;
+        if (1. ..=255.).contains(&scaled) && (scaled - scaled.round()).abs() < 1e-9 {
+            return Ok(Rule::Points(scaled.round() as u8));
+        }
+    }
+    Err(format!("The rule thickness {thickness} of \\genfrac is not supported"))
 }
 
 /// Whether `text` is a TeX dimension of zero, in any unit: `0`, `0pt`, `-0mu`, `0.0em`.
@@ -201,6 +211,33 @@ fn delimiter(text: &str) -> Result<Option<&str>, String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn script_fraction_styles_cannot_be_lowered_without_changing_metrics() {
+        use latex_rust::{MathFont, MathStyle, layout, parse};
+
+        let font = MathFont::stix_two_math().expect("math font");
+        let plain = parse(r"\frac{a}{b}").expect("fraction");
+        let delimited = parse(r"\left(\frac{a}{b}\right)").expect("delimited fraction");
+        let display = layout(&plain, &font, MathStyle::Display).expect("display layout");
+        let em = crate::math::boxes::em;
+        // Numerators and denominators reach the same minimum size in both script styles.
+        for style in [MathStyle::Script, MathStyle::ScriptScript] {
+            let small = layout(&plain, &font, style).expect("script layout");
+            let enclosed = layout(&delimited, &font, style).expect("delimited script layout");
+            assert!(em(&display.width) > em(&small.width));
+            assert!(em(&display.height) + em(&display.depth) > em(&small.height) + em(&small.depth));
+            assert!(em(&enclosed.width) > em(&small.width));
+        }
+
+        for formula in [
+            r"\genfrac{(}{)}{}{2}{a}{b}",
+            r"\genfrac{(}{)}{}{3}{a}{b}",
+            r"\genfrac{}{}{}{2}{\genfrac{}{}{}{3}{a}{b}}{c}",
+        ] {
+            assert!(error(formula).contains("style"), "{formula}");
+        }
+    }
+
     /// The lowering of one formula that is known to work.
     fn done(formula: &str) -> String {
         match expand(formula) {
@@ -220,19 +257,21 @@ mod tests {
     #[test]
     fn the_default_rule_is_a_fraction_and_no_rule_is_a_stack() {
         assert_eq!(done(r"\genfrac{}{}{}{}{a}{b}"), r"\frac{a}{b}");
-        assert_eq!(done(r"\genfrac{}{}{0pt}{}{a}{b}"), r"\begin{matrix}a\\b\end{matrix}");
-        assert_eq!(done(r"\genfrac{}{}{0}{}{a}{b}"), r"\begin{matrix}a\\b\end{matrix}");
-        assert_eq!(done(r"\genfrac{}{}{0.0em}{}{a}{b}"), r"\begin{matrix}a\\b\end{matrix}");
-        assert_eq!(done(r"\genfrac{}{}{-0mu}{}{a}{b}"), r"\begin{matrix}a\\b\end{matrix}");
+        for thickness in ["0pt", "0", "0.0em", "-0mu"] {
+            assert_eq!(
+                done(&format!(r"\genfrac{{}}{{}}{{{thickness}}}{{}}{{a}}{{b}}")),
+                r"\textcolor[RGB]{1,2,16}{\frac{a}{b}}"
+            );
+        }
     }
 
     #[test]
     fn a_delimiter_comes_from_left_and_right() {
         assert_eq!(done(r"\genfrac{(}{)}{}{}{a}{b}"), r"\left(\frac{a}{b}\right)");
-        assert_eq!(done(r"\genfrac{[}{]}{0pt}{}{a}{b}"), r"\left[\begin{matrix}a\\b\end{matrix}\right]");
+        assert_eq!(done(r"\genfrac{[}{]}{0pt}{}{a}{b}"), r"\left[\textcolor[RGB]{1,2,16}{\frac{a}{b}}\right]");
         assert_eq!(done(r"\genfrac{\langle}{}{}{}{a}{b}"), r"\left\langle\frac{a}{b}\right.");
         assert_eq!(done(r"\genfrac{.}{.}{}{}{a}{b}"), r"\frac{a}{b}");
-        assert_eq!(done(r"\genfrac{ \{ }{ \} }{0pt}{}{a}{b}"), r"\left\{\begin{matrix}a\\b\end{matrix}\right\}");
+        assert_eq!(done(r"\genfrac{ \{ }{ \} }{0pt}{}{a}{b}"), r"\left\{\textcolor[RGB]{1,2,16}{\frac{a}{b}}\right\}");
     }
 
     #[test]
@@ -250,7 +289,8 @@ mod tests {
 
     #[test]
     fn a_rule_of_another_thickness_is_refused_and_not_dropped() {
-        for thickness in ["0.4pt", "1pt", "0.5em", r"\thinlineskip", "0.0001pt"] {
+        assert_eq!(done(r"\genfrac{}{}{+1pt}{}{a}{b}"), r"\textcolor[RGB]{1,4,100}{\frac{a}{b}}");
+        for thickness in ["-1pt", "0.5em", r"\thinlineskip", "0.0001pt", "2.56pt", "NaNpt"] {
             let message = error(&format!(r"\genfrac{{}}{{}}{{{thickness}}}{{}}{{a}}{{b}}"));
             assert!(message.contains("The rule thickness"), "{thickness}: {message}");
         }
@@ -269,7 +309,7 @@ mod tests {
         assert_eq!(done(r"\frac{a}{b}"), r"\frac{a}{b}");
         assert_eq!(done(r"\genfracx{a}{b}"), r"\genfracx{a}{b}");
         assert_eq!(done(r"\genfrac{}{}{}{}{a}{b}c"), r"\frac{a}{b}c");
-        assert_eq!(done(r"a\genfrac{}{}{0pt}{}{1}{2}b"), r"a\begin{matrix}1\\2\end{matrix}b");
+        assert_eq!(done(r"a\genfrac{}{}{0pt}{}{1}{2}b"), r"a\textcolor[RGB]{1,2,16}{\frac{1}{2}}b");
         assert!(error(r"\genfrac{}{}{}{}{a}").contains("Missing argument for \\genfrac"));
         assert!(error(r"\genfrac").contains("Missing argument for \\genfrac"));
         assert!(error(r"\genfrac{}{}{0pt}{}{a}").contains("Missing argument for \\genfrac"));
@@ -279,10 +319,10 @@ mod tests {
     fn a_nested_generator_is_lowered_inside_its_argument() {
         assert_eq!(
             done(r"\genfrac{}{}{}{}{\genfrac{}{}{0pt}{}{a}{b}}{c}"),
-            r"\frac{\begin{matrix}a\\b\end{matrix}}{c}"
+            r"\frac{\textcolor[RGB]{1,2,16}{\frac{a}{b}}}{c}"
         );
         assert_eq!(done(r"\genfrac{(}{)}{}{}{\genfrac{}{}{}{}{a}{b}}{c}"), r"\left(\frac{\frac{a}{b}}{c}\right)");
-        assert_eq!(done(r"\sqrt{\genfrac{}{}{0pt}{}{a}{b}}"), r"\sqrt{\begin{matrix}a\\b\end{matrix}}");
+        assert_eq!(done(r"\sqrt{\genfrac{}{}{0pt}{}{a}{b}}"), r"\sqrt{\textcolor[RGB]{1,2,16}{\frac{a}{b}}}");
     }
 }
 
@@ -290,9 +330,80 @@ mod tests {
 mod rendering {
     use crate::math::{Recipe, macros::Macros, pass, typeset};
     #[test]
+    fn custom_rule_geometry_and_svg_preserve_nested_fractions() {
+        use crate::math::{boxes::em, layout};
+        use latex_rust::{BoxContent, MathBox};
+
+        fn fractions(node: &MathBox, out: &mut Vec<(f32, f32, f32)>) {
+            match &node.content {
+                BoxContent::Overlap(kids) if kids.len() == 3 && matches!(kids[1].content, BoxContent::Rule) => {
+                    out.push((em(&kids[1].height), em(&kids[0].shift), em(&kids[2].shift)));
+                    for kid in kids {
+                        fractions(kid, out);
+                    }
+                }
+                BoxContent::HList(kids) | BoxContent::VList(kids) | BoxContent::Overlap(kids) => {
+                    for kid in kids {
+                        fractions(kid, out);
+                    }
+                }
+                BoxContent::Color(_, inner) | BoxContent::BackColor(_, inner) => fractions(inner, out),
+                BoxContent::Frame { inner, .. } => fractions(inner, out),
+                _ => {}
+            }
+        }
+        let render = |input: &str| {
+            let source = Macros::default().expand(input).unwrap();
+            let recipe = Recipe { source: source.into(), display: true };
+            let root = layout(&recipe).unwrap();
+            let mut found = Vec::new();
+            fractions(&root, &mut found);
+            (found, typeset(&recipe).unwrap().svg)
+        };
+        let (normal, normal_svg) = render(r"\frac{\frac{a}{b}}{c}");
+        let (thin, thin_svg) = render(r"\genfrac{}{}{0.01pt}{}{\frac{a}{b}}{c}");
+        let (thick, thick_svg) = render(r"\genfrac{}{}{2.5pt}{}{\frac{a}{b}}{c}");
+        assert_eq!(normal.len(), 2);
+        assert_eq!(thin.len(), 2);
+        assert_eq!(thick.len(), 2);
+        assert!((thin[0].0 - 0.001).abs() < 0.00001);
+        assert!((thick[0].0 - 0.25).abs() < 0.00001);
+        assert!(thick[0].1 > normal[0].1 && thick[0].2 < normal[0].2);
+        assert_eq!(thin[1], normal[1]);
+        assert_eq!(thick[1], normal[1]);
+        assert_eq!(thin[0].1, normal[0].1);
+        assert_eq!(thin[0].2, normal[0].2);
+        assert_eq!(thin_svg.matches("<rect ").count(), 2);
+        assert_eq!(thick_svg.matches("<rect ").count(), 2);
+        assert_ne!(thin_svg, thick_svg);
+        assert_ne!(normal_svg, thick_svg);
+        let (script, svg) = render(r"x^{\genfrac{}{}{2.5pt}{}{a}{b}}");
+        assert_eq!(script.len(), 1);
+        assert!((script[0].0 - 0.25).abs() < 0.00001);
+        assert_eq!(svg.matches("<rect ").count(), 1);
+    }
+
+    #[test]
+    fn zero_rule_fractions_keep_nested_rules_in_scripts() {
+        for (input, rules) in [
+            (r"\genfrac{}{}{0pt}{}{a}{b}", 0),
+            (r"x^{\genfrac{}{}{0pt}{}{a}{b}}", 0),
+            (r"\genfrac{}{}{0pt}{}{\frac{a}{b}}{\frac{c}{d}}", 2),
+            // Preserve the nested backend binomial exactly, including its current rule.
+            (r"\genfrac{}{}{0pt}{}{\binom{a}{b}}{c}", 1),
+            (r"\frac{\genfrac{}{}{0pt}{}{a}{b}}{c}", 1),
+            (r"\genfrac{(}{)}{0pt}{}{a}{b}", 0),
+        ] {
+            let source = Macros::default().expand(input).unwrap();
+            let formula = typeset(&Recipe { source: source.into(), display: true }).unwrap();
+            assert_eq!(formula.svg.matches("<rect ").count(), rules, "{input}");
+        }
+    }
+
+    #[test]
     fn the_generator_reaches_the_renderer_from_a_note() {
         let mut macros = Macros::default();
-        assert_eq!(macros.expand(r"\genfrac{}{}{0pt}{}{a}{b}").unwrap(), r"\begin{matrix}a\\b\end{matrix}");
+        assert_eq!(macros.expand(r"\genfrac{}{}{0pt}{}{a}{b}").unwrap(), r"\textcolor[RGB]{1,2,16}{\frac{a}{b}}");
         for command in [
             r"\genfrac{}{}{}{}{a}{b}",
             r"\genfrac{}{}{0pt}{}{a}{b}",
@@ -309,9 +420,9 @@ mod rendering {
             let note = format!("$$\n{command}\n$$");
             pass::run(&olivin_markdown::syntax(&note), &note)[0].source.to_string()
         };
-        assert!(lowered(r"\genfrac{(}{)}{0pt}{}{n}{k}").contains(r"\left(\begin{matrix}"));
-        // The weight of the rule is refused, not drawn as the default one.
-        let note = "$$\n\\genfrac{}{}{2.5pt}{}{a}{b}\n$$";
+        assert!(lowered(r"\genfrac{(}{)}{0pt}{}{n}{k}").contains(r"\left(\textcolor[RGB]{1,2,16}{\frac"));
+        // Unsupported units are refused, not drawn as the default rule.
+        let note = "$$\n\\genfrac{}{}{2em}{}{a}{b}\n$$";
         let resolved = pass::run(&olivin_markdown::syntax(note), note);
         assert!(resolved[0].source.starts_with(pass::ERROR), "{}", resolved[0].source);
     }
