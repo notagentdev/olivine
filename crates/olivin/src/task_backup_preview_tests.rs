@@ -279,7 +279,7 @@ fn the_upgrade_button_keeps_both_originals_before_replacing_the_schema(cx: &mut 
     repaint(cx);
     let shown = dialog(cx, &ws).expect("an upgrade preview");
     let stamp = cx.read(|app| match &shown.read(app).pending {
-        Some(Pending::Upgrade(plan)) => plan.stamp().to_owned(),
+        Some(Pending::Upgrade(plan, _)) => plan.stamp().to_owned(),
         _ => panic!("a pending upgrade"),
     });
     assert_eq!(disk(&f, "mdbase.yaml"), SCHEMA);
@@ -352,7 +352,7 @@ fn the_reviewed_files_are_copied_only_after_confirmation(cx: &mut TestAppContext
     repaint(cx);
     crate::ui_tests::click(cx, "review-task-files");
     let stamp = cx.read(|app| match &shown.read(app).pending {
-        Some(Pending::Upgrade(plan)) => plan.stamp().to_owned(),
+        Some(Pending::Upgrade(plan, _)) => plan.stamp().to_owned(),
         _ => panic!("missing plan: {}", shown.read(app).status),
     });
     assert!(!f.root.join(".tasknotes").exists());
@@ -363,6 +363,37 @@ fn the_reviewed_files_are_copied_only_after_confirmation(cx: &mut TestAppContext
         let copy = mdbase::backup_path(&path(name), &stamp).unwrap();
         assert_eq!(disk(&f, copy.as_str()), disk(&f, name));
     }
+}
+
+#[gpui::test]
+fn changed_late_base_aborts_the_reviewed_upgrade_before_any_copy(cx: &mut TestAppContext) {
+    let f = Fixture::new(&[
+        ("mdbase.yaml", SCHEMA),
+        ("Bases/First.base", BASE),
+        ("Bases/Second.base", BASE),
+        ("a.md", "original\n"),
+    ]);
+    let (root, cx) = start(cx, &f, opening(&f));
+    let ws = workspace(cx, &root);
+    ws.update_in(cx, |this, window, cx| this.preview_task_mdbase_upgrade(window, cx));
+    repaint(cx);
+    let shown = dialog(cx, &ws).expect("an upgrade preview");
+    crate::ui_tests::click(cx, "task-backup-files");
+    cx.simulate_input("a.md");
+    repaint(cx);
+    crate::ui_tests::click(cx, "review-task-files");
+    assert!(cx.read(|app| shown.read(app).pending.is_some()));
+    std::fs::write(f.root.join("Bases/Second.base"), "changed\n").unwrap();
+    crate::ui_tests::click(cx, "confirm-task-upgrade");
+    cx.run_until_parked();
+    repaint(cx);
+    let status = cx.read(|app| shown.read(app).status.clone());
+    assert!(status.starts_with("Upgrade stopped."), "{status}");
+    assert_eq!(disk(&f, "mdbase.yaml"), SCHEMA);
+    assert_eq!(disk(&f, "Bases/First.base"), BASE);
+    assert_eq!(disk(&f, "Bases/Second.base"), "changed\n");
+    assert_eq!(disk(&f, "a.md"), "original\n");
+    assert!(!f.root.join(".tasknotes").exists());
 }
 
 #[path = "task_type_ui_tests.rs"]

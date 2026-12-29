@@ -273,7 +273,7 @@ fn parts(path: &VaultPath) -> Vec<VaultPath> {
 
 enum Pending {
     Generate(super::task_type_plan::Generation),
-    Upgrade(task_mdbase_backup::Prepared),
+    Upgrade(task_mdbase_backup::Prepared, super::task_backup_apply::Snapshot),
     Restore(task_backup_restore::Restore),
 }
 
@@ -315,9 +315,12 @@ impl Focusable for BackupPreviewDialog {
 impl BackupPreviewDialog {
     fn new(preview: Preflight, config: Option<String>, root: std::path::PathBuf, cx: &mut Context<Self>) -> Self {
         let lines = preview.lines();
-        let pending = match preview.outcome {
-            Outcome::Ready(plan) => Some(Pending::Upgrade(plan)),
-            _ => None,
+        let (pending, status) = match preview.outcome {
+            Outcome::Ready(plan) => match super::task_backup_apply::Snapshot::capture(&root, &plan) {
+                Ok(snapshot) => (Some(Pending::Upgrade(plan, snapshot)), String::new()),
+                Err(error) => (None, error),
+            },
+            _ => (None, String::new()),
         };
         let extra = config.filter(|_| pending.is_some()).map(|config| {
             let files = cx.new(|cx| olivin_editor::Editor::new(String::new(), cx));
@@ -330,7 +333,7 @@ impl BackupPreviewDialog {
             lines,
             root,
             pending,
-            status: String::new(),
+            status,
             busy: false,
             focus: cx.focus_handle(),
         }
@@ -395,8 +398,13 @@ impl BackupPreviewDialog {
         self.lines = preview.lines();
         self.status.clear();
         if let Outcome::Ready(plan) = preview.outcome {
-            extra.reviewed = text;
-            self.pending = Some(Pending::Upgrade(plan));
+            match super::task_backup_apply::Snapshot::capture(&self.root, &plan) {
+                Ok(snapshot) => {
+                    extra.reviewed = text;
+                    self.pending = Some(Pending::Upgrade(plan, snapshot));
+                }
+                Err(error) => self.status = error,
+            }
         }
         cx.notify();
     }
@@ -416,7 +424,7 @@ impl BackupPreviewDialog {
                 "Metadata restored. The backup has been kept.",
                 "Recovery stopped.",
             ),
-            Pending::Upgrade(_) => (
+            Pending::Upgrade(..) => (
                 "Creating backups before upgrading the metadata…",
                 "Metadata upgraded. The original files are in the backup locations shown above.",
                 "Upgrade stopped.",
@@ -431,7 +439,10 @@ impl BackupPreviewDialog {
             }
             match plan {
                 Pending::Generate(generation) => generation.apply(&vault),
-                Pending::Upgrade(upgrade) => super::task_backup_apply::apply(&vault, &upgrade),
+                Pending::Upgrade(upgrade, snapshot) => {
+                    snapshot.check(vault.root())?;
+                    super::task_backup_apply::apply(&vault, &upgrade)
+                }
                 Pending::Restore(recovery) => recovery.apply(&vault),
             }
         });

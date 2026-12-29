@@ -19,7 +19,8 @@
 //! which is what makes the change undoable by hand. Wording of a refusal is one line for the status bar and starts
 //! with `TaskNotes:`, like every message of this feature.
 
-use std::path::Path;
+use sha2::{Digest, Sha256};
+use std::{io::Read, path::Path};
 
 use olivin_core::VaultPath;
 use olivin_vault::{Vault, VaultError};
@@ -30,6 +31,59 @@ use super::task_mdbase_backup::{Kind, Prepared, Task};
 /// The largest file this upgrade copies or rewrites. A generated metadata document, a custom Base, a note or a
 /// template is far smaller; the bound keeps a mistake in the caller from loading a whole vault into memory.
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Keep a fingerprint per reviewed source, even when the preview spans many large files.
+pub(crate) struct Snapshot(Vec<ReviewedFile>);
+
+#[derive(PartialEq)]
+struct ReviewedFile {
+    path: VaultPath,
+    digest: [u8; 32],
+    modified: Option<std::time::SystemTime>,
+    readonly: bool,
+}
+
+impl ReviewedFile {
+    fn read(root: &Path, path: &VaultPath) -> Result<Self, String> {
+        a_file(root, path)?;
+        small(root, path)?;
+        let failed = |error| format!("TaskNotes: {path}: {error}");
+        let file = std::fs::File::open(path.to_fs(root)).map_err(failed)?;
+        let metadata = file.metadata().map_err(failed)?;
+        let mut bytes = Vec::new();
+        file.take(MAX_BYTES + 1).read_to_end(&mut bytes).map_err(failed)?;
+        if too_large(bytes.len()) {
+            return Err(too_big(path));
+        }
+        Ok(Self {
+            path: path.clone(),
+            digest: Sha256::digest(&bytes).into(),
+            modified: metadata.modified().ok(),
+            readonly: metadata.permissions().readonly(),
+        })
+    }
+}
+
+impl Snapshot {
+    pub(crate) fn capture(root: &Path, prepared: &Prepared) -> Result<Self, String> {
+        let mut files = Vec::new();
+        for task in prepared.tasks() {
+            if let Task::Copy { from, .. } = task {
+                files.push(ReviewedFile::read(root, from)?);
+            }
+        }
+        Ok(Self(files))
+    }
+
+    pub(crate) fn check(&self, root: &Path) -> Result<(), String> {
+        for file in &self.0 {
+            if ReviewedFile::read(root, &file.path)? != *file {
+                return Err(changed(&file.path));
+            }
+        }
+        Ok(())
+    }
+}
 
 /// Performs `prepared` on `vault`, or writes nothing and says why.
 pub(crate) fn apply(vault: &Vault, prepared: &Prepared) -> Result<(), String> {
