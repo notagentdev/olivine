@@ -240,6 +240,49 @@ fn short_audio_does_not_end_the_movie_and_replay_restarts_it(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn rapid_audio_seeks_ignore_a_late_decode_and_replay_from_zero(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, avi_with_audio(3, true));
+    let probe = Probe::default();
+    view.update(cx, |view, _| {
+        let super::Status::Ready(ready) = &mut view.status else { panic!("a PCM movie") };
+        ready.sound = Some(super::sound::Sound::with_transport(probe.clone()));
+        ready.decoding = Some((1, 77));
+        ready.generation = 77;
+    });
+    click(cx, "video-play");
+    let track = bounds(cx, "video-track");
+    let left = f32::from(track.origin.x);
+    let width = f32::from(track.size.width);
+    let y = f32::from(track.center().y);
+    cx.simulate_click(point(px(left + width - 1.0), px(y)), Modifiers::none());
+    assert_eq!(probe.position.get(), Duration::from_secs(1));
+    assert!(!probe.playing.get(), "seeking past the audio pauses it");
+    cx.simulate_click(point(px(left + width / 2.0), px(y)), Modifiers::none());
+    assert_eq!(probe.position.get(), Duration::from_millis(500));
+    assert!(probe.playing.get(), "the final seek resumes at its audio timestamp");
+    view.update(cx, |view, cx| {
+        let super::Status::Ready(ready) = &mut view.status else { panic!("a PCM movie") };
+        assert_eq!(ready.wanted, 1);
+        assert!(matches!(ready.take_result(1, 77, Err("late failure".into())), Some(super::Outcome::Stale)));
+        view.request_frame(cx);
+    });
+    advance(cx, 50);
+    assert_eq!(current(cx, &view), Some(1));
+    probe.position.set(Duration::from_secs(1));
+    probe.playing.set(false);
+    advance(cx, 50);
+    advance(cx, 600);
+    assert!(view.read_with(cx, |view, _| view.has_ended()));
+    repaint(cx);
+    click(cx, "video-replay");
+    assert_eq!(probe.position.get(), Duration::ZERO);
+    assert!(!probe.playing.get());
+    click(cx, "video-play");
+    assert!(probe.playing.get());
+    assert_eq!(probe.position.get(), Duration::ZERO);
+}
+
+#[gpui::test]
 fn hiding_while_loading_never_starts_playback_on_restore(cx: &mut TestAppContext) {
     cx.update(olivin_ui::init);
     let (view, cx) = cx.add_window_view(|_, cx| VideoView::new("clip.avi".into(), avi_with_audio(2, true), cx));

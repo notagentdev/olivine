@@ -218,14 +218,17 @@ fn avif_picture(bytes: &[u8]) -> Option<Picture> {
     let data = avif_parse::read_avif(&mut input).ok()?;
     let extent = |meta: &avif_parse::AV1Metadata| (meta.max_frame_width.get(), meta.max_frame_height.get());
     let (width, height) = extent(&data.primary_item_metadata().ok()?);
-    if u64::from(width) * u64::from(height) > large_picture::MOST_MEMORY / 8
+    // avif-decode 1.0.2 corrupts colors while unpremultiplying this AVIF variant.
+    // Refuse it rather than silently display a black image.
+    if data.premultiplied_alpha
+        || u64::from(width) * u64::from(height) > large_picture::MOST_MEMORY / 8
         || data.alpha_item_metadata().ok()?.is_some_and(|meta| extent(&meta) != (width, height))
     {
         return None;
     }
     drop(data);
     let decoded = avif_decode::Decoder::from_avif(bytes).ok()?.to_image().ok()?;
-    let low = |channel: u16| (channel / 257) as u8;
+    let low = avif_low;
     let rgba = match decoded {
         Pixels::Rgb8(img) => rgba8(img.width(), img.height(), img.pixels().map(|p| [p.r, p.g, p.b, 255])),
         Pixels::Rgba8(img) => rgba8(img.width(), img.height(), img.pixels().map(|p| [p.r, p.g, p.b, p.a])),
@@ -250,11 +253,20 @@ fn avif_picture(bytes: &[u8]) -> Option<Picture> {
         Some((w, h)) => image::imageops::thumbnail(&rgba, w, h),
         None => rgba,
     };
+    avif_bgra(&mut frame);
+    let image = Arc::new(RenderImage::new(vec![image::Frame::new(frame)]));
+    Some(Picture { image, width: width as f32, height: height as f32 })
+}
+
+fn avif_low(channel: u16) -> u8 {
+    ((u32::from(channel) + 128) / 257) as u8
+}
+
+// GPUI's image loader uses straight-alpha BGRA, not premultiplied BGRA.
+fn avif_bgra(frame: &mut image::RgbaImage) {
     for pixel in frame.pixels_mut() {
         pixel.0.swap(0, 2);
     }
-    let image = Arc::new(RenderImage::new(vec![image::Frame::new(frame)]));
-    Some(Picture { image, width: width as f32, height: height as f32 })
 }
 
 fn rgba8(width: usize, height: usize, pixels: impl Iterator<Item = [u8; 4]>) -> Option<image::RgbaImage> {
@@ -266,6 +278,21 @@ fn rgba8(width: usize, height: usize, pixels: impl Iterator<Item = [u8; 4]>) -> 
     data.try_reserve_exact(count).ok()?;
     data.extend(pixels.flatten());
     image::RgbaImage::from_raw(u32::try_from(width).ok()?, u32::try_from(height).ok()?, data)
+}
+
+#[test]
+fn avif_output_keeps_straight_alpha_and_bounded_dimensions() {
+    let mut image = rgba8(3, 1, [[200, 100, 50, 128], [20, 20, 20, 0], [255, 0, 0, 255]].into_iter()).unwrap();
+    avif_bgra(&mut image);
+    assert_eq!(image.into_raw(), [50, 100, 200, 128, 20, 20, 20, 0, 0, 0, 255, 255]);
+    assert_eq!([0, 128, 32768, 65535].map(avif_low), [0, 0, 128, 255]);
+    let gray = avif_low(32768);
+    let mut image = rgba8(1, 1, [[gray, gray, gray, 255]].into_iter()).unwrap();
+    avif_bgra(&mut image);
+    assert_eq!(image.into_raw(), [128, 128, 128, 255]);
+    assert!(rgba8(usize::MAX, 2, std::iter::empty()).is_none());
+    assert!(rgba8(0, 1, std::iter::empty()).is_none());
+    assert!(rgba8(2, 1, [[0, 0, 0, 0]].into_iter()).is_none());
 }
 
 #[test]
@@ -446,7 +473,10 @@ pub(crate) struct FileView {
 
 impl FileView {
     pub(crate) fn new(path: VaultPath, root: PathBuf, cx: &mut Context<Self>) -> Self {
-        let release = cx.on_release(|this, cx| this.drop_picture(cx));
+        let release = cx.on_release(|this, cx| {
+            this.drop_picture(cx);
+            this.stop_media(cx);
+        });
         let mut view = Self {
             scroll: gpui::ScrollHandle::new(),
             path,
@@ -471,8 +501,13 @@ impl FileView {
         view
     }
 
-    /// Reads the file again, off the main thread. The old content stays until the new one is there.
+    /// Reads the file again, off the main thread. Media stops immediately; other content stays until loaded.
     pub(crate) fn reload(&mut self, cx: &mut Context<Self>) {
+        self.stop_media(cx);
+        if matches!(self.content, Content::Wav(_) | Content::Video(_)) {
+            self.content = Content::Loading;
+            cx.notify();
+        }
         self.job += 1;
         let job = self.job;
         let (root, path) = (self.root.clone(), self.path.clone());
@@ -486,10 +521,6 @@ impl FileView {
             this.update(cx, |this, cx| {
                 if this.job == job {
                     this.drop_picture(cx);
-                    this.stop_sound(cx);
-                    if let Content::Video(movie) = &this.content {
-                        movie.update(cx, |movie, cx| movie.set_visible(false, cx));
-                    }
                     this.epub.view = None;
                     this.size = loaded.size;
                     this.content = match loaded.content {
@@ -557,11 +588,12 @@ impl FileView {
         }
     }
 
-    /// Silences the note of an audio tab that is read again or shows another file.
-    fn stop_sound(&mut self, cx: &mut Context<Self>) {
-        if let Content::Wav(sound) = &self.content {
-            let sound = sound.clone();
-            sound.update(cx, |sound, cx| sound.stop(cx));
+    /// Stops media before the content is replaced or the view is released.
+    fn stop_media(&mut self, cx: &mut App) {
+        match &self.content {
+            Content::Wav(sound) => sound.update(cx, |sound, cx| sound.stop(cx)),
+            Content::Video(movie) => movie.update(cx, |movie, cx| movie.set_visible(false, cx)),
+            _ => {}
         }
     }
 

@@ -185,6 +185,62 @@ fn switching_away_pauses_the_same_movie_without_auto_resume(cx: &mut TestAppCont
     assert!(!player.read_with(cx, |player, _| player.is_playing()));
     click(cx, "video-play");
     assert!(player.read_with(cx, |player, _| player.is_playing()));
+    cx.update(|_window, app| {
+        tab.update(app, |tab, cx| {
+            tab.set_path(path("other.avi"), cx);
+            assert!(matches!(tab.content, Content::Loading));
+            assert!(!player.read(cx).is_playing(), "superseded movie stops before the new load finishes");
+        })
+    });
+    repaint(cx);
+    assert!(!player.read_with(cx, |player, _| player.is_playing()));
+}
+
+#[gpui::test]
+fn closing_a_playing_movie_and_reopening_the_same_path_uses_a_new_paused_player(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    put(&fixture, "movie.avi", &avi("vids"));
+    let (ws, cx) = open(cx, &fixture);
+    show(cx, &ws, "movie.avi");
+    let tab = view(cx, &ws);
+    for _ in 0..20 {
+        cx.executor().advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+        repaint(cx);
+        if tab.read_with(cx, |tab, _| tab.video_for_test()).is_some() {
+            break;
+        }
+    }
+    let old = tab.read_with(cx, |tab, _| tab.video_for_test()).expect("movie").upgrade().expect("live movie");
+    for _ in 0..20 {
+        cx.executor().advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+        repaint(cx);
+        if old.read_with(cx, |player, _| player.current_frame()).is_some() {
+            break;
+        }
+    }
+    assert!(old.read_with(cx, |player, _| player.current_frame()).is_some());
+    click(cx, "video-play");
+    assert!(old.read_with(cx, |player, _| player.is_playing()));
+    cx.simulate_keystrokes("secondary-w");
+    repaint(cx);
+    assert_ne!(ws.read_with(cx, |ws, _| ws.active_path_for_test()).as_deref(), Some("movie.avi"));
+    assert!(!old.read_with(cx, |player, _| player.is_playing()), "closing pauses the removed movie");
+
+    show(cx, &ws, "movie.avi");
+    let reopened = view(cx, &ws);
+    for _ in 0..20 {
+        cx.executor().advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+        repaint(cx);
+        if reopened.read_with(cx, |tab, _| tab.video_for_test()).is_some() {
+            break;
+        }
+    }
+    let new = reopened.read_with(cx, |tab, _| tab.video_for_test()).expect("movie").upgrade().expect("live movie");
+    assert_ne!(old.entity_id(), new.entity_id());
+    assert!(!new.read_with(cx, |player, _| player.is_playing()));
 }
 
 #[gpui::test]

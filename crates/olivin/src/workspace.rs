@@ -1409,6 +1409,10 @@ impl Workspace {
         let was_active = self.active == Some(index);
         self.forget_passage_tab(index);
         let tab = self.take_group_tab(index);
+        // The view can outlive its tab while another owner still holds a reference.
+        if let TabKind::File(view) = &tab.kind {
+            view.update(cx, |file, cx| file.set_visible(false, cx));
+        }
         self.discard_terminal(&tab, cx);
         self.groups.remove_empty(tab.group);
         if was_active {
