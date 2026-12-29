@@ -132,6 +132,7 @@ impl Page {
 
 pub(super) struct Page {
     models: ModelList,
+    pkmer_busy: bool,
     config: Config,
     page: &'static str,
     target: &'static str,
@@ -217,6 +218,7 @@ impl Page {
         Self {
             config,
             models: ModelList::new(cx),
+            pkmer_busy: false,
             page: "General",
             target: "Top",
             fields,
@@ -1002,6 +1004,60 @@ impl SettingsView {
         choices
     }
 
+    #[cfg(test)]
+    pub(crate) fn pkmer_message_for_test(&self) -> &str {
+        &self.toolbar.message
+    }
+
+    fn pkmer_login(&mut self, cx: &mut Context<Self>) {
+        if self.toolbar.pkmer_busy {
+            return;
+        }
+        if cfg!(test) {
+            self.toolbar.message = "PKMer test sign-in requested.".into();
+            cx.notify();
+        } else {
+            let (url, login) = match toolbar::ai::pkmer::begin() {
+                Ok(login) => login,
+                Err(error) => {
+                    self.toolbar.message = error;
+                    cx.notify();
+                    return;
+                }
+            };
+            self.toolbar.pkmer_busy = true;
+            self.toolbar.message = "Complete PKMer sign-in in your browser.".into();
+            cx.open_url(&url);
+            let work = cx.background_spawn(async move { login.finish() });
+            cx.spawn(async move |this, cx| {
+                let result = work.await;
+                this.update(cx, |this, cx| {
+                    this.toolbar.pkmer_busy = false;
+                    this.toolbar.message = match result {
+                        Ok(()) => "PKMer sign-in complete.".into(),
+                        Err(error) => error,
+                    };
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+            cx.notify();
+        }
+    }
+
+    fn pkmer_logout(&mut self, cx: &mut Context<Self>) {
+        if self.toolbar.pkmer_busy {
+            return;
+        }
+        let result = if cfg!(test) { Ok(()) } else { toolbar::ai::pkmer::logout() };
+        self.toolbar.message = match result {
+            Ok(()) => "PKMer signed out.".into(),
+            Err(error) => error,
+        };
+        cx.notify();
+    }
+
     fn toolbar_ai(&self, cx: &mut Context<Self>) -> Div {
         let ai = &self.toolbar.config.ai;
         let endpoint = if ai.endpoint.trim().is_empty() { "not set".to_owned() } else { ai.endpoint.trim().to_owned() };
@@ -1012,6 +1068,10 @@ impl SettingsView {
         };
         let mut body = column()
             .child("The writing assistant is optional and starts off. Nothing leaves this computer until it is on and you agree to send the selection.")
+            .child(button_group(vec![
+                self.button("settings-toolbar-ai-pkmer-login", "Sign in to PKMer", false, |this, _, cx| this.pkmer_login(cx), cx),
+                self.button("settings-toolbar-ai-pkmer-logout", "Sign out of PKMer", false, |this, _, cx| this.pkmer_logout(cx), cx),
+            ]))
             .child(button_group(vec![
                 self.toolbar_button("ai-enabled", "Writing assistant", ai.enabled, |p, _| {
                     p.config.ai.enabled = !p.config.ai.enabled;

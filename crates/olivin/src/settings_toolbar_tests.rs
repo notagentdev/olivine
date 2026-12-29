@@ -14,6 +14,20 @@ pub(super) fn toolbar_clear(cx: &mut VisualTestContext, key: &str) {
 }
 
 #[gpui::test]
+fn pkmer_buttons_do_not_change_service_settings(cx: &mut TestAppContext) {
+    let (setup, cx) = setup_from(cx, &[], &[], Some(json!({"editing_toolbar":{"ai":{"enabled":false}}})));
+    let view = open_settings(cx, &setup);
+    section(cx, "editing-toolbar");
+    toolbar_click(cx, "AI");
+    let before = saved(&setup)["editing_toolbar"]["ai"].clone();
+    toolbar_click(cx, "ai-pkmer-login");
+    assert_eq!(view.read_with(cx, |view, _| view.pkmer_message_for_test().to_owned()), "PKMer test sign-in requested.");
+    toolbar_click(cx, "ai-pkmer-logout");
+    assert_eq!(view.read_with(cx, |view, _| view.pkmer_message_for_test().to_owned()), "PKMer signed out.");
+    assert_eq!(saved(&setup)["editing_toolbar"]["ai"], before);
+}
+
+#[gpui::test]
 fn fixed_offsets_and_following_columns_are_saved_per_position(cx: &mut TestAppContext) {
     let (setup, cx) = setup(cx, &[], &[]);
     open_settings(cx, &setup);

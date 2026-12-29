@@ -4,6 +4,7 @@
 //! network: only [`complete`](super::assistant) touches `reqwest`.
 mod model_list;
 pub(crate) mod model_request;
+pub(crate) mod pkmer;
 pub(crate) mod routing;
 
 use olivin_core::VaultPath;
@@ -479,10 +480,57 @@ pub(crate) fn account(endpoint: &str) -> String {
         Err(_) => trimmed.trim_end_matches('/').to_owned(),
     }
 }
+/// PKMer credentials belong only to these exact HTTPS service endpoints.
+fn is_pkmer_endpoint(endpoint: &str) -> bool {
+    matches!(
+        endpoint.trim(),
+        "https://newapi.pkmer.cn"
+            | "https://newapi.pkmer.cn/"
+            | "https://newapi.pkmer.cn/v1"
+            | "https://newapi.pkmer.cn/v1/"
+    )
+}
+
+#[cfg(test)]
+mod pkmer_endpoint_tests {
+    use super::is_pkmer_endpoint;
+
+    #[test]
+    fn pkmer_token_is_limited_to_exact_service_endpoint() {
+        for endpoint in [
+            "https://newapi.pkmer.cn",
+            "https://newapi.pkmer.cn/",
+            "https://newapi.pkmer.cn/v1",
+            "https://newapi.pkmer.cn/v1/",
+        ] {
+            assert!(is_pkmer_endpoint(endpoint), "{endpoint}");
+        }
+        for endpoint in [
+            "http://newapi.pkmer.cn",
+            "https://newapi.pkmer.cn.evil.test",
+            "https://newapi.pkmer.cn@evil.test",
+            "https://user@newapi.pkmer.cn",
+            "https://newapi.pkmer.cn:443",
+            "https://newapi.pkmer.cn:444",
+            "https://newapi.pkmer.cn/v1?x=y",
+            "https://newapi.pkmer.cn/v1#x",
+            "https://newapi.pkmer.cn/v1/../other",
+            "https://newapi.pkmer.cn/other",
+        ] {
+            assert!(!is_pkmer_endpoint(endpoint), "{endpoint}");
+        }
+    }
+}
+
 /// The key of an endpoint, from the system credential store only.
 pub fn read_key(endpoint: &str) -> Option<String> {
     if cfg!(test) {
         return None;
+    }
+    if is_pkmer_endpoint(endpoint)
+        && let Some(token) = pkmer::token()
+    {
+        return Some(token);
     }
     keyring::Entry::new(KEYRING, &account(endpoint)).ok()?.get_password().ok().filter(|key| !key.trim().is_empty())
 }
