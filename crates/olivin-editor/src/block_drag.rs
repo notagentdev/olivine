@@ -105,6 +105,47 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[gpui::test]
+    fn dragging_a_list_subtree_is_one_undoable_edit(cx: &mut gpui::TestAppContext) {
+        use crate::ui_tests::{focus, open, paint, point_at};
+        use gpui::{Modifiers, MouseButton, point, px};
+
+        let source = "- [x] café\r\n  continuation\r\n  - child\r\n\r\n    ```\r\n    α\r\n    ```\r\n\r\n- [ ] last";
+        let expected = "- [ ] last\r\n\r\n- [x] café\r\n  continuation\r\n  - child\r\n\r\n    ```\r\n    α\r\n    ```";
+        let (view, cx) = open(source, cx);
+        focus(&view, cx);
+        paint(&view, cx);
+        let start = point_at(&view, cx, 0);
+        let target = point_at(&view, cx, source.find("- [ ] last").unwrap());
+        let grip_x = view
+            .read_with(cx, |editor, _| editor.column.get().left() - editor.layout.borrow().gutter_width() - px(26.));
+        let grip = point(grip_x, start.y);
+        let modifiers = Modifiers::none();
+        cx.simulate_mouse_move(grip, None, modifiers);
+        cx.simulate_mouse_down(grip, MouseButton::Left, modifiers);
+        cx.simulate_mouse_move(target, Some(MouseButton::Left), modifiers);
+        cx.simulate_mouse_up(target, MouseButton::Left, modifiers);
+        paint(&view, cx);
+        assert_eq!(view.read_with(cx, |editor, _| editor.text().to_owned()), expected);
+        cx.simulate_keystrokes("secondary-z");
+        assert_eq!(view.read_with(cx, |editor, _| editor.text().to_owned()), source);
+    }
+
+    #[test]
+    fn block_grip_rejects_self_and_moves_a_subtree_without_a_final_newline() {
+        let text = "- [x] café\r\n  continuation\r\n  - child\r\n\r\n    ```\r\n    α\r\n    ```\r\n\r\n- [ ] last";
+        let last = text.find("- [ ] last").unwrap();
+        assert!(relocation(text, 0, 0).is_none());
+        assert!(relocation(text, 0, text.find("child").unwrap()).is_none());
+        let (edit, _) = relocation(text, 0, last).unwrap();
+        let mut changed = text.to_owned();
+        changed.replace_range(edit.range, &edit.text);
+        assert_eq!(
+            changed,
+            "- [ ] last\r\n\r\n- [x] café\r\n  continuation\r\n  - child\r\n\r\n    ```\r\n    α\r\n    ```"
+        );
+    }
+
     #[test]
     fn block_grip_preserves_crlf_and_intervening_blocks() {
         let text = "one\r\n\r\ntwo\r\n\r\nthree\r\n";

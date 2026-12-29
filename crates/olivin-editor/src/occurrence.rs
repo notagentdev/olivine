@@ -4,8 +4,8 @@
 //! The first press, with no selection, takes the word under the caret. Every later press keeps
 //! the selections that are there and adds one: the next exact match after the main selection,
 //! searching to the end of the note and then once from its start. Places already selected are
-//! skipped, so a press can add no selection but never a duplicate. Everything happens on
-//! character boundaries, so a note with any script gives whole characters.
+//! skipped, so a press can add no selection but never a duplicate. Matches must start and end
+//! on grapheme boundaries, so a selection cannot split a combining sequence or emoji.
 
 use std::ops::Range;
 
@@ -91,7 +91,10 @@ impl Editor {
             };
             let start = at + found;
             let range = start..start + pattern.len();
-            if !selected.iter().any(|taken| overlaps(taken, &range)) {
+            if self.buffer.clamp_offset(range.start) == range.start
+                && self.buffer.clamp_offset(range.end) == range.end
+                && !selected.iter().any(|taken| overlaps(taken, &range))
+            {
                 return Some(range);
             }
             at = start + text.get(start..)?.chars().next()?.len_utf8();

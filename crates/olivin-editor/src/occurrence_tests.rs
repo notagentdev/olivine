@@ -133,6 +133,29 @@ fn the_search_wraps_once_and_never_adds_a_place_that_is_selected(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn partial_grapheme_matches_are_skipped_through_wrap_and_undo(cx: &mut TestAppContext) {
+    for (source, first, last, replaced) in
+        [("a a\u{301} a", 0..1, 6..7, "x a\u{301} x"), ("👩 👩‍💻 👩", 0..4, 17..21, "x 👩‍💻 x")]
+    {
+        let (view, cx) = open(source, cx);
+        focus(&view, cx);
+        install(&view, cx, &[(first.start, first.end)]);
+        press(&view, cx, "secondary-d");
+        assert_eq!(selections(&view, cx), [first.clone(), last.clone()]);
+        assert_eq!(main_selection(&view, cx), Some(last.clone()));
+        press(&view, cx, "secondary-d");
+        assert_eq!(selections(&view, cx), [first, last.clone()]);
+        assert_eq!(main_selection(&view, cx), Some(last));
+        cx.simulate_input("x");
+        assert_eq!(text(&view, cx), replaced);
+        paint(&view, cx);
+        cx.simulate_keystrokes("secondary-z");
+        assert_eq!(text(&view, cx), source);
+        view.read_with(cx, |view, _| assert_eq!(view.buffer.undo_depth(), 0));
+    }
+}
+
+#[gpui::test]
 fn selections_that_are_here_stay_and_a_new_one_joins_them(cx: &mut TestAppContext) {
     let (view, cx) = open("cat dog cat dog cat", cx);
     focus(&view, cx);
