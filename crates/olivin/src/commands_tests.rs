@@ -284,6 +284,7 @@ fn known_command_ids_and_default_keys_are_unique() {
         "workspace:reopen-tab",
         "workspace:new-tab",
         "workspace:detach-tab",
+        "workspace:drop-html-selection",
         "bookmarks:bookmark-heading",
         "bookmarks:bookmark-block",
         "file:copy-path",
