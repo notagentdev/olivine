@@ -232,10 +232,19 @@ fn switching_boards_does_not_add_the_answer_to_either_board(cx: &mut TestAppCont
     ask(cx, &setup.workspace, true);
     click_on(cx, "assistant-board-send");
     assert!(state(cx, &setup.workspace).is_some_and(|(_, ready)| ready));
-    click_on(cx, "tab-0-label");
+    // Route the tab activation through the host while the modal owns pointer input.
+    let activate = |cx: &mut VisualTestContext, path: &str| {
+        setup.workspace.update_in(cx, |ws, window, cx| {
+            let index = ws.tabs.iter().position(|tab| tab.path().is_some_and(|p| p.as_str() == path)).unwrap();
+            ws.activate(index, window, cx);
+            assert_eq!(ws.active_path_for_test().as_deref(), Some(path));
+        });
+        repaint(cx);
+    };
+    activate(cx, "b.canvas");
     click_on(cx, "assistant-board-add");
     assert_eq!(texts(cx, &setup.workspace), "first idea");
-    click_on(cx, "tab-1-label");
+    activate(cx, "a.canvas");
     assert_eq!(texts(cx, &setup.workspace), "first idea");
 }
 
