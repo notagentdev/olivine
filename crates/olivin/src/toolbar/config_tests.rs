@@ -224,6 +224,39 @@ fn route_validation_matches_the_provider_and_blank_routes_fall_back() {
 }
 
 #[test]
+fn imported_models_match_discovery_validation() {
+    for (format, valid, invalid) in [
+        ("OpenAI", " org/model+variant ", "org/ model"),
+        ("Ollama", " local/model:latest ", "local/../model"),
+        ("Gemini", " gemini-2.0-flash ", "models/gemini-2.0-flash"),
+    ] {
+        for field in ["model", "fast_model", "reasoning_model"] {
+            let mut data = json!(Config::default());
+            data["ai"]["format"] = json!(format);
+            let target = if field == "model" { &mut data["ai"][field] } else { &mut data["ai"]["routing"][field] };
+            *target = json!(valid);
+            assert!(Config::parse(data.clone()).is_some(), "{format} {field} valid");
+            let target = if field == "model" { &mut data["ai"][field] } else { &mut data["ai"]["routing"][field] };
+            *target = json!(invalid);
+            assert!(Config::parse(data).is_none(), "{format} {field} invalid");
+        }
+    }
+}
+
+#[test]
+fn omitted_and_blank_models_remain_valid() {
+    let mut data = json!(Config::default());
+    let ai = data["ai"].as_object_mut().unwrap();
+    ai.remove("model");
+    ai.remove("routing");
+    assert!(Config::parse(data).is_some());
+    let mut data = json!(Config::default());
+    data["ai"]["model"] = json!(" ");
+    data["ai"]["routing"]["fast_model"] = json!("");
+    assert!(Config::parse(data).is_some());
+}
+
+#[test]
 fn invalid_colours_or_dimensions_reject_the_entire_import() {
     for (key, value) in
         [("fill", json!("#123")), ("ink", json!("#FFFFFFGG")), ("size", json!(33)), ("columns", json!(0))]

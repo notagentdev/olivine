@@ -871,7 +871,7 @@ impl SettingsView {
     }
 
     fn model_list_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.toolbar.models.names.is_empty() {
+        if self.toolbar.models.names.is_empty() && key != "escape" && key != "tab" {
             return;
         }
         match key {
@@ -913,11 +913,18 @@ impl SettingsView {
     fn model_choices(&self, cx: &mut Context<Self>) -> Div {
         let list = &self.toolbar.models;
         let mut choices = div().flex().flex_col().gap_1().child(button_group(vec![
-            self.toolbar_button(
-                "ai-models",
+            self.button(
+                "settings-toolbar-ai-models",
                 if list.busy { "Looking up models…" } else { "List models" },
                 false,
-                Self::discover_models,
+                |this, window, cx| {
+                    this.toolbar.message.clear();
+                    Self::discover_models(&mut this.toolbar, cx);
+                    if this.toolbar.models.busy {
+                        window.focus(&this.toolbar.models.focus);
+                    }
+                    cx.notify();
+                },
                 cx,
             ),
             self.toolbar_button(
@@ -942,7 +949,7 @@ impl SettingsView {
                 cx,
             ),
         ]));
-        if !list.names.is_empty() {
+        {
             let mut rows = div()
                 .id("ai-model-results")
                 .max_h(px(144.))

@@ -42,6 +42,7 @@ pub struct Ai {
     pub rewrite_min_length: usize,
     pub format: String,
     pub endpoint: String,
+    #[serde(default)]
     pub model: String,
     #[serde(default)]
     pub routing: super::ai::routing::Preference,
@@ -285,11 +286,16 @@ impl Config {
             || !(0.0..=2.0).contains(&self.ai.temperature)
             || !(self.ai.endpoint.trim().is_empty() || super::ai::endpoint_url(self.ai.endpoint.trim()).is_ok())
             || self.ai.rewrite_min_length == 0
-            || (super::ai::Format::of(&self.ai.format) == Some(super::ai::Format::Gemini)
-                && [&self.ai.routing.fast_model, &self.ai.routing.reasoning_model]
-                    .into_iter()
-                    .flatten()
-                    .any(|model| !model.trim().is_empty() && super::ai::model_segment(model.trim()).is_err()))
+            || super::ai::Format::of(&self.ai.format).is_some_and(|format| {
+                std::iter::once(self.ai.model.as_str())
+                    .chain(
+                        [&self.ai.routing.fast_model, &self.ai.routing.reasoning_model]
+                            .into_iter()
+                            .flatten()
+                            .map(String::as_str),
+                    )
+                    .any(|model| !model.trim().is_empty() && !super::ai::valid_model_name(format, model))
+            })
             || self.ai.templates.iter().any(|t| t.name.trim().is_empty())
         {
             return false;

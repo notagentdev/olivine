@@ -383,9 +383,6 @@ fn keyboard_model_selection_can_fill_a_routing_slot(cx: &mut TestAppContext) {
     toolbar_click(cx, "ai-model-target-fast");
     view.update(cx, |view, _| view.model_choices_for_test(vec!["first".into(), "fast".into()]));
     toolbar_click(cx, "ai-models");
-    let focus = view.read_with(cx, |view, _| view.model_list_focus_for_test());
-    cx.update(|window, _| window.focus(&focus));
-    repaint(cx);
     press(cx, "down");
     press(cx, "enter");
 
@@ -393,6 +390,13 @@ fn keyboard_model_selection_can_fill_a_routing_slot(cx: &mut TestAppContext) {
     assert_eq!(ai["model"], "default");
     assert_eq!(ai["routing"]["fast_model"], "fast");
     assert!(ai["routing"]["reasoning_model"].is_null());
+
+    toolbar_click(cx, "ai-models");
+    assert!(view.read_with(cx, |view, _| view.has_model_choices_for_test()));
+    press(cx, "escape");
+    assert!(!view.read_with(cx, |view, _| view.has_model_choices_for_test()));
+    toolbar_click(cx, "ai-model-target-reasoning");
+    assert_eq!(saved(&setup)["editing_toolbar"]["ai"]["routing"]["fast_model"], "fast");
 }
 
 #[gpui::test]

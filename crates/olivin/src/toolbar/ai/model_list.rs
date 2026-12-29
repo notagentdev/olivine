@@ -39,10 +39,7 @@ pub(crate) fn model_names(format: super::Format, reply: &Value) -> Result<Vec<St
             super::Format::Gemini => name.strip_prefix("models/").unwrap_or(name),
             _ => name,
         };
-        if name.len() > 256
-            || !name.split('/').all(|part| super::model_segment(part).is_ok_and(|validated| validated == part))
-            || (format == super::Format::Gemini && name.contains('/'))
-        {
+        if name != name.trim() || !super::valid_model_name(format, name) {
             continue;
         }
         if format == super::Format::Gemini
@@ -154,6 +151,14 @@ mod tests {
             ]
         });
         assert_eq!(model_names(super::super::Format::Gemini, &reply).unwrap(), ["gemini-2.0-flash", "gemini-1.5-pro"]);
+    }
+
+    #[test]
+    fn accepts_provider_specific_model_characters() {
+        let openai = json!({"data": [{"id": "org/model+variant"}]});
+        let ollama = json!({"models": [{"name": "namespace/model@variant"}]});
+        assert_eq!(model_names(super::super::Format::OpenAi, &openai).unwrap(), ["org/model+variant"]);
+        assert_eq!(model_names(super::super::Format::Ollama, &ollama).unwrap(), ["namespace/model@variant"]);
     }
 
     #[test]

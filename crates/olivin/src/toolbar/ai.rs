@@ -266,6 +266,20 @@ pub fn model_segment(model: &str) -> Result<&str, String> {
     }
 }
 
+/// Whether a nonempty model name can be used as a discovered or configured model.
+pub(crate) fn valid_model_name(format: Format, model: &str) -> bool {
+    let model = model.trim();
+    if model.is_empty() || model.len() > 256 {
+        return false;
+    }
+    if format == Format::Gemini {
+        return model_segment(model).is_ok();
+    }
+    model.split('/').all(|part| {
+        !part.is_empty() && part != "." && part != ".." && !part.chars().any(|c| c.is_whitespace() || c.is_control())
+    })
+}
+
 /// The digest of a note, to tell whether it changed while a request was out.
 fn revision(text: &str) -> Vec<u8> {
     Sha256::digest(text.as_bytes()).to_vec()
