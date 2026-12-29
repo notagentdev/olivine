@@ -27,8 +27,9 @@
 //!   Eight bit samples are the unsigned ones of the format, 128 being silence;
 //!   the wider ones are signed and two's complement. Twelve, 20 and 64 bit
 //!   samples, and 64 bit floating point ones, are not read.
-//! - Encoding: plain PCM (format tag 1) and IEEE float (format tag 3).
-//!   `WAVE_FORMAT_EXTENSIBLE` and compressed files such as ADPCM or MP3 in a
+//! - Encoding: PCM and IEEE float, including `WAVE_FORMAT_EXTENSIBLE` with
+//!   supported subformats and channel masks. WAV and AU also support 8-bit
+//!   G.711 A-law and mu-law. Other compressed files such as ADPCM or MP3 in a
 //!   WAV container are not read.
 //! - Samples: every sample of every channel in order, no byte left over and no
 //!   frame half written. A floating point file that holds a value that is not
@@ -114,13 +115,16 @@ enum Sample {
     I32,
     /// Thirty-two bits of IEEE 754 floating point.
     F32,
+    /// Eight-bit G.711 companded samples.
+    ALaw,
+    MuLaw,
 }
 
 impl Sample {
     /// The bytes one sample takes in the file.
     fn width(self) -> usize {
         match self {
-            Sample::U8 => 1,
+            Sample::U8 | Sample::ALaw | Sample::MuLaw => 1,
             Sample::I16 => 2,
             Sample::I24 => 3,
             Sample::I32 | Sample::F32 => 4,
@@ -135,6 +139,8 @@ impl Sample {
             (PCM, 24) => Ok(Sample::I24),
             (PCM, 32) => Ok(Sample::I32),
             (FLOAT, 32) => Ok(Sample::F32),
+            (6, 8) => Ok(Sample::ALaw),
+            (7, 8) => Ok(Sample::MuLaw),
             (FLOAT, other) => Err(PlayerError::Unsupported(format!(
                 "its samples are {other} bit floating point, and only 32 bit ones are read"
             ))),
@@ -142,7 +148,7 @@ impl Sample {
                 "its samples are {other} bits wide, and only 8, 16, 24 and 32 bit ones are read"
             ))),
             (other, _) => Err(PlayerError::Unsupported(format!(
-                "it is WAV format {other}, and only PCM and 32 bit floating point are read"
+                "it is WAV format {other}, and only PCM, 32 bit floating point and 8 bit G.711 are read"
             ))),
         }
     }
@@ -174,7 +180,7 @@ impl Wave {
     }
 
     fn duration(&self) -> Duration {
-        millis(self.frames(), self.rate)
+        frame_time(self.frames(), self.rate)
     }
 
     /// Sample `channel` of frame `frame`, as the `-1.0` to `1.0` the device
@@ -260,13 +266,35 @@ impl Format {
 
 fn read_format(body: &[u8]) -> Result<Format, PlayerError> {
     let short = || damaged("the format chunk is too short");
-    let Some(tag) = half(body, 0) else { return Err(short()) };
+    let Some(mut tag) = half(body, 0) else { return Err(short()) };
     let Some(channels) = half(body, 2) else { return Err(short()) };
     let Some(rate) = word(body, 4) else { return Err(short()) };
     let Some(align) = half(body, 12) else { return Err(short()) };
     let Some(bits) = half(body, 14) else { return Err(short()) };
     if tag == EXTENSIBLE {
-        return Err(PlayerError::Unsupported("it is WAVE_FORMAT_EXTENSIBLE".to_owned()));
+        let Some(extension) = half(body, 16) else { return Err(short()) };
+        if extension < 22 || body.len() < 18 + usize::from(extension) {
+            return Err(damaged("the extensible format chunk is truncated"));
+        }
+        let Some(valid_bits) = half(body, 18) else { return Err(short()) };
+        let Some(mask) = word(body, 20) else { return Err(short()) };
+        let Some(guid) = body.get(24..40) else { return Err(short()) };
+        const GUID_TAIL: [u8; 12] = [0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113];
+        if guid.get(4..) != Some(GUID_TAIL.as_slice()) {
+            return Err(PlayerError::Unsupported("its extensible subformat is not PCM or IEEE float".to_owned()));
+        }
+        let Some(subformat) = word(guid, 0) else { return Err(short()) };
+        tag = match subformat {
+            1 => PCM,
+            3 => FLOAT,
+            _ => return Err(PlayerError::Unsupported("its extensible subformat is not PCM or IEEE float".to_owned())),
+        };
+        if valid_bits == 0 || valid_bits > bits || (tag == FLOAT && valid_bits != bits) {
+            return Err(damaged("the extensible valid-bit count is inconsistent"));
+        }
+        if mask & !0x3ffff != 0 || (mask != 0 && mask.count_ones() != u32::from(channels)) {
+            return Err(PlayerError::Unsupported("its extensible channel mask is invalid or unsupported".to_owned()));
+        }
     }
     let sample = Sample::of(tag, bits)?;
     if channels == 0 || channels > MAX_CHANNELS {
@@ -316,12 +344,15 @@ fn check_size(len: usize, width: usize) -> Result<(), PlayerError> {
 fn decode(data: &[u8], sample: Sample) -> Result<Samples, PlayerError> {
     let count = data.len() / sample.width();
     let mut samples = Vec::new();
-    if !matches!(sample, Sample::I16) {
+    if !matches!(sample, Sample::I16 | Sample::ALaw | Sample::MuLaw) {
         samples.reserve_exact(count);
     }
     match sample {
         Sample::U8 => {
             samples.extend(data.iter().map(|byte| (f32::from(*byte) - U8_SILENCE) / U8_SCALE));
+        }
+        Sample::ALaw | Sample::MuLaw => {
+            return Ok(Samples::Pcm16(data.iter().map(|byte| g711(*byte, sample == Sample::ALaw)).collect()));
         }
         Sample::I16 => {
             let mut pcm = Vec::with_capacity(count);
@@ -356,6 +387,25 @@ fn decode(data: &[u8], sample: Sample) -> Result<Samples, PlayerError> {
         }
     }
     Ok(Samples::Float(samples))
+}
+
+/// Expand one G.711 code to signed PCM16. A-law uses positive sign bits;
+/// mu-law inverts the code and subtracts its bias after expanding the segment.
+fn g711(byte: u8, a_law: bool) -> i16 {
+    if a_law {
+        let code = byte ^ 0x55;
+        let segment = (code >> 4) & 7;
+        let mut magnitude = i32::from(code & 15) * 16 + 8;
+        if segment > 0 {
+            magnitude += 256;
+            magnitude <<= segment - 1;
+        }
+        if code & 0x80 == 0 { -magnitude as i16 } else { magnitude as i16 }
+    } else {
+        let code = !byte;
+        let magnitude = ((i32::from(code & 15) * 8 + 132) << ((code >> 4) & 7)) - 132;
+        if code & 0x80 != 0 { -magnitude as i16 } else { magnitude as i16 }
+    }
 }
 
 /// The signed twenty-four bit sample that `bytes` hold, little endian. The top
@@ -511,7 +561,7 @@ impl Shared {
     }
 
     fn position(&self) -> Duration {
-        millis(frame_at(self.position.load(Ordering::Relaxed)), self.wave.rate)
+        frame_time(frame_at(self.position.load(Ordering::Relaxed)), self.wave.rate)
     }
 
     fn is_playing(&self) -> bool {
@@ -525,7 +575,7 @@ impl Shared {
     /// Move to `to`, inside the note however far it asks to go.
     fn seek(&self, to: Duration) {
         let frames = u64::try_from(self.wave.frames()).unwrap_or(u64::MAX);
-        let wanted = to.as_millis().saturating_mul(u128::from(self.wave.rate.max(1))) / 1000;
+        let wanted = to.as_nanos().saturating_mul(u128::from(self.wave.rate.max(1))) / 1_000_000_000;
         let last = u64::try_from(wanted).unwrap_or(u64::MAX).min(frames);
         self.position.store(last << 16, Ordering::Relaxed);
         self.finished.store(last > 0 && last == frames, Ordering::Relaxed);
@@ -559,10 +609,10 @@ fn frame_at(position: u64) -> usize {
     usize::try_from(position >> 16).unwrap_or(usize::MAX)
 }
 
-/// How long `frames` last at `rate`.
-fn millis(frames: usize, rate: u32) -> Duration {
-    let frames = u64::try_from(frames).unwrap_or(u64::MAX);
-    Duration::from_millis(frames.saturating_mul(1000) / u64::from(rate.max(1)))
+/// Round up to the nearest nanosecond so seeking to this time reaches the same frame.
+fn frame_time(frames: usize, rate: u32) -> Duration {
+    let nanos = (frames as u128 * 1_000_000_000).div_ceil(u128::from(rate.max(1)));
+    Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
 }
 
 /// In the tests, the machine's output device: it counts every ask and refuses
@@ -914,6 +964,86 @@ mod tests {
         bytes
     }
 
+    fn extensible(bits: u16, valid: u16, channels: u16, mask: u32, subtype: u32, data: &[u8]) -> Vec<u8> {
+        let mut bytes = wav_with(8_000, channels, bits, EXTENSIBLE, data);
+        bytes[4..8].copy_from_slice(&(60 + data.len() as u32).to_le_bytes());
+        bytes[16..20].copy_from_slice(&40u32.to_le_bytes());
+        let mut extension = Vec::new();
+        extension.extend_from_slice(&22u16.to_le_bytes());
+        extension.extend_from_slice(&valid.to_le_bytes());
+        extension.extend_from_slice(&mask.to_le_bytes());
+        extension.extend_from_slice(&subtype.to_le_bytes());
+        extension.extend_from_slice(&[0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]);
+        bytes.splice(36..36, extension);
+        bytes
+    }
+
+    #[test]
+    fn submillisecond_positions_seek_back_to_the_same_frame() {
+        let shared = Shared::new(sample_wave(44100, 1, &[0.; 8]));
+        for frame in 1..=8 {
+            let time = frame_time(frame, 44100);
+            shared.seek(time);
+            assert_eq!(shared.position(), time);
+            assert_eq!(shared.has_finished(), frame == 8);
+        }
+    }
+
+    #[test]
+    fn g711_wav_decodes_stereo_values_and_checks_frames() {
+        let mulaw = wav_with(8_000, 2, 8, 7, &[0xff, 0x7f, 0x80, 0x00]);
+        let wave = parse(&mulaw).unwrap();
+        assert_eq!((wave.channels, wave.frames(), wave.duration()), (2, 2, Duration::from_micros(250)));
+        assert_eq!(wave.samples, Samples::Pcm16(vec![0, 0, 32124, -32124]));
+        let alaw = wav_with(8_000, 2, 8, 6, &[0xd5, 0x55, 0xaa, 0x2a]);
+        assert_eq!(parse(&alaw).unwrap().samples, Samples::Pcm16(vec![8, -8, 32256, -32256]));
+        assert!(matches!(parse(&wav_with(8_000, 2, 8, 7, &[0xff])), Err(PlayerError::Damaged(_))));
+        assert!(matches!(parse(&wav_with(8_000, 1, 16, 6, &[0, 0])), Err(PlayerError::Unsupported(_))));
+        let mut truncated = mulaw;
+        truncated.pop();
+        assert!(matches!(parse(&truncated), Err(PlayerError::Damaged(_))));
+    }
+
+    #[test]
+    fn extensible_pcm_and_float_use_the_shared_sample_conversion() {
+        let pcm = extensible(24, 20, 2, 3, 1, &twenty_four_data(&[0x400000, -0x400000]));
+        let wave = parse(&pcm).unwrap();
+        assert_eq!((wave.channels, wave.frames()), (2, 1));
+        assert_eq!(wave.sample(0, 0), 0.5);
+        assert_eq!(wave.sample(0, 1), -0.5);
+        let float = extensible(32, 32, 1, 4, 3, &float_data(&[0.25, -0.5]));
+        let wave = parse(&float).unwrap();
+        assert_eq!(wave.sample(0, 0), 0.25);
+        assert_eq!(wave.sample(1, 0), -0.5);
+        assert!(parse(&extensible(16, 16, 1, 0, 1, &[0, 0])).is_ok());
+    }
+
+    #[test]
+    fn extensible_rejects_bad_extensions_guid_bits_masks_and_frames() {
+        let good = extensible(16, 16, 2, 3, 1, &[0, 0, 0, 0]);
+        let mut short = good.clone();
+        short[36..38].copy_from_slice(&21u16.to_le_bytes());
+        assert!(matches!(parse(&short), Err(PlayerError::Damaged(_))));
+        let mut truncated = good.clone();
+        truncated.truncate(50);
+        assert!(matches!(parse(&truncated), Err(PlayerError::Damaged(_))));
+        let mut guid = good.clone();
+        guid[48] ^= 1;
+        assert!(matches!(parse(&guid), Err(PlayerError::Unsupported(_))));
+        assert!(matches!(parse(&extensible(16, 16, 2, 3, 2, &[0; 4])), Err(PlayerError::Unsupported(_))));
+        for valid in [0, 17] {
+            assert!(matches!(parse(&extensible(16, valid, 2, 3, 1, &[0; 4])), Err(PlayerError::Damaged(_))));
+        }
+        assert!(matches!(parse(&extensible(32, 24, 1, 4, 3, &[0; 4])), Err(PlayerError::Damaged(_))));
+        for mask in [1, 0x40000] {
+            assert!(matches!(parse(&extensible(16, 16, 2, mask, 1, &[0; 4])), Err(PlayerError::Unsupported(_))));
+        }
+        assert!(matches!(parse(&extensible(16, 16, 2, 3, 1, &[0; 2])), Err(PlayerError::Damaged(_))));
+        let mut align = good;
+        align[32..34].copy_from_slice(&2u16.to_le_bytes());
+        assert!(matches!(parse(&align), Err(PlayerError::Damaged(_))));
+    }
+
     /// The same file with a five byte `LIST` chunk, and its even length pad,
     /// before the format chunk.
     fn with_list(bytes: Vec<u8>) -> Vec<u8> {
@@ -1036,7 +1166,6 @@ mod tests {
             wav(8_000, 0, 16, 1, &[0]),
             wav(0, 1, 16, 1, &[0]),
             wav(8_000, 9, 16, 1, &[0]),
-            wav(8_000, 1, 16, 0xFFFE, &[0]),
         ];
         for bytes in refused {
             let error = parse(&bytes).expect_err("the format is refused");

@@ -1,8 +1,10 @@
 //! Decode bounded Sun/NeXT AU audio on the file loader thread.
-use super::{MAX_CHANNELS, MAX_DECODED, MAX_RATE, MIN_RATE, PlayerError, Samples, Wave, check_size, damaged};
+use super::{MAX_CHANNELS, MAX_DECODED, MAX_RATE, MIN_RATE, PlayerError, Samples, Wave, check_size, damaged, g711};
 
 const MAGIC: &[u8; 4] = b".snd";
 const UNSPECIFIED_SIZE: u32 = u32::MAX;
+const ENCODING_MULAW: u32 = 1;
+const ENCODING_ALAW: u32 = 27;
 const ENCODING_PCM8: u32 = 2;
 const ENCODING_PCM16: u32 = 3;
 const ENCODING_PCM24: u32 = 4;
@@ -16,12 +18,12 @@ fn be_u32(bytes: &[u8], at: usize) -> Option<u32> {
 
 fn encoding_width(encoding: u32) -> Result<usize, PlayerError> {
     match encoding {
-        ENCODING_PCM8 => Ok(1),
+        ENCODING_PCM8 | ENCODING_MULAW | ENCODING_ALAW => Ok(1),
         ENCODING_PCM16 => Ok(2),
         ENCODING_PCM24 => Ok(3),
         ENCODING_PCM32 => Ok(4),
         other => Err(PlayerError::Unsupported(format!(
-            "its AU encoding is {other}, and only signed 8, 16, 24 and 32 bit PCM are read"
+            "its AU encoding is {other}, and only signed PCM and G.711 A-law and mu-law are read"
         ))),
     }
 }
@@ -84,7 +86,11 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Wave, PlayerError> {
         return Err(damaged("it holds no samples, and a note needs some to play"));
     }
     check_size(data.len(), width)?;
-    let samples = decode_samples(data, width)?;
+    let samples = if matches!(encoding, ENCODING_ALAW | ENCODING_MULAW) {
+        Samples::Pcm16(data.iter().map(|byte| g711(*byte, encoding == ENCODING_ALAW)).collect())
+    } else {
+        decode_samples(data, width)?
+    };
     Ok(Wave { rate, channels, samples })
 }
 
@@ -194,8 +200,19 @@ mod tests {
     }
 
     #[test]
+    fn reads_g711_and_rejects_truncated_or_incomplete_frames() {
+        let wave = decode(&au(2, 8_000, ENCODING_MULAW, &[0xff, 0x7f, 0x80, 0x00], 4)).unwrap();
+        assert_eq!((wave.frames(), wave.duration()), (2, std::time::Duration::from_micros(250)));
+        assert_eq!(wave.samples, Samples::Pcm16(vec![0, 0, 32124, -32124]));
+        let wave = decode(&au(2, 8_000, ENCODING_ALAW, &[0xd5, 0x55, 0xaa, 0x2a], 4)).unwrap();
+        assert_eq!(wave.samples, Samples::Pcm16(vec![8, -8, 32256, -32256]));
+        assert!(matches!(decode(&au(2, 8_000, ENCODING_ALAW, &[0xd5], 1)), Err(PlayerError::Damaged(_))));
+        assert!(matches!(decode(&au(2, 8_000, ENCODING_MULAW, &[0xff, 0x7f], 4)), Err(PlayerError::Damaged(_))));
+    }
+
+    #[test]
     fn refuses_unsupported_encodings_rates_and_channels() {
-        let bytes = au(1, 44_100, 1, &[0x10], 1);
+        let bytes = au(1, 44_100, 6, &[0x10], 1);
         assert!(matches!(decode(&bytes), Err(PlayerError::Unsupported(_))));
         let bytes = au(1, 192_001, ENCODING_PCM8, &[0x10], 1);
         assert!(matches!(decode(&bytes), Err(PlayerError::Unsupported(_))));
