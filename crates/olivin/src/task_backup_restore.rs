@@ -82,6 +82,12 @@ impl Restore {
     /// Writes the kept copy back, or writes nothing and says why. Every check of [`preview`] runs again first.
     pub(crate) fn apply(&self, vault: &Vault) -> Result<(), String> {
         let root = vault.root();
+        let names = stamps(root)?;
+        let stamp = names.first().ok_or_else(no_copy)?;
+        let (source, _, _) = copy_of(root, stamp)?;
+        if source != self.source {
+            return Err("TaskNotes: the newest backup changed since the preview, so open it again".into());
+        }
         let folder = self.source.parent().ok_or_else(no_copy)?;
         looked(root, &folder)?;
         named_once(root, &folder)?;
@@ -117,20 +123,10 @@ impl Restore {
 pub(crate) fn preview(vault: &Vault) -> Result<Restore, String> {
     let root = vault.root();
     let names = stamps(root)?;
-    let mut refusal: Option<String> = None;
-    let mut copy: Option<(VaultPath, String, String)> = None;
-    for stamp in &names {
-        match copy_of(root, stamp) {
-            Ok(found) => {
-                copy = Some(found);
-                break;
-            }
-            Err(reason) => refusal = refusal.or(Some(reason)),
-        }
-    }
-    let Some((source, text, version)) = copy else {
-        return Err(refusal.unwrap_or_else(no_copy));
-    };
+    // A newer incomplete or damaged backup is not evidence that an older one
+    // belongs to the current upgrade, especially when the live file is missing.
+    let stamp = names.first().ok_or_else(no_copy)?;
+    let (source, text, version) = copy_of(root, stamp)?;
 
     let live = config_path()?;
     let now = match looked(root, &live)?.kind {
@@ -416,6 +412,32 @@ mod tests {
         assert_eq!(restore.source().as_str(), kept(STAMP));
         restore.apply(&vault).expect("a performed restore");
         assert_eq!(disk(&dir, mdbase::CONFIG), KEPT);
+    }
+
+    #[test]
+    fn interrupted_newer_backup_never_restores_an_older_copy_after_restart() {
+        let base = format!("{}/{STAMP}/Bases/Custom.base", mdbase::BACKUPS);
+        let (dir, vault) = vault(&[(&kept(OLDER), KEPT), (&base, "custom bytes\n")]);
+        drop(vault);
+        let reopened = Vault::open(dir.path()).unwrap();
+        let error = preview(&reopened).expect_err("newest backup is incomplete");
+        assert!(error.contains("mdbase.yaml is not there"), "{error}");
+        assert!(!place(dir.path(), mdbase::CONFIG).exists());
+        assert_eq!(disk(&dir, &kept(OLDER)), KEPT);
+        assert_eq!(disk(&dir, &base), "custom bytes\n");
+    }
+
+    #[test]
+    fn newer_backup_after_preview_requires_confirmation_again() {
+        let (dir, vault) = vault(&[(mdbase::CONFIG, &upgraded()), (&kept(OLDER), KEPT)]);
+        let restore = preview(&vault).unwrap();
+        let newer = format!("# later backup\n{KEPT}");
+        let path = place(dir.path(), &kept(STAMP));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &newer).unwrap();
+        assert!(restore.apply(&vault).unwrap_err().contains("newest backup changed"));
+        assert_eq!(disk(&dir, mdbase::CONFIG), upgraded());
+        assert_eq!(disk(&dir, &kept(STAMP)), newer);
     }
 
     #[test]
