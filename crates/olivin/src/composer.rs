@@ -25,6 +25,7 @@ struct Extraction {
     view: Entity<Editor>,
     range: Range<usize>,
     text: String,
+    version: u64,
 }
 
 impl Compose {
@@ -67,6 +68,7 @@ impl Workspace {
             }
             (String::new(), range)
         };
+        let version = editor.text_version();
         let Some(text) = editor.text().get(range.clone()).map(str::to_owned) else { return };
         let templates = self
             .session
@@ -89,7 +91,7 @@ impl Workspace {
             })
             .unwrap_or_default();
         let switcher = cx.new(|cx| Switcher::extract(initial, templates, cx));
-        self.open_composer(Compose::Extract(Extraction { path, view, range, text }), switcher, window, cx);
+        self.open_composer(Compose::Extract(Extraction { path, view, range, text, version }), switcher, window, cx);
     }
 
     fn open_composer(
@@ -286,10 +288,10 @@ impl Workspace {
         options: ExtractOptions,
         cx: &mut Context<Self>,
     ) {
-        let Extraction { path, view, range, text } = extraction;
+        let Extraction { path, view, range, text, version } = extraction;
         if self.open_editor(path) != Some(view)
             || view.read(cx).mode() == Mode::Reading
-            || view.read(cx).text().get(range.clone()) != Some(text.as_str())
+            || view.read(cx).text_version() != *version
         {
             return self.report("Cannot extract: the source changed", cx);
         }

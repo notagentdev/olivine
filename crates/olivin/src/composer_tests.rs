@@ -225,7 +225,7 @@ fn merge_points_whiteboards_at_the_target(cx: &mut TestAppContext) {
 #[gpui::test]
 fn extract_with_a_template_leaves_an_embed_and_undo_restores_the_original(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[
-        ("A.md", "take {{title}} literally"),
+        ("A.md", "café [[Other]] {{title}} literally"),
         ("Templates/Quote.md", "# {{title}}\n\n> {{content}}"),
         (".olivin/config.json", r#"{"templates":{"folder":"Templates"}}"#),
     ]);
@@ -239,10 +239,28 @@ fn extract_with_a_template_leaves_an_embed_and_undo_restores_the_original(cx: &m
     repaint(cx);
     click(cx, "extract-embed");
     press(cx, "secondary-enter");
-    assert_eq!(disk(&fixture, "Quote note.md"), "# Quote note\n\n> take {{title}} literally");
+    assert_eq!(disk(&fixture, "Quote note.md"), "# Quote note\n\n> café [[Other]] {{title}} literally");
     assert_eq!(text(cx, &workspace).as_deref(), Some("![[Quote note]]"));
     press(cx, "secondary-z");
-    assert_eq!(text(cx, &workspace).as_deref(), Some("take {{title}} literally"));
+    assert_eq!(text(cx, &workspace).as_deref(), Some("café [[Other]] {{title}} literally"));
+}
+
+#[gpui::test]
+fn extraction_aborts_when_source_changes_while_choosing_destination(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("A.md", "café [[Other]]")]);
+    let (workspace, cx) = start_with(cx, &fixture, &["A.md"]);
+    press(cx, "secondary-a");
+    command(cx, "extract current selection");
+    type_text(cx, "New note");
+    let editor = workspace.read_with(cx, |workspace, _| workspace.note_for_test().unwrap().clone());
+    editor.update(cx, |editor, cx| {
+        let end = editor.text().len();
+        assert!(editor.edit(&olivin_core::Edit { range: end..end, text: " changed".into() }, cx));
+    });
+    press(cx, "secondary-enter");
+    assert!(!fixture.root.join("New note.md").exists());
+    assert_eq!(text(cx, &workspace).as_deref(), Some("café [[Other]] changed"));
+    assert_eq!(status(cx, &workspace).as_deref(), Some("Cannot extract: the source changed"));
 }
 
 #[gpui::test]
