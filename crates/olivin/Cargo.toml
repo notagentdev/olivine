@@ -53,6 +53,7 @@ claxon = "0.4.3"
 cpal = "0.15.3"
 avif-decode = { version = "1.0.2", default-features = false }
 avif-parse = "2.1.0"
+avif-serialize = "0.8.9"
 base64 = "0.23"
 dirs = "6"
 keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }

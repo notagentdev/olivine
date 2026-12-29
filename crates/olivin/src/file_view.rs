@@ -217,25 +217,44 @@ fn avif_picture(bytes: &[u8]) -> Option<Picture> {
     let mut input = bytes;
     let data = avif_parse::read_avif(&mut input).ok()?;
     let extent = |meta: &avif_parse::AV1Metadata| (meta.max_frame_width.get(), meta.max_frame_height.get());
-    let (width, height) = extent(&data.primary_item_metadata().ok()?);
-    // avif-decode 1.0.2 corrupts colors while unpremultiplying this AVIF variant.
-    // Refuse it rather than silently display a black image.
-    if data.premultiplied_alpha
-        || u64::from(width) * u64::from(height) > large_picture::MOST_MEMORY / 8
+    let meta = data.primary_item_metadata().ok()?;
+    let (width, height) = extent(&meta);
+    if u64::from(width) * u64::from(height) > large_picture::MOST_MEMORY / 8
         || data.alpha_item_metadata().ok()?.is_some_and(|meta| extent(&meta) != (width, height))
     {
         return None;
     }
+    // avif-decode 1.0.2 divides twice for premultiplied images. Repack the
+    // original AV1 items without the prem reference and undo it once below.
+    let premultiplied = data.premultiplied_alpha;
+    let mut packed = Vec::new();
+    let input = if premultiplied {
+        avif_serialize::Aviffy::new()
+            .set_chroma_subsampling(meta.chroma_subsampling)
+            .set_monochrome(meta.monochrome)
+            .write(&mut packed, &data.primary_item, Some(data.alpha_item.as_ref()?), width, height, meta.bit_depth)
+            .ok()?;
+        packed.as_slice()
+    } else {
+        bytes
+    };
     drop(data);
-    let decoded = avif_decode::Decoder::from_avif(bytes).ok()?.to_image().ok()?;
+    let decoded = avif_decode::Decoder::from_avif(input).ok()?.to_image().ok()?;
+    drop(packed);
     let low = avif_low;
     let rgba = match decoded {
         Pixels::Rgb8(img) => rgba8(img.width(), img.height(), img.pixels().map(|p| [p.r, p.g, p.b, 255])),
-        Pixels::Rgba8(img) => rgba8(img.width(), img.height(), img.pixels().map(|p| [p.r, p.g, p.b, p.a])),
+        Pixels::Rgba8(img) => rgba8(
+            img.width(),
+            img.height(),
+            img.pixels().map(|p| avif_rgba([p.r, p.g, p.b, p.a].map(|c| u16::from(c) * 257), premultiplied)),
+        ),
         Pixels::Rgb16(img) => {
             rgba8(img.width(), img.height(), img.pixels().map(|p| [low(p.r), low(p.g), low(p.b), 255]))
         }
-        Pixels::Rgba16(img) => rgba8(img.width(), img.height(), img.pixels().map(|p| [p.r, p.g, p.b, p.a].map(low))),
+        Pixels::Rgba16(img) => {
+            rgba8(img.width(), img.height(), img.pixels().map(|p| avif_rgba([p.r, p.g, p.b, p.a], premultiplied)))
+        }
         Pixels::Gray8(img) => {
             rgba8(img.width(), img.height(), img.pixels().map(|p| [p.value(), p.value(), p.value(), 255]))
         }
@@ -256,6 +275,40 @@ fn avif_picture(bytes: &[u8]) -> Option<Picture> {
     avif_bgra(&mut frame);
     let image = Arc::new(RenderImage::new(vec![image::Frame::new(frame)]));
     Some(Picture { image, width: width as f32, height: height as f32 })
+}
+
+fn avif_rgba([r, g, b, a]: [u16; 4], premultiplied: bool) -> [u8; 4] {
+    if !premultiplied || a == u16::MAX {
+        return [r, g, b, a].map(avif_low);
+    }
+    if a == 0 {
+        return [0; 4];
+    }
+    let alpha = u32::from(a);
+    let straight = |c| ((u32::from(c) * 255 + alpha / 2) / alpha).min(255) as u8;
+    [straight(r), straight(g), straight(b), avif_low(a)]
+}
+
+#[test]
+fn premultiplied_avif_keeps_color_and_uses_straight_alpha() {
+    let color = avif_parse::read_avif(&mut include_bytes!("../tests/fixtures/red.avif").as_slice()).unwrap();
+    let alpha = avif_parse::read_avif(&mut include_bytes!("../tests/fixtures/alpha.avif").as_slice()).unwrap();
+    let bytes = avif_serialize::Aviffy::new().set_premultiplied_alpha(true).to_vec(
+        &color.primary_item,
+        Some(&alpha.primary_item),
+        8,
+        4,
+        8,
+    );
+    assert!(avif_parse::read_avif(&mut bytes.as_slice()).unwrap().premultiplied_alpha);
+    let picture = avif(&bytes).unwrap();
+    let pixels = picture.image.as_bytes(0).unwrap();
+    assert_eq!(pixels.len(), 8 * 4 * 4);
+    for pixel in pixels.chunks_exact(4) {
+        assert!(pixel[2] > 230 && (112..=144).contains(&pixel[3]), "{pixel:?}");
+    }
+    assert_eq!(avif_rgba([8192, 16384, 40960, 32768], true), [64, 128, 255, 128]);
+    assert_eq!(avif_rgba([65535, 1, 1, 0], true), [0; 4]);
 }
 
 fn avif_low(channel: u16) -> u8 {
