@@ -19,6 +19,41 @@ use crate::{chrome_icon_button, named};
 const NOTE_SHARE: f32 = 0.5;
 
 impl Workspace {
+    /// Restore the exact tab without activating its editor or changing the focused group.
+    pub(super) fn restore_docked_note(
+        &mut self,
+        group: GroupId,
+        target: &Target,
+        occurrence: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let index = self
+            .tab_indexes(group)
+            .filter(|index| self.tabs.get(*index).is_some_and(|tab| &tab.target == target))
+            .nth(occurrence);
+        let Some(index) = index else { return };
+        if !self.load_tab(index, window, cx) {
+            return;
+        }
+        let Some(TabKind::Note(view)) = self.tabs.get(index).map(|tab| &tab.kind) else { return };
+        let view = view.clone();
+        let local = self.tab_indexes(group).position(|candidate| candidate == index);
+        if self.groups.active(group) == local {
+            let sibling = self.tab_indexes(group).find(|other| *other != index && self.tab_available(*other));
+            if let Some(sibling) = sibling {
+                let local = self.tab_indexes(group).position(|candidate| candidate == sibling);
+                self.groups.set_active(group, local);
+            } else {
+                let local = self.tab_indexes(group).count();
+                self.tabs.push(super::Tab { kind: TabKind::Empty, ..super::Tab::new(group, Target::Empty) });
+                self.groups.set_active(group, Some(local));
+                self.dock_note_empty = Some(group);
+            }
+        }
+        self.dock_note = Some(view);
+    }
+
     /// Puts the note of the document beside it, in the dock of the right side.
     pub(super) fn dock_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let note = self.panel_note_index().and_then(|index| {

@@ -31,6 +31,7 @@ struct Layout {
     nested: Option<Value>,
     groups: Vec<GroupLayout>,
     focused: usize,
+    docked_note: Option<(usize, usize)>,
     sidebar_width: f32,
     links_width: f32,
     links_shown: bool,
@@ -142,6 +143,9 @@ impl Layout {
             groups,
             nested: value.get("nested_groups").cloned(),
             focused,
+            docked_note: value
+                .get("docked_note")
+                .and_then(|value| Some((index(value.get("group")?)?, index(value.get("tab")?)?))),
             sidebar_width: width("sidebar_width")?,
             links_width: width("links_width")?,
             links_shown: value.get("links_shown")?.as_bool()?,
@@ -216,6 +220,11 @@ impl Layout {
         });
         layout.insert("groups".into(), Value::Array(groups.collect()));
         layout.insert("focused".into(), json!(self.focused));
+        if let Some((group, tab)) = self.docked_note {
+            layout.insert("docked_note".into(), json!({ "group": group, "tab": tab }));
+        } else {
+            layout.remove("docked_note");
+        }
         if let Some(nested) = self.nested {
             layout.insert("nested_groups".into(), nested);
         } else {
@@ -413,10 +422,20 @@ impl Workspace {
 
     fn current_layout(&self) -> Layout {
         let (groups, focused) = self.group_layout();
+        let docked_note = self.docked_note_index().and_then(|index| {
+            let docked = self.tabs.get(index)?;
+            let group = self.groups.position(docked.group)?;
+            let tab = self
+                .tab_indexes(docked.group)
+                .filter(|index| self.tabs.get(*index).is_some_and(|tab| Target::saved(&tab.target)))
+                .position(|candidate| candidate == index)?;
+            Some((group, tab))
+        });
         Layout {
             groups,
             nested: self.groups.nested_layout(),
             focused,
+            docked_note,
             sidebar_width: self.sidebar_width,
             links_width: self.links_width,
             links_shown: self.links_shown,
@@ -444,9 +463,25 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Vec<Option<GroupId>>> {
         self.layouts.building = true;
+        let docked = layout.docked_note.and_then(|(group, tab)| {
+            let tabs = &layout.groups.get(group)?.tabs;
+            let target = tabs.get(tab)?.clone();
+            let Target::File(path) = &target else { return None };
+            if path.kind() != FileKind::Note {
+                return None;
+            }
+            let occurrence = tabs.iter().take(tab).filter(|candidate| **candidate == target).count();
+            Some((group, target, occurrence))
+        });
         let applied = self.build_groups(layout.groups, layout.focused, startup, window, cx);
         if let Some(ids) = &applied {
+            self.release_dock();
             self.groups.restore_nested(layout.nested, ids);
+            if let Some((group, target, occurrence)) = docked
+                && let Some(Some(id)) = ids.get(group)
+            {
+                self.restore_docked_note(*id, &target, occurrence, window, cx);
+            }
         }
         self.docks = layout.docks;
         self.sidebar_width = layout.sidebar_width;

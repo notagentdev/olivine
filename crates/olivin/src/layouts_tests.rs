@@ -68,6 +68,71 @@ fn views(cx: &TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
 }
 
 #[gpui::test]
+fn docked_note_round_trips_in_last_and_named_layouts(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
+    let (ws, view) = open(cx, &fixture, &["a.md", "b.md"]);
+    command(view, "Dock this note beside the document");
+    let saved = current(view, &ws);
+    assert_eq!(saved["docked_note"], json!({"group": 0, "tab": 1}));
+    command(view, "Manage layouts");
+    input(view, "Docked");
+    keys(view, "enter escape");
+    command(view, "Close vault");
+    assert_eq!(kept(&fixture, LAST), saved);
+    assert_eq!(kept(&fixture, NAMED)["layouts"]["Docked"], saved);
+
+    let (ws, view) = open(cx, &fixture, &[]);
+    assert_eq!(ws.read_with(view, |ws, _| ws.dock_note_for_test()).as_deref(), Some("b"));
+    assert_eq!(active_path(view, &ws).as_deref(), Some("a.md"));
+    click(view, "dock-note-centre");
+    repaint(view);
+    assert_eq!(active_path(view, &ws).as_deref(), Some("b.md"));
+    command(view, "Manage layouts");
+    keys(view, "enter");
+    assert_eq!(ws.read_with(view, |ws, _| ws.dock_note_for_test()).as_deref(), Some("b"));
+}
+
+#[gpui::test]
+fn restored_lone_docked_note_has_a_temporary_centre_tab(cx: &mut TestAppContext) {
+    let mut saved = layout(&["a.md"]);
+    saved["docked_note"] = json!({"group": 0, "tab": 0});
+    let fixture = Fixture::new(&[("a.md", "one"), (LAST, &saved.to_string())]);
+    let (ws, view) = open(cx, &fixture, &[]);
+    assert_eq!(ws.read_with(view, |ws, _| ws.dock_note_for_test()).as_deref(), Some("a"));
+    assert_eq!(active_path(view, &ws), None);
+    click(view, "dock-note-centre");
+    repaint(view);
+    assert_eq!(active_path(view, &ws).as_deref(), Some("a.md"));
+    assert_eq!(titles(view, &ws), ["a"]);
+}
+
+#[gpui::test]
+fn restored_dock_uses_the_selected_duplicate_tab(cx: &mut TestAppContext) {
+    let mut saved = layout(&["a.md", "a.md"]);
+    saved["groups"][0]["active"] = json!(0);
+    saved["groups"][0]["repeated_notes"] = json!(true);
+    saved["docked_note"] = json!({"group": 0, "tab": 1});
+    let fixture = Fixture::new(&[("a.md", "one"), (LAST, &saved.to_string())]);
+    let (ws, view) = open(cx, &fixture, &[]);
+    let (views, dock) = ws.read_with(view, |ws, _| (ws.note_views_for_test(), ws.dock_note_view_for_test()));
+    assert_eq!(views.len(), 2);
+    assert_eq!(dock.as_ref(), views.get(1));
+    assert_ne!(dock.as_ref(), views.first());
+}
+
+#[gpui::test]
+fn missing_and_malformed_docked_notes_leave_other_tabs_available(cx: &mut TestAppContext) {
+    for dock in [json!({"group": 0, "tab": 1}), json!({"group": "bad", "tab": 0})] {
+        let mut saved = layout(&["a.md", "missing.md"]);
+        saved["docked_note"] = dock;
+        let fixture = Fixture::new(&[("a.md", "one"), (LAST, &saved.to_string())]);
+        let (ws, view) = open(cx, &fixture, &[]);
+        assert_eq!(ws.read_with(view, |ws, _| ws.dock_note_for_test()), None);
+        assert_eq!(active_path(view, &ws).as_deref(), Some("a.md"));
+    }
+}
+
+#[gpui::test]
 fn saved_tabs_build_only_as_they_are_shown(cx: &mut TestAppContext) {
     let mut saved = layout(&["a.md", "b.md", "c.md"]);
     saved["groups"][0]["active"] = json!(1);
