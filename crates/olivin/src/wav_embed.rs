@@ -142,7 +142,10 @@ impl Workspace {
     ///
     /// Only a link the note writes as a plain file is a note of its own: a heading, or a picture, stays as it is.
     pub(super) fn refresh_wav_embeds(&self, index: usize, embeds: &mut [(Link, Embed)], cx: &mut Context<Self>) {
-        let Some(from) = self.tabs.get(index).and_then(|tab| tab.path()).cloned() else { return };
+        let Some(tab) = self.tabs.get(index) else { return };
+        let Some(from) = tab.path().cloned() else { return };
+        let super::TabKind::Note(editor) = &tab.kind else { return };
+        let editor_id = editor.entity_id();
         let root = self.session.vault().root().to_path_buf();
         for (link, answer) in embeds.iter_mut() {
             if !matches!(*answer, Embed::File { .. }) {
@@ -156,11 +159,10 @@ impl Workspace {
             else {
                 continue;
             };
-            // The note is hidden while another tab is the one shown, and pauses on the next beat.
+            // The editor can move between tabs and remain visible in an unfocused split or dock.
             let workspace = cx.weak_entity();
-            let shown = index;
             let gate: Gate = Rc::new(move |app: &App| match workspace.upgrade() {
-                Some(workspace) => workspace.read(app).active != Some(shown),
+                Some(workspace) => super::video_embed::editor_is_hidden(workspace.read(app), editor_id),
                 None => true,
             });
             let name = path.file_name().to_owned();

@@ -111,6 +111,11 @@ impl WavControls {
         Self::with_sound(opener(bytes))
     }
 
+    #[cfg(test)]
+    pub(crate) fn replace_sound_for_test(&mut self, sound: Box<dyn Sound>) {
+        self.sound = Ok(sound);
+    }
+
     fn with_sound(sound: Result<Box<dyn Sound>, String>) -> Self {
         Self { sound, refusal: None, track: Rc::new(RefCell::new(None)), ticking: false, gate: None }
     }
@@ -173,6 +178,10 @@ impl WavControls {
 
     /// Presses the button: the note starts, or pauses where it is. A finished note plays again from its start.
     pub(crate) fn toggle(&mut self, cx: &mut Context<Self>) {
+        if self.gate.as_ref().is_some_and(|gate| gate(cx)) {
+            self.pause(cx);
+            return;
+        }
         self.refusal = None;
         let outcome = match self.sound() {
             None => return,

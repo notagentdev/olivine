@@ -8,7 +8,7 @@ use std::time::Duration;
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use olivin_core::VaultPath;
 
-use super::WavEmbed;
+use super::{Playback, WavEmbed};
 use crate::ui_tests::{advance, bounds, click, repaint, selector};
 use crate::wav_player::FLAC_IMPULSE;
 use crate::workspace::wav_controls::{Gate, Sound};
@@ -153,6 +153,56 @@ fn a_note_that_is_no_longer_shown_pauses_and_comes_back_paused(cx: &mut TestAppC
     click(cx, "wav-play");
     assert!(note.borrow().playing);
     assert!(note.borrow().sought.is_empty(), "it goes on from where it stopped, it does not start over");
+}
+
+#[gpui::test]
+fn embedded_audio_pauses_on_real_tab_change(cx: &mut TestAppContext) {
+    use crate::root::Launch;
+    use crate::ui_tests::{Fixture, opening, path, start, workspace};
+    use olivin_editor::Embed;
+
+    let fixture = Fixture::new(&[("Host.md", "![[tone.flac]]\n"), ("Other.md", "other")]);
+    fs::write(fixture.root.join("tone.flac"), FLAC_IMPULSE).unwrap();
+    let launch = Launch { open: vec!["Host.md".into()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    cx.simulate_resize(size(px(1260.), px(800.)));
+    repaint(cx);
+    let ws = workspace(cx, &root);
+    let embed = ws.read_with(cx, |ws, _| {
+        ws.embeds_for_test()
+            .iter()
+            .find_map(|(_, embed)| {
+                let Embed::View(host) = embed else { return None };
+                host.view.clone().downcast::<WavEmbed>().ok()
+            })
+            .expect("audio embed")
+    });
+    let note = Rc::new(RefCell::new(Note { duration: Duration::from_secs(4), ..Note::default() }));
+    let fake = note.clone();
+    embed.update(cx, |embed, cx| {
+        let Playback::Ready(controls) = &embed.playback else { panic!("audio loaded") };
+        controls.update(cx, |controls, _| controls.replace_sound_for_test(Box::new(Fake(fake))));
+    });
+    repaint(cx);
+    click(cx, "wav-play");
+    assert!(note.borrow().playing);
+    cx.update(|window, app| ws.update(app, |ws, cx| ws.open_path(&path("Other.md"), window, cx)));
+    advance(cx, 500);
+    assert!(!note.borrow().playing);
+    cx.update(|window, app| ws.update(app, |ws, cx| ws.open_path(&path("Host.md"), window, cx)));
+    advance(cx, 500);
+    assert!(!note.borrow().playing, "returning does not restart playback");
+}
+
+#[gpui::test]
+fn a_hidden_embed_cannot_start_until_its_note_is_visible(cx: &mut TestAppContext) {
+    let (_, note, hidden, cx) = window(cx, Duration::from_secs(4));
+    *hidden.borrow_mut() = true;
+    click(cx, "wav-play");
+    assert_eq!(note.borrow().played, 0);
+    *hidden.borrow_mut() = false;
+    click(cx, "wav-play");
+    assert_eq!(note.borrow().played, 1);
 }
 
 #[gpui::test]

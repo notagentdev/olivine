@@ -575,12 +575,15 @@ impl FileView {
         movie
     }
 
-    /// Pauses the movie while the tab is hidden, including when a load completes later.
+    /// Pauses media while the tab is hidden, including when a load completes later.
     pub(crate) fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         if self.visible == visible {
             return;
         }
         self.visible = visible;
+        if !visible && let Content::Wav(sound) = &self.content {
+            sound.update(cx, |sound, cx| sound.pause(cx));
+        }
         if let Content::Video(movie) = &self.content {
             let movie = movie.clone();
             movie.update(cx, |movie, cx| movie.set_visible(visible, cx));
