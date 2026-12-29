@@ -267,6 +267,26 @@ fn presentation_notes_follow_navigation_and_never_appear_in_the_export(cx: &mut 
 }
 
 #[gpui::test]
+fn presentation_export_keeps_literal_delimiters_and_hides_speaker_notes(cx: &mut TestAppContext) {
+    let source = "# Public\n\n```text\n---\n???\nNote:\n```\n\n%%\n???\n---\nNote:\n%%\n\n[visible](https://example.org)\n\n???\nsecret speaker words\n\n---\n\nSecond slide";
+    let fixture = Fixture::new(&[("Talk.md", source)]);
+    let (_ws, cx) = open(cx, &fixture, &["Talk.md"]);
+    present(cx);
+    click(cx, "slides-export");
+    let saved = fixture.dir.path().join("Deck.html");
+    let chosen = saved.clone();
+    cx.simulate_new_path_selection(move |_| Some(chosen));
+    repaint(cx);
+    let html = fs::read_to_string(saved).unwrap();
+    assert_eq!(html.matches("<section>").count(), 2);
+    assert!(html.contains("---\n???\nNote:"));
+    assert!(html.contains("visible"));
+    assert!(!html.contains("https://example.org"));
+    assert!(!html.contains("secret speaker words"));
+    assert!(html.contains("Second slide"));
+}
+
+#[gpui::test]
 fn presentation_export_keeps_examples_and_escapes_raw_markup(cx: &mut TestAppContext) {
     let source = "```text\n???\n```\n\n<script>alert(1)</script>\n\n![label](https://example.org/a.png)";
     let fixture = Fixture::new(&[("Talk.md", source)]);

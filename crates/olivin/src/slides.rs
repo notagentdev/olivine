@@ -6,20 +6,56 @@ use std::ops::Range;
 use gpui::{AnyElement, Context, Entity, Focusable, Modifiers, Subscription, Window, div, prelude::*, px};
 use olivin_core::VaultPath;
 use olivin_editor::{Editor, Mode, layout::PADDING};
-use olivin_markdown::{LineKind, syntax};
+use olivin_markdown::{LineKind, SpanKind, syntax};
 use olivin_ui::{FONT_UI_SMALL, IconName, theme, tooltip};
 
 use super::{Target, Workspace};
 use crate::{chrome_icon_button, embeds, named};
 
+fn commented_lines(text: &str, parsed: &olivin_markdown::Syntax) -> Vec<bool> {
+    let mut inside = false;
+    parsed
+        .lines
+        .iter()
+        .map(|line| {
+            let at_start = inside;
+            if (inside
+                || !matches!(
+                    line.kind,
+                    LineKind::Fence
+                        | LineKind::Code
+                        | LineKind::Html
+                        | LineKind::FrontMatter
+                        | LineKind::FrontMatterEdge
+                ))
+                && let Some(source) = text.get(line.range.clone())
+            {
+                for (offset, _) in source.match_indices("%%") {
+                    let position = line.range.start + offset;
+                    let in_code = parsed
+                        .spans
+                        .iter()
+                        .any(|span| matches!(span.kind, SpanKind::Code) && span.range.contains(&position));
+                    if inside || !in_code {
+                        inside = !inside;
+                    }
+                }
+            }
+            at_start
+        })
+        .collect()
+}
+
 pub(crate) fn split(text: &str) -> Vec<&str> {
     let mut slides = Vec::new();
     let mut slide: Option<Range<usize>> = None;
-    for line in syntax(text).lines {
+    let parsed = syntax(text);
+    let comments = commented_lines(text, &parsed);
+    for (line, in_comment) in parsed.lines.iter().zip(comments) {
         let source = text.get(line.range.clone()).unwrap_or_default().trim();
         match line.kind {
             LineKind::FrontMatterEdge | LineKind::FrontMatter => {}
-            LineKind::Rule if source.chars().all(|c| c == '-' || c.is_whitespace()) => {
+            LineKind::Rule if !in_comment && source.chars().all(|c| c == '-' || c.is_whitespace()) => {
                 slides.extend(slide.take().and_then(|range| text.get(range)));
             }
             _ if !source.is_empty() => {
@@ -34,8 +70,11 @@ pub(crate) fn split(text: &str) -> Vec<&str> {
 
 // Only a standalone marker starts the private part. An example in a code fence stays on screen.
 fn speaker_parts(text: &str) -> (&str, &str) {
-    for line in syntax(text).lines {
-        if line.kind == LineKind::Text
+    let parsed = syntax(text);
+    let comments = commented_lines(text, &parsed);
+    for (line, in_comment) in parsed.lines.iter().zip(comments) {
+        if !in_comment
+            && line.kind == LineKind::Text
             && line.prefix.is_empty()
             && let Some(marker) = text.get(line.range.clone())
             && (marker.trim() == "???" || marker.trim().eq_ignore_ascii_case("note:"))
