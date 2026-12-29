@@ -121,6 +121,27 @@ fn a_video_in_an_unfocused_split_remains_visible(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn failed_video_embed_opens_its_vault_file_only_on_click(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Host.md", "![[clip.avi]]\n")]);
+    let mut broken = avi();
+    let packet = broken.windows(4).position(|part| part == b"00dc").unwrap() + 8;
+    broken[packet..packet + 2].copy_from_slice(&[0, 0]);
+    fs::write(fixture.root.join("clip.avi"), broken).unwrap();
+    let (root, cx) = start(cx, &fixture, launch(&fixture, &["Host.md"]));
+    let ws = workspace(cx, &root);
+    for _ in 0..40 {
+        advance(cx, 50);
+        if cx.debug_bounds(selector("video-error")).is_some() {
+            break;
+        }
+    }
+    bounds(cx, "video-error");
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("Host.md"));
+    click(cx, "video-embed-open-file");
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("clip.avi"));
+}
+
+#[gpui::test]
 fn unsupported_video_embed_remains_an_openable_file(cx: &mut TestAppContext) {
     let host = "![[clip.mp4]]\n";
     let fixture = Fixture::new(&[("Host.md", host), ("clip.mp4", "not an avi")]);

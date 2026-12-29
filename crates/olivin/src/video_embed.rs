@@ -34,6 +34,8 @@ pub(super) struct VideoEmbed {
     job: u64,
     /// Whether the note this embed is written in is the one on screen. True means hidden.
     gate: Option<Gate>,
+    /// A resolved vault path and its workspace, used only when the user requests the file tab.
+    original: Option<(gpui::WeakEntity<Workspace>, VaultPath)>,
 }
 
 enum Playback {
@@ -47,7 +49,7 @@ enum Playback {
 impl VideoEmbed {
     /// A video file of `name` whose bytes are still being read.
     pub(super) fn reading(name: String) -> Self {
-        Self { name, playback: Playback::Reading, job: 0, gate: None }
+        Self { name, playback: Playback::Reading, job: 0, gate: None, original: None }
     }
 
     /// Reads `path` of the vault at `root` for `gate`, and shows its player when the bytes are here.
@@ -132,6 +134,19 @@ impl Render for VideoEmbed {
                     .into_any_element()
             }
         };
+        let open = self.original.as_ref().map(|(workspace, path)| {
+            let workspace = workspace.clone();
+            let path = path.clone();
+            named(
+                div().cursor_pointer().text_size(FONT_UI_SMALL).text_color(colors.text).child("Open video file"),
+                "video-embed-open-file",
+            )
+            .on_click(move |_, window, cx| {
+                if let Some(workspace) = workspace.upgrade() {
+                    workspace.update(cx, |workspace, cx| workspace.open_path(&path, window, cx));
+                }
+            })
+        });
         named(div(), "video-embed")
             .w_full()
             .flex()
@@ -142,6 +157,7 @@ impl Render for VideoEmbed {
             .border_color(border)
             .rounded(RADIUS_M)
             .bg(surface)
+            .children(open)
             .child(body)
     }
 }
@@ -175,8 +191,12 @@ impl Workspace {
                 editor_is_hidden(workspace.read(app), editor_id)
             });
             let name = path.file_name().to_owned();
+            let original_workspace = cx.weak_entity();
             let view = cx.new(|_| VideoEmbed::reading(name));
-            view.update(cx, |embed, cx| embed.open(path, root.clone(), gate, cx));
+            view.update(cx, |embed, cx| {
+                embed.original = Some((original_workspace, path.clone()));
+                embed.open(path, root.clone(), gate, cx);
+            });
             *answer =
                 Embed::View(HostView { view: view.into(), height: px(LEAST_HEIGHT), fit: Some(px(LEAST_HEIGHT)) });
         }
