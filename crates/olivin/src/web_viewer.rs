@@ -78,11 +78,64 @@ const NO_FREE_NAME: &str = "Cannot save the page: the vault has no free name for
 #[derive(Default)]
 pub(super) struct Extras {
     pub(super) downloads: Vec<Download>,
+    /// Completions without a unique file, held until all matching transfers have answered.
+    unassigned: HashMap<(gpui::EntityId, String), Vec<bool>>,
     watching: Option<Task<()>>,
     pub(super) menu: Option<WebMenu>,
     /// The wait of a long press on back or forward.
     pub(super) press: Option<Task<()>>,
     pub(super) long_pressed: bool,
+}
+
+impl Extras {
+    pub(super) fn finish_native(
+        &mut self,
+        page: gpui::EntityId,
+        address: &str,
+        path: Option<&std::path::Path>,
+        success: bool,
+    ) {
+        let mut active: Vec<_> = self
+            .downloads
+            .iter()
+            .filter(|d| {
+                d.running()
+                    && d.by_view.as_deref() == Some(address)
+                    && d.origin.as_ref().is_some_and(|(id, _)| *id == page)
+            })
+            .collect();
+        if active.is_empty() {
+            return;
+        }
+        let key = (page, address.to_owned());
+        if let Some(path) = path {
+            let mut matching = active.iter().filter(|d| d.path == path);
+            let Some(found) = matching.next() else { return };
+            if matching.next().is_none() {
+                found.finished(success);
+                active.retain(|d| d.running());
+            } else {
+                self.unassigned.entry(key.clone()).or_default().push(success);
+            }
+        } else {
+            self.unassigned.entry(key.clone()).or_default().push(success);
+        }
+        let Some(results) = self.unassigned.get(&key) else { return };
+        if results.len() < active.len() {
+            return;
+        }
+        // A shared outcome can be applied to all remaining rows. Mixed results cannot be assigned by order.
+        for download in active {
+            if results.iter().all(|result| *result) {
+                download.finished(true);
+            } else if results.iter().all(|result| !*result) {
+                download.finished(false);
+            } else {
+                download.unconfirmed();
+            }
+        }
+        self.unassigned.remove(&key);
+    }
 }
 
 pub(super) struct WebMenu {
@@ -355,14 +408,6 @@ impl Workspace {
             return Err(not_found());
         }
         cancel_download_entry(&self.web.downloads, page.entity_id(), page.read(cx).address(), id)
-    }
-
-    pub(super) fn download_done(&mut self, address: &str, success: bool, cx: &mut Context<Self>) {
-        let watched = self.web.downloads.iter().find(|one| one.running() && one.by_view.as_deref() == Some(address));
-        if let Some(download) = watched {
-            download.finished(success);
-            cx.notify();
-        }
     }
 
     #[cfg(test)]

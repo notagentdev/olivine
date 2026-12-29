@@ -69,8 +69,8 @@ pub(crate) fn build(address: &str, window: &Window, cx: &mut Context<WebView>) -
             let _ = download.try_send(NativeMessage::Event(event));
             !web
         })
-        .with_download_completed_handler(move |address, _, success| {
-            let event = WebViewEvent::DownloadDone { address, success };
+        .with_download_completed_handler(move |address, path, success| {
+            let event = WebViewEvent::DownloadDone { address, path, success };
             let _ = downloaded.try_send(NativeMessage::Event(event));
         })
         .with_navigation_handler(|address| allows_navigation(&address))

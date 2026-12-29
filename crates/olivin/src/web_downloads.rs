@@ -151,6 +151,10 @@ impl Download {
         self.shared.set(if success { State::Done } else { State::Failed("The download failed".to_owned()) });
     }
 
+    pub(crate) fn unconfirmed(&self) {
+        self.shared.set(State::Failed("Cannot identify which download finished. Check the files.".to_owned()));
+    }
+
     fn bytes(&self) -> u64 {
         match &self.by_view {
             Some(_) => fs::metadata(&self.path).map(|file| file.len()).unwrap_or_default(),

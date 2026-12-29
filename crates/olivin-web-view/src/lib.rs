@@ -84,6 +84,7 @@ pub enum WebViewEvent {
     /// The end of a file the web view writes.
     DownloadDone {
         address: String,
+        path: Option<PathBuf>,
         success: bool,
     },
 }

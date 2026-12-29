@@ -435,7 +435,9 @@ impl Workspace {
             WebViewEvent::Download { address, path, by_view } => {
                 self.start_download(&page, address, path, *by_view, cx);
             }
-            WebViewEvent::DownloadDone { address, success } => self.download_done(address, *success, cx),
+            WebViewEvent::DownloadDone { address, path, success } => {
+                self.web.finish_native(page.entity_id(), address, path.as_deref(), *success);
+            }
         }
         cx.notify();
     }

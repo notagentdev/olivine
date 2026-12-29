@@ -2,7 +2,39 @@
 
 use gpui::{AppContext, TestAppContext};
 
-use super::{Download, State, cancel_download_entry, page_download_rows, save_picture};
+use super::{Download, Extras, State, cancel_download_entry, page_download_rows, save_picture};
+
+#[gpui::test]
+fn reused_native_address_never_finishes_a_different_transfer(cx: &mut TestAppContext) {
+    let (page, other) = cx.update(|cx| (cx.new(|_| ()).entity_id(), cx.new(|_| ()).entity_id()));
+    let folder = tempfile::tempdir().unwrap();
+    let first = folder.path().join("first.txt");
+    let second = folder.path().join("second.txt");
+    std::fs::write(&first, b"first").unwrap();
+    std::fs::write(&second, b"second").unwrap();
+    let address = "blob:duplicate";
+    let make = |id, path: &std::path::Path| {
+        let mut download = Download::watched(address.into(), path.to_owned());
+        download.origin = Some((id, "https://example.test/".into()));
+        download
+    };
+    let mut extras = Extras::default();
+    extras.downloads.extend([make(page, &first), make(page, &second), make(other, &first)]);
+    extras.finish_native(page, address, None, false);
+    assert!(extras.downloads.iter().all(Download::running));
+    extras.finish_native(page, address, Some(&second), true);
+    assert!(matches!(extras.downloads[0].state(), State::Failed(_)));
+    assert_eq!(extras.downloads[1].state(), State::Done);
+    assert!(extras.downloads[2].running());
+    extras.downloads.push(make(page, &second));
+    extras.finish_native(page, address, Some(&first), false);
+    assert!(extras.downloads[3].running());
+    extras.finish_native(page, address, None, true);
+    assert_eq!(extras.downloads[3].state(), State::Done);
+    assert!(extras.unassigned.is_empty());
+    assert_eq!(std::fs::read(first).unwrap(), b"first");
+    assert_eq!(std::fs::read(second).unwrap(), b"second");
+}
 
 #[test]
 fn saved_pictures_preserve_existing_files_and_retry_races() {
