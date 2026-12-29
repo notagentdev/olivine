@@ -185,7 +185,7 @@ pub fn local_call(profile: &Profile, method: &str, params: Map<String, Value>) -
     };
     let params = validate_params(method_def, params)?;
     let to_ask = decide_resources(method_def, &params, profile)?;
-    if let Some(resource) = to_ask.first() {
+    if let Some((method_def, resource)) = to_ask.first() {
         return Err(ApiError::permission_denied(
             format!("permission denied for {}", method_def.name),
             rule_for(method_def.name, resource.as_deref()),
@@ -958,18 +958,20 @@ enum AuthOutcome {
     Stopped,
 }
 
+type Permission = (&'static Method, Option<String>);
+
 fn decide_resources(
     method_def: &'static Method,
     params: &Map<String, Value>,
     profile: &Profile,
-) -> Result<Vec<Option<String>>, ApiError> {
-    let resources = call_resources(method_def, params);
-    let mut to_ask: Vec<Option<String>> = Vec::new();
+) -> Result<Vec<Permission>, ApiError> {
+    let resources = call_resources(method_def, params)?;
+    let mut to_ask = Vec::new();
 
-    for resource in &resources {
+    for (method_def, resource) in resources {
         match profile.decide(method_def.name, resource.as_deref()) {
             Decision::Deny => return Err(refusal(profile, method_def.name, resource.as_deref())),
-            Decision::Ask => to_ask.push(resource.clone()),
+            Decision::Ask => to_ask.push((method_def, resource)),
             Decision::Allow => {}
         }
     }
@@ -992,19 +994,19 @@ fn authorize_call(
 
     let questions: Vec<_> = to_ask
         .into_iter()
-        .map(|resource| {
+        .map(|(method_def, resource)| {
             let rule = rule_for(method_def.name, resource.as_deref());
-            (resource, rule)
+            (method_def, resource, rule)
         })
         .collect();
     let deny = |rule| {
         AuthOutcome::Deny(ApiError::permission_denied(format!("permission denied for {}", method_def.name), rule))
     };
-    if let Some((_, rule)) = questions.iter().find(|(_, rule)| session.denied.contains(rule)) {
+    if let Some((_, _, rule)) = questions.iter().find(|(_, _, rule)| session.denied.contains(rule)) {
         return deny(rule.clone());
     }
 
-    for (resource, rule) in questions {
+    for (method_def, resource, rule) in questions {
         // Re-check in case an earlier `Answer::Always` already allowed this resource.
         if profile.decide(method_def.name, resource.as_deref()) == Decision::Allow {
             continue;
@@ -1046,19 +1048,27 @@ fn authorize_call(
     AuthOutcome::Allow
 }
 
-fn call_resources(method_def: &Method, params: &Map<String, Value>) -> Vec<Option<String>> {
+fn call_resources(method_def: &'static Method, params: &Map<String, Value>) -> Result<Vec<Permission>, ApiError> {
     let mut resources = Vec::new();
     for param in method_def.params {
         if param.resource.is_some()
             && let Some(value) = params.get(param.name).and_then(Value::as_str)
         {
-            resources.push(Some(value.to_string()));
+            // Uploading authorizes the page and the source separately. Keep the
+            // method on each question so that a saved grant has the right scope.
+            let permission = if method_def.name == "web.upload" && param.name == "path" {
+                lookup_method("files.read")
+                    .ok_or_else(|| ApiError::new(ErrorCode::PermissionDenied, "File access unavailable"))?
+            } else {
+                method_def
+            };
+            resources.push((permission, Some(value.to_string())));
         }
     }
     if resources.is_empty() {
-        resources.push(None);
+        resources.push((method_def, None));
     }
-    resources
+    Ok(resources)
 }
 
 fn validate_params(method_def: &Method, mut params: Map<String, Value>) -> Result<Map<String, Value>, ApiError> {

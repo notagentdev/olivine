@@ -122,6 +122,27 @@ fn code(result: Result<Value, ApiError>) -> ErrorCode {
     result.unwrap_err().code
 }
 
+#[test]
+fn upload_read_limits_and_rejects_internal_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("file.bin"), [0, 1, 255]).unwrap();
+    assert_eq!(super::read_upload(dir.path(), "file.bin").unwrap(), ("file.bin".to_owned(), vec![0, 1, 255]));
+    std::fs::write(dir.path().join("large"), vec![0; 1024 * 1024 + 1]).unwrap();
+    assert!(super::read_upload(dir.path(), "large").is_err());
+    assert!(super::read_upload(dir.path(), ".olivin/secret").is_err());
+    assert!(super::read_upload(dir.path(), "../secret").is_err());
+    assert!(super::read_upload(dir.path(), ".").is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn upload_read_rejects_symlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("file"), b"secret").unwrap();
+    std::os::unix::fs::symlink("file", dir.path().join("link")).unwrap();
+    assert!(super::read_upload(dir.path(), "link").is_err());
+}
+
 #[gpui::test]
 fn downloads_are_synchronous_site_scoped_and_do_not_run_scripts(cx: &mut TestAppContext) {
     let (_fixture, ws, cx) = setup(cx, true);
@@ -386,4 +407,61 @@ fn wait_asks_again_until_the_page_is_there(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let error = answered.take().unwrap().unwrap_err();
     assert_eq!((error.code, error.message.as_str()), (ErrorCode::Failed, "the tab of the page was closed"));
+}
+
+#[gpui::test]
+fn sensitive_page_actions_require_individual_site_grants(cx: &mut TestAppContext) {
+    let (_fixture, ws, cx) = setup(cx, true);
+    let (scripts, replies) = page(cx, &ws);
+    for (name, extra, result) in [
+        ("web.eval", Some(("script", json!("1 + 1"))), json!(2)),
+        ("web.cookies", None, json!({"names":["pref"]})),
+        ("web.deleteCookie", Some(("name", json!("pref"))), json!({"visible":false})),
+        ("web.screenshot", None, json!({"mime":"image/png","width":1,"height":1,"data":"iVBORw=="})),
+    ] {
+        let mut params = args(&[("url", json!(URL))]);
+        if let Some((key, value)) = extra {
+            params.insert(key.to_owned(), value);
+        }
+        assert_eq!(
+            local_call(&profile(&["*", "web.*"]), name, params.clone()).unwrap_err().code,
+            ErrorCode::PermissionDenied
+        );
+        let scoped = profile(&[&format!("{name}(https://example.com/**)")]);
+        replies.borrow_mut().push_back(ok(result.clone()));
+        let answer = send(cx, &ws, &scoped, name, params.clone());
+        cx.run_until_parked();
+        assert_eq!(answer.take().unwrap().unwrap(), json!({"value":result}));
+        let body = scripts.borrow_mut().pop().unwrap();
+        assert!(body.contains("if (url !== \"https://example.com/\")"));
+        params.insert("url".into(), json!("https://other.example/"));
+        assert_eq!(local_call(&scoped, name, params).unwrap_err().code, ErrorCode::PermissionDenied);
+    }
+    assert!(olivin_web_view::automation::delete_cookie_script(URL, "name; Domain=example.com").is_none());
+}
+
+#[gpui::test]
+fn upload_reads_only_the_authorized_file_for_the_current_ref(cx: &mut TestAppContext) {
+    let (fixture, ws, cx) = setup(cx, true);
+    std::fs::write(fixture.root.join("report.txt"), b"report").unwrap();
+    let (scripts, replies) = page(cx, &ws);
+    replies.borrow_mut().push_back(ok(json!({
+        "title":"Example","loading":false,"text":"","more":false,
+        "entries":[{"selector":"#attachment","role":"textbox","name":"Attach","level":0}],
+    })));
+    call(cx, &ws, "web.snapshot", &[("url", json!(URL))]).unwrap();
+    let grant = profile(&["web.upload(https://example.com/**)", "files.read(report.txt)"]);
+    let mut params = args(&[("url", json!(URL)), ("path", json!("report.txt")), ("ref", json!("e1"))]);
+    replies.borrow_mut().push_back(ok(json!({})));
+    let answer = send(cx, &ws, &grant, "web.upload", params.clone());
+    cx.run_until_parked();
+    assert_eq!(answer.take().unwrap().unwrap(), json!({}));
+    let script = scripts.borrow_mut().pop().unwrap();
+    assert!(script.contains("report.txt") && script.contains("DataTransfer") && script.contains("#attachment"));
+    let count = scripts.borrow().len();
+    params.insert("ref".into(), json!("e2"));
+    let answer = send(cx, &ws, &grant, "web.upload", params);
+    cx.run_until_parked();
+    assert_eq!(answer.take().unwrap().unwrap_err().code, ErrorCode::NotFound);
+    assert_eq!(scripts.borrow().len(), count);
 }

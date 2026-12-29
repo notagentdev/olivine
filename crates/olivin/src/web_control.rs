@@ -2,6 +2,8 @@
 //! Contract: `docs/contracts.md`, "The pages of the web viewer".
 
 use std::future::poll_fn;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 use std::task::Poll;
 use std::time::Duration;
@@ -33,11 +35,59 @@ enum Job {
     Snapshot(String, usize),
     Act(String),
     Get(String),
+    Upload {
+        root: PathBuf,
+        path: String,
+        target: RefEntry,
+    },
     Wait {
         url: String,
         script: String,
         timeout: u64,
     },
+}
+
+const UPLOAD_LIMIT: u64 = 1024 * 1024;
+
+fn read_upload(root: &Path, path: &str) -> Result<(String, Vec<u8>), ApiError> {
+    use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
+    use cap_std::fs::{Dir, OpenOptions};
+
+    let relative = Path::new(path);
+    let mut parts = relative.components();
+    let Some(Component::Normal(filename)) = parts.next_back() else {
+        return Err(failed("invalid upload path"));
+    };
+    let name = filename.to_str().ok_or_else(|| failed("invalid upload filename"))?;
+    let denied = || failed("cannot access upload file");
+    let mut dir = Dir::open_ambient_dir(root, cap_std::ambient_authority()).map_err(|_| denied())?;
+    // Open each component relative to a held directory handle. A concurrent
+    // replacement must not redirect a scoped read through a symbolic link.
+    for part in parts {
+        let Component::Normal(folder) = part else {
+            return Err(denied());
+        };
+        if folder.to_string_lossy().starts_with('.') {
+            return Err(denied());
+        }
+        dir = dir.open_dir_nofollow(folder).map_err(|_| denied())?;
+    }
+    if name.starts_with('.') || !dir.symlink_metadata(filename).is_ok_and(|meta| meta.is_file()) {
+        return Err(denied());
+    }
+    let mut options = OpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No);
+    let file = dir.open_with(filename, &options).map_err(|_| denied())?;
+    let metadata = file.metadata().map_err(|_| failed("cannot read upload file"))?;
+    if !metadata.is_file() || metadata.len() > UPLOAD_LIMIT {
+        return Err(failed("upload must be a regular file of at most 1 MiB"));
+    }
+    let mut bytes = Vec::new();
+    file.take(UPLOAD_LIMIT + 1).read_to_end(&mut bytes).map_err(|_| failed("cannot read upload file"))?;
+    if bytes.len() as u64 > UPLOAD_LIMIT {
+        return Err(failed("upload must be a regular file of at most 1 MiB"));
+    }
+    Ok((name.to_owned(), bytes))
 }
 
 fn failed(message: impl Into<String>) -> ApiError {
@@ -106,6 +156,15 @@ impl Workspace {
                 },
                 Job::Act(script) => run(&page, &script, cx).await.map(|_| json!({})),
                 Job::Get(script) => run(&page, &script, cx).await.map(|value| json!({ "value": value })),
+                Job::Upload { root, path, target } => {
+                    let read = cx.background_executor().spawn(async move { read_upload(&root, &path) }).await;
+                    match read {
+                        Ok((name, bytes)) => {
+                            run(&page, &automation::upload_script(&target, &name, &bytes), cx).await.map(|_| json!({}))
+                        }
+                        Err(error) => Err(error),
+                    }
+                }
                 Job::Wait { url, script, timeout } => wait(&page, &url, &script, timeout, cx).await,
             };
             call.reply(result);
@@ -126,12 +185,30 @@ impl Workspace {
             })
         };
         let job = match call.method().name {
+            "web.eval" => {
+                let script = text(call, "script")?;
+                if script.len() > 64 * 1024 {
+                    return Err(ApiError::new(ErrorCode::InvalidParams, "JavaScript exceeds 64 KiB"));
+                }
+                Job::Get(automation::evaluate_script(url, script))
+            }
+            "web.screenshot" => Job::Get(automation::screenshot_script(url)),
+            "web.cookies" => Job::Get(automation::cookies_script(url)),
+            "web.deleteCookie" => Job::Get(
+                automation::delete_cookie_script(url, text(call, "name")?)
+                    .ok_or_else(|| ApiError::new(ErrorCode::InvalidParams, "invalid cookie name"))?,
+            ),
             "web.snapshot" => {
                 let from = call.integer("from").map_or(0, |from| usize::try_from(from).unwrap_or(0));
                 Job::Snapshot(automation::snapshot_script(url, call.flag("full"), from), from)
             }
             "web.click" => Job::Act(automation::click_script(&target("ref")?, call.flag("double"))),
             "web.fill" => Job::Act(automation::fill_script(&target("ref")?, text(call, "text")?)),
+            "web.upload" => Job::Upload {
+                root: self.vault_root().to_path_buf(),
+                path: text(call, "path")?.to_owned(),
+                target: target("ref")?,
+            },
             "web.press" => Job::Act(automation::press_script(&target("ref")?, text(call, "key")?)),
             "web.select" => Job::Act(automation::select_script(&target("ref")?, &call.list("values"))),
             "web.scroll" => {

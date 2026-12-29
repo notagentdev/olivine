@@ -347,6 +347,30 @@ const METHODS: &[Method] = &[
         params: &[PAGE, param("id", ParamKind::Text, true, None, "Opaque download identifier")],
     },
     Method {
+        name: "web.eval",
+        access: Access::Control,
+        summary: "Run JavaScript on the specified page and return a synchronous JSON value",
+        params: &[PAGE, param("script", ParamKind::Text, true, None, "JavaScript source")],
+    },
+    Method {
+        name: "web.screenshot",
+        access: Access::Control,
+        summary: "Render the visible page DOM to a bounded PNG, excluding private fields and frames",
+        params: &[PAGE],
+    },
+    Method {
+        name: "web.cookies",
+        access: Access::Control,
+        summary: "List script-visible cookie names on the specified page without their values",
+        params: &[PAGE],
+    },
+    Method {
+        name: "web.deleteCookie",
+        access: Access::Control,
+        summary: "Expire a named host-only cookie at the site root",
+        params: &[PAGE, param("name", ParamKind::Text, true, None, "Cookie name")],
+    },
+    Method {
         name: "web.snapshot",
         access: Access::Control,
         summary: "Read a web page as an outline with element refs",
@@ -367,6 +391,12 @@ const METHODS: &[Method] = &[
         access: Access::Control,
         summary: "Set the text of a field of a web page",
         params: &[PAGE, ELEMENT, param("text", ParamKind::Text, true, None, "Text of the field")],
+    },
+    Method {
+        name: "web.upload",
+        access: Access::Control,
+        summary: "Upload a vault file to a page",
+        params: &[PAGE, ELEMENT, param("path", ParamKind::Text, true, Some(Resource::Path), "Vault file path")],
     },
     Method {
         name: "web.press",

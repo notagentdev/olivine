@@ -45,6 +45,19 @@ fn hostile_text_stays_inside_its_json_string() {
 }
 
 #[test]
+fn upload_script_checks_file_input_and_dispatches_events() {
+    let script = upload_script(&target(URL), "name\".txt", &[0, 1, 255]);
+    assert!(script.contains("HTMLInputElement"));
+    assert!(script.contains("DataTransfer"));
+    assert!(script.contains("new realm.File"));
+    assert!(script.contains("[0,1,255]"));
+    assert!(script.contains(&js_string("name\".txt")));
+    assert!(script.contains("'input'"));
+    assert!(script.contains("'change'"));
+    assert!(script.starts_with("(() => {\n  const url = location.href;\n  if (url !== "));
+}
+
+#[test]
 fn refs_count_up_and_belong_to_their_address() {
     let mut refs = RefMap::default();
     let first = snapshot_result(&page(URL, vec![entry("#a", "button", "A", 0)], false), 0, &mut refs).unwrap();

@@ -34,7 +34,7 @@ fn cancel_download_requires_page_and_opaque_id() {
 #[test]
 fn method_list_matches_contract_invariants() {
     let all = methods();
-    assert_eq!(all.len(), 80);
+    assert_eq!(all.len(), 85);
 
     let mut seen = HashSet::new();
     for entry in all {

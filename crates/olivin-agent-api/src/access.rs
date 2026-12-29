@@ -38,9 +38,17 @@ impl Profile {
         if self.denied_by_rule(method, resource) {
             return Decision::Deny;
         }
-        // Existing broad permissions must not silently acquire download visibility or control.
-        if matches!(method, "web.downloads" | "web.cancelDownload")
-            && !self.allow.iter().chain(&self.ask).any(|rule| explicit_scoped_rule_matches(rule, method, resource))
+        // Existing broad permissions must not silently acquire browser data or upload privileges.
+        if matches!(
+            method,
+            "web.downloads"
+                | "web.cancelDownload"
+                | "web.upload"
+                | "web.eval"
+                | "web.screenshot"
+                | "web.cookies"
+                | "web.deleteCookie"
+        ) && !self.allow.iter().chain(&self.ask).any(|rule| explicit_scoped_rule_matches(rule, method, resource))
         {
             return Decision::Deny;
         }

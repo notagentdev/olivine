@@ -519,7 +519,7 @@ fn built_in_methods_and_event_filtering_and_queuing() {
     let mut client = h.connect();
 
     let list = client.call("app.methods", Map::new()).unwrap();
-    assert_eq!(list.as_array().unwrap().len(), 80);
+    assert_eq!(list.as_array().unwrap().len(), 85);
 
     // Unknown event kind refused.
     assert!(matches!(
@@ -588,7 +588,7 @@ fn changed_agents_file_takes_effect_without_restart() {
     agents.save_to(&h.agents_file).unwrap();
 
     let list = client.call("app.methods", Map::new()).unwrap();
-    assert_eq!(list.as_array().unwrap().len(), 80);
+    assert_eq!(list.as_array().unwrap().len(), 85);
 
     agents.profiles.clear();
     agents.save_to(&h.agents_file).unwrap();
@@ -1038,4 +1038,25 @@ fn a_client_that_reads_nothing_does_not_hold_up_the_one_who_emits() {
     let start = Instant::now();
     h.server.stop();
     assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+}
+
+#[test]
+fn uploading_requires_a_scoped_page_and_a_readable_source() {
+    let h = Harness::new(&["*"], &[], &[], Otherwise::Deny);
+    let mut profile = Agents::load_from(&h.agents_file).profiles.remove(0);
+    let call = |profile: &Profile, file: &str| {
+        local_call(
+            profile,
+            "web.upload",
+            params(&[("url", json!("https://example.com/a")), ("ref", json!("e1")), ("path", json!(file))]),
+        )
+    };
+    assert_eq!(call(&profile, "a.md").unwrap_err().code, ErrorCode::PermissionDenied);
+    profile.allow = vec!["web.upload(https://example.com/**)".into()];
+    assert_eq!(call(&profile, "a.md").unwrap_err().code, ErrorCode::PermissionDenied);
+    profile.allow.push("files.read(a.md)".into());
+    assert!(call(&profile, "a.md").is_ok());
+    assert_eq!(call(&profile, "b.md").unwrap_err().code, ErrorCode::PermissionDenied);
+    profile.deny.push("files.read(a.md)".into());
+    assert_eq!(call(&profile, "a.md").unwrap_err().code, ErrorCode::PermissionDenied);
 }

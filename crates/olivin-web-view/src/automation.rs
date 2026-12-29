@@ -395,6 +395,73 @@ pub fn fill_script(target: &RefEntry, text: &str) -> String {
     )
 }
 
+/// Keep the expression inside a JSON string until the page address has matched.
+/// A syntax error in the expression must not change the outer address check.
+pub fn evaluate_script(url: &str, source: &str) -> String {
+    script(
+        url,
+        &format!(
+            r"    const value = (0, eval)({});
+    if (value && typeof value.then === 'function') return fail('asynchronous results are not supported');
+    const json = JSON.stringify(value === undefined ? null : value);
+    if (!json || json.length > 262144) return fail('the script result is not bounded JSON');
+    return done(JSON.parse(json));",
+            js_string(source)
+        ),
+    )
+}
+
+/// A DOM rendering using the current viewport. No screen capture permission
+/// or access to pixels belonging to another application is needed.
+pub fn screenshot_script(url: &str) -> String {
+    script(url, include_str!("viewport.js"))
+}
+
+/// Only the names visible to the document are exposed. Session values and
+/// HttpOnly cookies are not part of this interface.
+pub fn cookies_script(url: &str) -> String {
+    script(
+        url,
+        r"    const names = document.cookie.split(';').map(c => c.trim().split('=')[0]).filter(Boolean);
+    return done({names: [...new Set(names)]});",
+    )
+}
+
+/// Expire a host-only root cookie. No domain, path or attribute is caller-supplied.
+pub fn delete_cookie_script(url: &str, name: &str) -> Option<String> {
+    if name.is_empty() || name.len() > 256 || !name.bytes().all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c)) {
+        return None;
+    }
+    Some(script(
+        url,
+        &format!(
+            r"    const name = {};
+    document.cookie = name + '=; Path=/; Max-Age=0; SameSite=Lax' + (location.protocol === 'https:' ? '; Secure' : '');
+    return done({{visible: document.cookie.split(';').some(c => c.trim().startsWith(name + '='))}});",
+            js_string(name)
+        ),
+    ))
+}
+
+/// Sets one file on a file input and dispatches the usual input and change events.
+pub fn upload_script(target: &RefEntry, name: &str, bytes: &[u8]) -> String {
+    let data = serde_json::to_string(bytes).unwrap_or_else(|_| "[]".to_owned());
+    on_element(
+        target,
+        &format!(
+            r"    if (!(el instanceof realm.HTMLInputElement) || el.type.toLowerCase() !== 'file') return fail('the element is not a file input');
+    if (el.disabled) return fail('the field cannot be changed');
+    const transfer = new realm.DataTransfer();
+    transfer.items.add(new realm.File([new Uint8Array({data})], {name}));
+    el.files = transfer.files;
+    el.dispatchEvent(new realm.Event('input', {{ bubbles: true }}));
+    el.dispatchEvent(new realm.Event('change', {{ bubbles: true }}));
+    return done({{}});",
+            name = js_string(name)
+        ),
+    )
+}
+
 /// A key on the element. `Enter` in a field of a form sends the form when the page did not stop the key.
 pub fn press_script(target: &RefEntry, key: &str) -> String {
     on_element(
