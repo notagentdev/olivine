@@ -214,6 +214,9 @@ impl Workspace {
             return;
         }
         let Some(dialog) = self.toolbar.assistant.dialog.as_ref() else { return };
+        if let Err(error) = self.question_view(&dialog.snapshot, dialog.editor_id, cx) {
+            return self.notice(error, true, cx);
+        }
         let typed = dialog.prompt.read(cx).text().trim().to_owned();
         let instruction = if typed.is_empty() { ai::instruction(dialog.action).to_owned() } else { typed };
         let direct_command = instruction == ai::instruction(dialog.action);
@@ -314,24 +317,10 @@ impl Workspace {
         }
         let snapshot = dialog.snapshot.clone();
         let answer = dialog.text.clone();
-        let index = self.tabs.iter().position(|tab| tab.path() == Some(&snapshot.path));
-        let opened = index.and_then(|index| self.tabs.get(index)).and_then(|tab| match &tab.kind {
-            TabKind::Note(view) => Some(view.clone()),
-            _ => None,
-        });
-        let Some(view) = opened else {
-            self.report("The note of the answer is no longer open", cx);
-            self.dismiss_modal(window, cx);
-            return;
+        let view = match self.answer_view(&snapshot, dialog.editor_id, cx) {
+            Ok(view) => view,
+            Err(error) => return self.notice(error, true, cx),
         };
-        if view.read(cx).mode() == Mode::Reading {
-            self.report("Leave the reading mode before the answer changes the note", cx);
-            return;
-        }
-        if snapshot.stale(view.read(cx).text()) {
-            self.notice("The note changed since the question. Ask again for this text".to_owned(), true, cx);
-            return;
-        }
         let edit = match how {
             Apply::Replace => Edit { range: snapshot.range.clone(), text: answer },
             Apply::Below => {
@@ -383,7 +372,7 @@ impl Workspace {
         let folder = preview.folder.clone();
         // A file on its own needs no note; embedding needs one that still fits.
         let view = if embed {
-            match self.canvas_view(&snapshot, editor_id, cx) {
+            match self.answer_view(&snapshot, editor_id, cx) {
                 Ok(view) => Some(view),
                 Err(error) => return self.notice(error, true, cx),
             }
@@ -420,23 +409,33 @@ impl Workspace {
         self.dismiss_modal(window, cx);
         self.report(format!("Created {}", path.as_str()), cx);
     }
-    /// The note the answer came from, when it can still take the canvas.
-    fn canvas_view(
+    /// The original note and selection, when they can still take the answer.
+    fn answer_view(
+        &self,
+        snapshot: &ai::Snapshot,
+        editor_id: gpui::EntityId,
+        cx: &App,
+    ) -> Result<Entity<Editor>, String> {
+        let view = self.question_view(snapshot, editor_id, cx)?;
+        if view.read(cx).mode() == Mode::Reading {
+            return Err("Leave the reading mode before the answer changes the note".to_owned());
+        }
+        Ok(view)
+    }
+
+    fn question_view(
         &self,
         snapshot: &ai::Snapshot,
         editor_id: gpui::EntityId,
         cx: &App,
     ) -> Result<Entity<Editor>, String> {
         let Some(view) = self.toolbar_editor().filter(|view| view.entity_id() == editor_id) else {
-            return Err("Return to the original note before embedding the canvas".to_owned());
+            return Err("Return to the original note before continuing".to_owned());
         };
         if !self.tabs.iter().any(|tab| {
             tab.path() == Some(&snapshot.path) && matches!(&tab.kind, TabKind::Note(editor) if editor == &view)
         }) {
             return Err("The note of the answer is no longer open".to_owned());
-        }
-        if view.read(cx).mode() == Mode::Reading {
-            return Err("Leave the reading mode before the canvas is embedded".to_owned());
         }
         if snapshot.stale(view.read(cx).text()) {
             return Err("The note changed since the question. Ask again for this text".to_owned());

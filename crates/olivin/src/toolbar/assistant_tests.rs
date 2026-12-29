@@ -306,6 +306,54 @@ fn the_answer_replaces_the_selected_text(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn answer_applies_to_the_second_editor_and_undoes(cx: &mut TestAppContext) {
+    let (setup, _offline, cx) = open(cx, "one", configured(true, true), vec![Ok("two".to_owned())]);
+    setup.workspace.update_in(cx, |workspace, window, cx| workspace.duplicate_assistant_note_for_test(window, cx));
+    repaint(cx);
+    press(cx, "secondary-a");
+    press(cx, "secondary-shift-space");
+    press(cx, "enter");
+    click_on(cx, "assistant-replace");
+    assert_eq!(text(cx, &setup.workspace).as_deref(), Some("two"));
+    press(cx, "secondary-z");
+    assert_eq!(text(cx, &setup.workspace).as_deref(), Some("one"));
+}
+
+#[gpui::test]
+fn requests_refuse_changed_selection_and_another_duplicate(cx: &mut TestAppContext) {
+    let (setup, offline, cx) = open(cx, "one two", configured(true, true), vec![Ok("answer".to_owned())]);
+    press(cx, "home");
+    press(cx, "shift-right");
+    press(cx, "secondary-shift-space");
+    setup.workspace.update(cx, |workspace, cx| workspace.select_assistant_note_for_test(cx));
+    press(cx, "enter");
+    assert!(asked(&offline).is_empty());
+    assert!(notice_of(&setup, cx).contains("selection changed"));
+    setup.workspace.update_in(cx, |workspace, window, cx| workspace.duplicate_assistant_note_for_test(window, cx));
+    setup.workspace.update_in(cx, |workspace, window, cx| workspace.assistant_retry(window, cx));
+    assert!(asked(&offline).is_empty());
+    assert!(notice_of(&setup, cx).contains("original note"));
+}
+
+#[gpui::test]
+fn answer_refuses_changed_selection_and_another_duplicate(cx: &mut TestAppContext) {
+    let (setup, _offline, cx) = open(cx, "one two", configured(true, true), vec![Ok("answer".to_owned())]);
+    press(cx, "home");
+    press(cx, "shift-right");
+    press(cx, "secondary-shift-space");
+    press(cx, "enter");
+    setup.workspace.update(cx, |workspace, cx| workspace.select_assistant_note_for_test(cx));
+    click_on(cx, "assistant-insert");
+    assert!(notice_of(&setup, cx).contains("selection changed"));
+    assert_eq!(text(cx, &setup.workspace).as_deref(), Some("one two"));
+    setup.workspace.update_in(cx, |workspace, window, cx| workspace.duplicate_assistant_note_for_test(window, cx));
+    repaint(cx);
+    click_on(cx, "assistant-replace");
+    assert!(notice_of(&setup, cx).contains("original note"));
+    assert_eq!(text(cx, &setup.workspace).as_deref(), Some("one two"));
+}
+
+#[gpui::test]
 fn the_answer_can_be_inserted_below_the_selection(cx: &mut TestAppContext) {
     let (setup, _offline, cx) = open(cx, "one", configured(true, true), vec![Ok("more".to_owned())]);
     press(cx, "secondary-a");
@@ -807,6 +855,41 @@ fn what_the_request_carries_can_be_taken_out_and_put_back(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn retry_respects_removed_context_after_cancelling_a_mention(cx: &mut TestAppContext) {
+    let (setup, offline, cx) = open(
+        cx,
+        "---\ntags: private-tag\n---\n\nPrivate note text.\n",
+        configured(true, true),
+        vec![Ok("first".to_owned()), Ok("second".to_owned())],
+    );
+    press(cx, "secondary-a");
+    press(cx, "secondary-shift-space");
+    click_on(cx, "assistant-send");
+    repaint(cx);
+    assert!(ready(&setup, cx), "{}", notice_of(&setup, cx));
+    let first = asked(&offline).first().cloned().unwrap_or_default();
+    assert!(first.contains("Its properties:\ntags: private-tag"), "{first}");
+
+    click_on(cx, "assistant-context-off");
+    click_on(cx, "assistant-properties-off");
+    click_on(cx, "assistant-prompt");
+    press(cx, "secondary-a");
+    cx.simulate_input("Review @");
+    repaint(cx);
+    bounds(cx, "assistant-mentions");
+    press(cx, "escape");
+    assert_eq!(prompt_of(&setup, cx), "Review @");
+    assert_eq!(asked(&offline).len(), 1);
+    click_on(cx, "assistant-retry");
+    repaint(cx);
+    assert!(ready(&setup, cx), "{}", notice_of(&setup, cx));
+    let retry = asked(&offline).get(1).cloned().unwrap_or_default();
+    assert!(retry.contains("Review @"), "{retry}");
+    assert!(!retry.contains("The note around the selection:"), "{retry}");
+    assert!(!retry.contains("Its properties:"), "{retry}");
+}
+
+#[gpui::test]
 fn mention_keys_and_clicks_edit_the_prompt_without_sending(cx: &mut TestAppContext) {
     let (setup, offline, cx) = open(cx, "one two", configured(true, true), Vec::new());
     press(cx, "secondary-a");
@@ -892,6 +975,22 @@ fn discovery_uses_the_saved_service_and_only_saves_the_chosen_model(cx: &mut Tes
     toolbar_input(cx, "Endpoint", "http://localhost:11434");
     toolbar_click(cx, "ai-models");
     assert!(!view.read_with(cx, |v, _| v.has_model_choices_for_test()));
+}
+
+#[gpui::test]
+fn edited_service_drafts_discard_delayed_model_results(cx: &mut TestAppContext) {
+    let (setup, cx) = setup_from(cx, &[], &[], Some(json!({"editing_toolbar": configured(true, true)})));
+    let view = open_settings(cx, &setup);
+    section(cx, "editing-toolbar");
+    toolbar_click(cx, "AI");
+
+    for (field, value) in [("Endpoint", "https://other.example.com/v1"), ("Fast model", "my-model")] {
+        let version = view.update(cx, |view, _| view.pending_model_lookup_for_test());
+        toolbar_input(cx, field, value);
+        view.update(cx, |view, _| view.finish_model_lookup_for_test(version));
+        assert!(!view.read_with(cx, |view, _| view.has_model_choices_for_test()));
+        assert_eq!(view.read_with(cx, |view, app| view.toolbar_value_for_test(field, app)), value);
+    }
 }
 
 #[path = "assistant_selection_tests.rs"]

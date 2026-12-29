@@ -183,7 +183,22 @@ impl Page {
             let editor = cx.new(|cx| {
                 Editor::single_line(if name == "Sample" { "Sample text".into() } else { String::new() }, name, cx)
             });
-            cx.observe(&editor, |_, _, cx| cx.notify()).detach();
+            let mut previous = editor.read(cx).text_version();
+            cx.observe(&editor, move |this, editor, cx| {
+                let current = editor.read(cx).text_version();
+                if current != previous {
+                    previous = current;
+                    // Invalidate a pending reply. An open list belongs to the saved service
+                    // and remains navigable until the user saves or dismisses it.
+                    if this.toolbar.models.busy
+                        && matches!(name, "Endpoint" | "Model" | "Fast model" | "Reasoning model")
+                    {
+                        this.toolbar.models.reset();
+                    }
+                }
+                cx.notify();
+            })
+            .detach();
             (name, editor)
         })
         .collect();
