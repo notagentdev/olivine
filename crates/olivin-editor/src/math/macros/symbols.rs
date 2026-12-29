@@ -323,6 +323,23 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_text_companion_names_are_errors_not_substitute_glyphs() {
+        for (name, _) in WITHOUT_A_GLYPH {
+            let command = format!(r"\{name}");
+            let source = Macros::default().expand(&command).unwrap();
+            assert_eq!(source, command);
+            let error = match typeset(&Recipe { source: source.into(), display: true }) {
+                Ok(_) => panic!("{name} unexpectedly rendered"),
+                Err(error) => error,
+            };
+            assert!(error.contains(name), "{name}: {error}");
+        }
+        let mut macros = Macros::default();
+        assert_eq!(macros.expand(r"\renewcommand{\textbaht}{Q}\textbaht").unwrap(), "Q");
+        assert_eq!(macros.expand(r"\textdegreeX \textdegree").unwrap(), r"\textdegreeX °");
+    }
+
+    #[test]
     fn those_characters_are_the_ones_the_math_font_cannot_draw() {
         let font = latex_rust::MathFont::stix_two_math().expect("the bundled math font");
         for (name, character) in WITHOUT_A_GLYPH {

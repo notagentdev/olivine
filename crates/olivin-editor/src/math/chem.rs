@@ -313,6 +313,44 @@ fn two<'a>(input: &'a str, beg_excl: &'static str, end_excl: &'static str) -> Re
     observe(input, [Pat::Text(beg_excl), Pat::Text(""), Pat::Text(""), Pat::Text(end_excl)], Some(second), false)
 }
 
+/// Read an arrow label while keeping square-bracketed compounds inside it intact.
+fn arrow_label(input: &str) -> Res<Found<'_>> {
+    let Some(body) = input.strip_prefix('[') else { return Ok(None) };
+    let mut brackets = 1usize;
+    let mut braces = 0usize;
+    let mut chars = body.char_indices();
+    while let Some((at, ch)) = chars.next() {
+        match ch {
+            '\\' => {
+                chars.next();
+            }
+            '{' => {
+                braces += 1;
+                if braces > 128 {
+                    return Err("Arrow label nesting limit exceeded".into());
+                }
+            }
+            '}' if braces > 0 => braces -= 1,
+            '[' if braces == 0 => {
+                brackets += 1;
+                if brackets > 128 {
+                    return Err("Arrow label nesting limit exceeded".into());
+                }
+            }
+            ']' if braces == 0 => {
+                brackets -= 1;
+                if brackets == 0 {
+                    let label = body.get(..at).unwrap_or_default().to_owned();
+                    let rest = body.get(at + 1..).unwrap_or_default();
+                    return Ok(Some((M::One(label), rest)));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
 fn command<'a>(input: &'a str, prefix: &'static str, args: usize) -> Res<Found<'a>> {
     let x = Pat::Re("\\x{");
     if args == 2 {
@@ -342,7 +380,7 @@ fn pattern(name: &str, input: &str) -> Res<Option<(M, usize)>> {
             None => simple(input, "$", "$")?,
         },
         "\\bond{(...)}" => simple(input, "\\bond{", "}")?,
-        "[(...)]" => simple(input, "[", "]")?,
+        "[(...)]" => arrow_label(input)?,
         "\\x{}{}" => command(input, "", 2)?,
         "\\x{}" => command(input, "", 1)?,
         "\\frac{(...)}" => two(input, "\\frac{", "}")?,
@@ -1480,6 +1518,30 @@ fn operator(kind: &str) -> Res<&'static str> {
         "^" | "(^)" => " \\uparrow{} ",
         other => return Err(format!("mhchem bug T. Please report. ({other})")),
     })
+}
+
+#[cfg(test)]
+mod arrow_label_tests {
+    use super::{M, arrow_label};
+
+    #[test]
+    fn embedded_delimiters_do_not_end_labels() {
+        for (input, expected, tail) in [
+            (r"[[A[B]]^-][next]", r"[A[B]]^-", "[next]"),
+            (r"[{text ] more}][next]", r"{text ] more}", "[next]"),
+            (r"[A\]B][next]", r"A\]B", "[next]"),
+        ] {
+            match arrow_label(input).unwrap() {
+                Some((M::One(label), rest)) => {
+                    assert_eq!(label, expected);
+                    assert_eq!(rest, tail);
+                }
+                other => panic!("unexpected label: {other:?}"),
+            }
+        }
+        assert!(arrow_label("[[A]").unwrap().is_none());
+        assert!(arrow_label(&format!("{}A{}", "[".repeat(130), "]".repeat(130))).is_err());
+    }
 }
 
 #[cfg(test)]

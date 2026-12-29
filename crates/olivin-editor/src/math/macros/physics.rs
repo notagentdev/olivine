@@ -121,7 +121,7 @@ fn convert(name: &str, after: &str) -> Option<Res<Done>> {
         "derivative" | "dv" => derivative(name, after, "d", 1),
         "partialderivative" | "pderivative" | "pdv" => derivative(name, after, "\\partial", 2),
         "functionalderivative" | "fderivative" | "fdv" => derivative(name, after, "\\delta", 1),
-        "dd" | "diffd" | "differential" => differential(after),
+        "dd" | "diffd" | "differential" => differential(name, after),
         "variation" | "var" => Ok(Done::emit("\\delta")),
         "flatfrac" => flatfrac(name, after),
 
@@ -328,15 +328,19 @@ fn commutator(name: &str, after: &str, open: &str, close: &str) -> Res<Done> {
 }
 
 fn derivative(name: &str, after: &str, symbol: &str, variables: usize) -> Res<Done> {
-    let (order, tail) = optional_text(after);
-    let (first, tail) = argument(tail).ok_or_else(|| missing(name))?;
+    let (order, tail) = derivative_order(name, after)?;
+    let input = skip(tail);
+    let (first, tail) = if input.starts_with('{') {
+        let (body, tail) = derivative_group(name, input, '{', '}')?;
+        (body.to_string(), tail)
+    } else {
+        argument(input).ok_or_else(|| missing(name))?
+    };
     let mut rest = tail;
     let mut found: Vec<String> = Vec::new();
-    while found.len() < variables {
-        let Some((variable, tail)) = grouped(rest) else {
-            break;
-        };
-        found.push(variable);
+    while found.len() < variables && skip(rest).starts_with('{') {
+        let (variable, tail) = derivative_group(name, skip(rest), '{', '}')?;
+        found.push(variable.to_string());
         rest = tail;
     }
     let (function, found) = if found.is_empty() { (String::new(), vec![first]) } else { (first, found) };
@@ -365,13 +369,61 @@ fn derivative(name: &str, after: &str, symbol: &str, variables: usize) -> Res<Do
     Ok(Done::maths(format!("\\frac{{{top}}}{{{denominator}}}"), after, rest))
 }
 
-fn differential(after: &str) -> Res<Done> {
-    let (order, tail) = optional_text(after);
+fn differential(name: &str, after: &str) -> Res<Done> {
+    let (order, tail) = derivative_order(name, after)?;
     let tex = match order.as_deref().map(str::trim) {
         Some(order) if !order.is_empty() => format!("\\mathrm{{d}}^{{{order}}}"),
         _ => "\\mathrm{d}".to_string(),
     };
     Ok(Done::plain(tex, after, tail))
+}
+
+// Bound nesting and reject incomplete derivative groups instead of consuming `{` as a token.
+fn derivative_group<'a>(name: &str, text: &'a str, open: char, close: char) -> Res<(&'a str, &'a str)> {
+    const MAX_DEPTH: usize = 128;
+    let rest = text.strip_prefix(open).ok_or_else(|| missing(name))?;
+    let mut stack = vec![close];
+    let mut chars = rest.char_indices();
+    while let Some((at, ch)) = chars.next() {
+        match ch {
+            '\\' => {
+                chars.next();
+            }
+            '{' => {
+                if stack.len() >= MAX_DEPTH {
+                    return Err(format!("\\{name}: argument nesting is too deep"));
+                }
+                stack.push('}');
+            }
+            '[' if stack.last() == Some(&']') => {
+                if stack.len() >= MAX_DEPTH {
+                    return Err(format!("\\{name}: argument nesting is too deep"));
+                }
+                stack.push(']');
+            }
+            '}' | ']' if stack.last() == Some(&ch) => {
+                stack.pop();
+                if stack.is_empty() {
+                    return Ok((
+                        rest.get(..at).ok_or_else(|| missing(name))?,
+                        rest.get(at + ch.len_utf8()..).ok_or_else(|| missing(name))?,
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    Err(format!("\\{name}: unterminated argument"))
+}
+
+fn derivative_order<'a>(name: &str, text: &'a str) -> Res<(Option<String>, &'a str)> {
+    let rest = skip(text);
+    if rest.starts_with('[') {
+        let (order, tail) = derivative_group(name, rest, '[', ']')?;
+        Ok((Some(order.to_string()), tail))
+    } else {
+        Ok((None, text))
+    }
 }
 
 fn flatfrac(name: &str, after: &str) -> Res<Done> {
@@ -705,6 +757,19 @@ mod tests {
     }
 
     #[test]
+    fn derivative_orders_and_arguments_are_balanced_and_bounded() {
+        assert_eq!(tex(r"\dv[{n[1]}]{f}{x}"), r"\frac{d^{{n[1]}}f}{dx^{{n[1]}}}");
+        assert_eq!(tex(r"\dd[{n[1]}]"), r"\mathrm{d}^{{n[1]}}");
+        assert_eq!(tex(r"\dv{f[0]}{x}"), r"\frac{df[0]}{dx}");
+        assert_eq!(tex(r"\dvextra{x}"), r"\dvextra{x}");
+        for source in [r"\dv[2{f}{x}", r"\dv{f", r"\pdv{f}{x}{y", r"\dd[2"] {
+            assert!(expand(source).is_err(), "{source}");
+        }
+        let deep = format!("\\dv{}x{}", "{".repeat(129), "}".repeat(129));
+        assert!(expand(&deep).is_err());
+    }
+
+    #[test]
     fn diagonal_matrices_keep_every_entry() {
         let entries = (1..=34).map(|n| n.to_string()).collect::<Vec<_>>().join(",");
         let matrix = tex(&format!("\\dmat{{{entries}}}"));
@@ -848,7 +913,9 @@ mod rendering {
     use crate::math::{Recipe, macros::Macros, pass, typeset};
     #[test]
     fn physics_commands_are_drawn_and_explicit_definitions_win() {
-        for command in [r"\dv[2]{f}{x}", r"\pdv{f}{x}{y}", r"\abs{\vb{x}}", r"\ket{\psi}", r"\grad f"] {
+        for command in
+            [r"\dv[2]{f}{x}", r"\dv[{n[1]}]{f}{x}", r"\pdv{f}{x}{y}", r"\abs{\vb{x}}", r"\ket{\psi}", r"\grad f"]
+        {
             let note = format!("$$\n{command}\n$$");
             let resolved = pass::run(&olivin_markdown::syntax(&note), &note);
             let formula = typeset(&Recipe { source: resolved[0].source.clone(), display: true })

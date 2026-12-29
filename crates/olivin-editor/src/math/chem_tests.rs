@@ -451,6 +451,25 @@ fn an_arrow_is_at_least_as_wide_as_its_text() {
     assert!(short >= 1.6, "{short}");
 }
 
+#[test]
+fn nested_compounds_in_sequential_arrow_labels_keep_geometry() {
+    let source = r"\ce{^{12}_{6}X ->[[A2]^-][[B3]^+] (Y[Z2]) ->[[C4]^-][[D5]^+] Q}";
+    let tex = chem::expand(source).unwrap();
+    assert_eq!(tex.matches(&boxes::arrow(Arrow::Right, "", "")).count(), 0, "{tex}");
+    for element in ["A", "B", "C", "D", "Q"] {
+        assert!(tex.contains(&format!(r"\mathrm{{{element}}}")), "{tex}");
+    }
+    let layout = laid_out(source);
+    assert!(boxes::em(&layout.width) > 0.);
+    let mut glyphs = Vec::new();
+    advances(&layout, 0., &mut glyphs);
+    let arrows: Vec<_> = glyphs.iter().filter(|(ch, _, _)| *ch == '\u{2192}').collect();
+    assert!(arrows.len() >= 2, "{glyphs:?}");
+    let first = arrows.first().unwrap().1;
+    let last = arrows.last().unwrap().1;
+    assert!(last > first, "{glyphs:?}");
+}
+
 /// Each glyph of `node` with the left and right end of its advance.
 fn advances(node: &MathBox, x: f32, out: &mut Vec<(char, f32, f32)>) {
     match &node.content {
