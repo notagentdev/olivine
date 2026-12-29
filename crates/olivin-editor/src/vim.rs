@@ -292,6 +292,8 @@ pub(crate) struct State {
     repeat: Option<Repetition>,
     /// The keys of the command being typed, for `.`.
     keys: Vec<Key>,
+    /// Buffer version before the current command, including an Insert session.
+    command_version: u64,
     /// What the last change did, for `.`.
     change: Option<Change>,
     /// What Insert mode typed, for `.`.
@@ -530,7 +532,7 @@ impl Editor {
         }
         match key.0 {
             Key::Escape => {
-                let version = self.buffer.version();
+                let version = self.vim.command_version;
                 let keys = std::mem::take(&mut self.vim.keys);
                 let text = std::mem::take(&mut self.vim.typed);
                 let start = self.vim.last_insert.unwrap_or_else(|| self.buffer.cursor());
@@ -948,6 +950,9 @@ impl Editor {
             }
         }
         self.vim.message = None;
+        if self.vim.keys.is_empty() {
+            self.vim.command_version = version;
+        }
         self.vim.keys.push(Key::Char(c));
         if let Some(want) = self.vim.want.take() {
             self.vim_after(want, c, window, cx);
@@ -1274,9 +1279,7 @@ impl Editor {
                 None => {
                     let mut keys = change.keys.clone();
                     keys.extend(change.text.chars().map(Key::Char));
-                    if change.text.is_empty() {
-                        keys.push(Key::Escape);
-                    }
+                    keys.push(Key::Escape);
                     self.vim_replay(&keys, window, cx);
                 }
             }

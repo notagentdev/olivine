@@ -379,6 +379,37 @@ fn g_n_selects_the_next_match_of_the_last_search(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn change_search_match_dot_repeats_multibyte_and_undoes(cx: &mut TestAppContext) {
+    let (view, cx) = note("ééé", cx);
+    press(&view, cx, "/ . enter c g n");
+    assert_eq!(mode(&view, cx), Some(VimMode::Insert));
+    cx.simulate_input("X");
+    press(&view, cx, "escape");
+    assert_eq!(text(&view, cx), "éXé");
+    press(&view, cx, ".");
+    assert_eq!(text(&view, cx), "éXX");
+    assert_eq!(mode(&view, cx), Some(VimMode::Normal));
+    press(&view, cx, "u");
+    assert_eq!(text(&view, cx), "éXé");
+}
+
+#[gpui::test]
+fn change_previous_search_match_dot_repeats(cx: &mut TestAppContext) {
+    let (view, cx) = note("one one one", cx);
+    press(&view, cx, "/ o n e enter");
+    move_to(&view, cx, 10);
+    press(&view, cx, "c g N");
+    cx.simulate_input("X");
+    press(&view, cx, "escape");
+    assert_eq!(text(&view, cx), "one X one");
+    press(&view, cx, ".");
+    assert_eq!(text(&view, cx), "X X one");
+    assert_eq!(mode(&view, cx), Some(VimMode::Normal));
+    press(&view, cx, "u");
+    assert_eq!(text(&view, cx), "one X one");
+}
+
+#[gpui::test]
 fn g_i_goes_back_to_the_last_insert_and_g_i_to_the_start_of_the_line(cx: &mut TestAppContext) {
     let (view, cx) = note("one\ntwo\nthree", cx);
     press(&view, cx, "l l i x escape");
