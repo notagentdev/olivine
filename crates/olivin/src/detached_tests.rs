@@ -301,3 +301,20 @@ fn the_tree_loads_a_restored_tab_before_detaching_it(cx: &mut TestAppContext) {
     close(cx, window);
     groups(cx, &ws, &[&["a", "b"]]);
 }
+
+#[gpui::test]
+fn detached_windows_remember_their_own_size_without_changing_the_main_window(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
+    let (ws, view) = open(cx, &fixture, &["a", "b"]);
+    ws.update(view, |ws, cx| ws.set_settings_file(fixture.dir.path().join("settings.json"), cx));
+    let child = detach(view);
+    let resized = size(px(760.), px(510.));
+    view.simulate_window_resize(child, resized);
+    repaint(view);
+    close(view, child);
+    assert!(!fixture.dir.path().join("window.json").exists());
+    let reopened = detach(view);
+    let restored = reopened.update(view, |_, window, _| window.viewport_size()).unwrap();
+    assert_eq!(restored, resized);
+    assert_eq!(view.update(|window, _| window.viewport_size()), size(px(1260.), px(800.)));
+}

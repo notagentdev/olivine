@@ -74,6 +74,7 @@ pub mod tree;
 pub mod tree_sort;
 #[cfg(test)]
 mod tree_sort_tests;
+mod window_placement;
 pub mod workspace;
 
 pub(crate) mod embeds;

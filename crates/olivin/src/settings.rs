@@ -912,7 +912,7 @@ fn keep_broken(file: &Path) -> io::Result<PathBuf> {
 
 /// Writes `json` through a temporary file in the same folder and a rename, so that no reader
 /// (another window) ever sees half a file.
-fn write_json(file: &Path, json: &serde_json::Value) -> io::Result<()> {
+pub(crate) fn write_json(file: &Path, json: &serde_json::Value) -> io::Result<()> {
     if let Some(folder) = file.parent() {
         std::fs::create_dir_all(folder)?;
     }

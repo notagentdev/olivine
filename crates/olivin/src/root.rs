@@ -65,23 +65,26 @@ pub fn git_askpass() -> Option<i32> {
 }
 
 pub fn open_window(launch: Launch, cx: &mut App) -> bool {
-    use gpui::{Bounds, WindowBounds, WindowDecorations, WindowOptions, size};
+    use gpui::{WindowDecorations, WindowOptions};
     if launch.vault.as_ref().is_some_and(|path| keys::activate_vault(path, None, cx)) {
         return true;
     }
-    let (width, height) = launch.window.unwrap_or((1200, 800));
+    // A one-off --window size leaves the normal desktop layout untouched.
+    let file = (launch.window.is_none() && !cfg!(test)).then(|| settings::path().with_file_name("window.json"));
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(width as f32), px(height as f32)),
-            cx,
-        ))),
         titlebar: Some(titlebar_options()),
         window_decorations: Some(WindowDecorations::Server),
         app_id: Some(APP_ID.to_owned()),
-        ..Default::default()
+        ..crate::window_placement::options(file.as_deref(), launch.window.unwrap_or((1200, 800)), cx)
     };
-    if let Err(error) = cx.open_window(options, move |window, cx| cx.new(|cx| Root::new(launch, window, cx))) {
+    if let Err(error) = cx.open_window(options, move |window, cx| {
+        cx.new(|cx| {
+            if let Some(file) = file {
+                crate::window_placement::watch(file, window, cx);
+            }
+            Root::new(launch, window, cx)
+        })
+    }) {
         eprintln!("olivin: cannot open the window: {error}");
         return false;
     }

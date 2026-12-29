@@ -14,8 +14,8 @@
 //! drop target that gpui does not offer: a release outside the window only detaches.
 
 use gpui::{
-    AnyElement, AnyWindowHandle, App, Bounds, Context, Entity, EntityId, IntoElement, Render, Subscription, Window,
-    WindowBounds, WindowDecorations, WindowOptions, div, prelude::*, px, size,
+    AnyElement, AnyWindowHandle, App, Context, Entity, EntityId, IntoElement, Render, Subscription, Window,
+    WindowDecorations, WindowOptions, div, prelude::*,
 };
 use olivin_ui::theme;
 
@@ -168,16 +168,22 @@ impl Render for DetachedWindow {
 /// window renders the workspace, which is busy until that frame ends.
 fn open_detached(workspace: Entity<Workspace>, parent: AnyWindowHandle, id: usize, title: String, cx: &mut App) {
     cx.defer(move |cx: &mut App| {
+        let file = workspace.read(cx).settings.as_ref().map(|(file, _)| file.with_file_name("detached-window.json"));
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(900.), px(700.)), cx))),
             titlebar: Some(gpui::TitlebarOptions { title: Some(title.into()), ..Default::default() }),
             window_decorations: Some(WindowDecorations::Server),
             app_id: Some(crate::root::APP_ID.to_owned()),
-            ..Default::default()
+            ..crate::window_placement::options(file.as_deref(), (900, 700), cx)
         };
         let held = workspace.clone();
-        let opened =
-            cx.open_window(options, move |window, cx| cx.new(|cx| DetachedWindow::new(held, parent, id, window, cx)));
+        let opened = cx.open_window(options, move |window, cx| {
+            cx.new(|cx| {
+                if let Some(file) = file {
+                    crate::window_placement::watch(file, window, cx);
+                }
+                DetachedWindow::new(held, parent, id, window, cx)
+            })
+        });
         if let Err(error) = opened {
             // The tab goes back to its group on the next frame, as it does when its window is closed.
             workspace.update(cx, |workspace, cx| {
