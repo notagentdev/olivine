@@ -576,6 +576,8 @@ pub struct Workspace {
     sidebar_width: f32,
     /// The width of the links panel.
     links_width: f32,
+    /// A restored or manually sized dock keeps its width when opening the agent panel.
+    right_width_set: bool,
     /// What the docks and their splitters may take of the window; from the last frame.
     panel_room: f32,
     /// Live Preview or the source, for every note editor.
@@ -924,6 +926,7 @@ impl Workspace {
             right_tab: settings::RightTab::default(),
             sidebar_width: settings::SIDEBAR_WIDTH,
             links_width: settings::LINKS_WIDTH,
+            right_width_set: false,
             panel_room: f32::INFINITY,
             editor_mode: Mode::default(),
             editor_options: EditorOptions::default(),
@@ -2159,6 +2162,7 @@ impl Workspace {
         let settings = settings::load_with_themes(&file, theme_catalog(cx));
         self.sidebar_width = settings.sidebar_width;
         self.links_width = settings.links_width;
+        self.right_width_set = self.links_width != settings::LINKS_WIDTH;
         self.set_legacy_right_tab(settings.right_tab);
         self.apply_settings(file, settings, cx);
     }
@@ -3931,13 +3935,10 @@ impl Workspace {
 
     /// Starts a drag of `panel`'s splitter at `x`.
     fn begin_splitter_drag(&mut self, panel: Splitter, x: f32, window: &Window) {
-        if matches!(panel, Splitter::Sidebar | Splitter::Links) {
-            // What is seen counts from here on.
-            (self.sidebar_width, self.links_width) = (self.fitted_width(Side::Left), self.fitted_width(Side::Right));
-        }
+        // Start from the visible edge without committing a temporary fit on the other side.
         let start_width = match panel {
-            Splitter::Sidebar => self.sidebar_width,
-            Splitter::Links => self.links_width,
+            Splitter::Sidebar => self.fitted_width(Side::Left),
+            Splitter::Links => self.fitted_width(Side::Right),
             Splitter::Group(id) => self.group_width(id, window).unwrap_or_default(),
             Splitter::GroupRow(id) => self.group_height(id, window).unwrap_or_default(),
             Splitter::Nested(index, _) => self.nested_size(index),
@@ -3977,9 +3978,10 @@ impl Workspace {
         let fixed = self.room_for_panels(window) - SPLITTER_WIDTH;
         // The links panel is to the right of its splitter: it grows leftwards.
         let (delta, taken) = match drag.panel {
-            Splitter::Sidebar => {
-                (x - drag.start_x, if self.links_shown { self.links_width + SPLITTER_WIDTH } else { 0. })
-            }
+            Splitter::Sidebar => (
+                x - drag.start_x,
+                if self.dock_shown(Side::Right) { self.fitted_width(Side::Right) + SPLITTER_WIDTH } else { 0. },
+            ),
             Splitter::Links => (drag.start_x - x, self.left_width()),
             Splitter::Group(_) | Splitter::GroupRow(_) | Splitter::Nested(..) | Splitter::DockRow(..) => return,
         };
@@ -3987,7 +3989,10 @@ impl Workspace {
         let width = (drag.start_width + delta).clamp(settings::MIN_PANEL_WIDTH, max);
         let current = match drag.panel {
             Splitter::Sidebar => &mut self.sidebar_width,
-            Splitter::Links => &mut self.links_width,
+            Splitter::Links => {
+                self.right_width_set = true;
+                &mut self.links_width
+            }
             Splitter::Group(_) | Splitter::GroupRow(_) | Splitter::Nested(..) | Splitter::DockRow(..) => return,
         };
         if std::mem::replace(current, width) != width {
@@ -4010,7 +4015,10 @@ impl Workspace {
     fn reset_splitter(&mut self, panel: Splitter, window: &Window, cx: &mut Context<Self>) {
         let (current, width) = match panel {
             Splitter::Sidebar => (&mut self.sidebar_width, settings::SIDEBAR_WIDTH),
-            Splitter::Links => (&mut self.links_width, settings::LINKS_WIDTH),
+            Splitter::Links => {
+                self.right_width_set = true;
+                (&mut self.links_width, settings::LINKS_WIDTH)
+            }
             Splitter::Group(left) => return self.equal_group_splitter(left, cx),
             Splitter::GroupRow(upper) => return self.resize_group_rows(upper, None, window, cx),
             Splitter::Nested(index, _) => return self.resize_nested(index, None, cx),

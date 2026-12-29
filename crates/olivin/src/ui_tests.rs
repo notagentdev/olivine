@@ -2578,6 +2578,10 @@ fn a_panel_is_as_wide_as_the_user_wants_and_gives_way_in_a_narrow_window(cx: &mu
     assert_eq!(from - left, px(40.), "the document keeps its least width");
     assert!(px(1000.) - to >= px(180.));
     assert_eq!(panel_widths(cx, &ws), (260, 1140), "the width of the user is kept");
+    let splitter = bounds(cx, "splitter-left").center();
+    drag(cx, splitter, splitter - point(px(30.), px(0.)));
+    repaint(cx);
+    assert_eq!(panel_widths(cx, &ws), (230, 1140), "dragging the other side preserves the preferred width");
 
     cx.simulate_resize(size(px(2000.), px(800.)));
     repaint(cx);

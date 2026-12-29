@@ -414,6 +414,8 @@ impl Root {
 
         if launch.as_ref().is_none_or(|launch| launch.open.is_empty()) {
             workspace.update(cx, |workspace, cx| workspace.restore_layout(window, cx));
+        } else {
+            workspace.update(cx, |workspace, _| workspace.restore_panels());
         }
         let Some(launch) = launch else { return };
         let app: &mut App = cx;

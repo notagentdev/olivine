@@ -623,3 +623,21 @@ fn a_stacked_group_comes_back_and_an_old_layout_without_the_field_keeps_the_bar(
     assert!(written["groups"][0].get("side_by_side").is_none());
     assert_eq!(current(view, &ws), layout(&["a.md"]));
 }
+
+#[gpui::test]
+fn explicit_files_keep_the_saved_docks_and_replace_only_document_tabs(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
+    let (_, view) = open(cx, &fixture, &["a.md"]);
+    resize(view, "splitter-left", 40.);
+    resize(view, "splitter-right", -70.);
+    click(view, "right-tab-outline");
+    click(view, "links-toggle");
+    advance(view, 1200);
+    let (ws, view) = open(cx, &fixture, &["b.md"]);
+    let restored = current(view, &ws);
+    assert_eq!(restored["groups"], layout(&["b.md"])["groups"]);
+    assert_eq!(restored["sidebar_width"], 300.);
+    assert_eq!(restored["links_width"], 310.);
+    assert_eq!(restored["right_tab"], "outline");
+    assert_eq!(restored["links_shown"], false);
+}

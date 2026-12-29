@@ -54,8 +54,6 @@ pub(super) struct Agents {
     asking: Vec<AgentKind>,
     /// The setting changed in another window: close the conversations of agents that are off at the next frame.
     check_off: bool,
-    /// Whether the panel was opened in this window, and the dock made 440 wide.
-    widened: bool,
 }
 
 /// The key of the rights chosen last, beside the agents in the setting `agent_window`.
@@ -120,14 +118,14 @@ impl Workspace {
         self.settings.as_ref().map(|(_, settings)| settings.agent_window.clone()).unwrap_or_default()
     }
 
-    /// The agent the user chose last, while it is on and its program was found; else the first agent that is on and
-    /// whose program was found, else the first that is on.
+    /// A restored panel can open before program discovery finishes. Keep the saved choice
+    /// until we know the program is missing, then prefer an available agent.
     fn agent_kind(&self) -> Option<AgentKind> {
         let stored = self.agent_setting();
         let found = |kind| self.agents.found.iter().flatten().any(|(other, found)| *other == kind && found.is_ok());
         let on = || AgentKind::ALL.into_iter().filter(|kind| agent_on(&stored, *kind));
         let last = stored.get(CHOSEN).and_then(|chosen| chosen.get(AGENT)?.as_str());
-        on().find(|kind| found(*kind) && Some(kind.id()) == last)
+        on().find(|kind| Some(kind.id()) == last && (self.agents.found.is_none() || found(*kind)))
             .or_else(|| on().find(|kind| found(*kind)))
             .or_else(|| on().next())
     }
@@ -435,11 +433,10 @@ impl Workspace {
         window.focus(&handle);
     }
 
-    /// The panel was shown: the first time the dock gets the panel's width; the input takes the keys.
+    /// Offer a wider default only in a right dock without a saved or user-selected width.
     pub(super) fn agent_panel_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.agents.widened {
-            self.agents.widened = true;
-            // shortcut: the right dock has one width for all its panels, so this widens the others too.
+        if !self.right_width_set && self.docks.on_right(PanelKind::Agent) {
+            self.right_width_set = true;
             self.links_width = self.links_width.max(PANEL_WIDTH);
         }
         if let Some(view) = self.panel_agent() {
@@ -641,6 +638,7 @@ impl Workspace {
                     settings.agent_window.insert(CHOSEN.into(), all.into());
                 }
                 self.save_settings(cx);
+                self.save_agent_history(view, cx);
                 self.share_agent_host(cx);
             }
             AgentViewEvent::Undo { turn } => self.undo_agent_turn(view, *turn, window, cx),

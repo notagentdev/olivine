@@ -817,3 +817,69 @@ fn an_agent_tab_reopens_local_history_without_starting_a_session(cx: &mut TestAp
         assert_eq!(script.starts.get(), 0);
     }
 }
+
+#[gpui::test]
+fn restored_panel_keeps_the_chosen_agent_before_discovery_and_the_resized_width(cx: &mut TestAppContext) {
+    use crate::ui_tests::{advance, drag, panel_widths};
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let file = fixture.dir.path().join("settings.json");
+    {
+        let (ws, view, _) = open(cx, &fixture, both());
+        command(view, "Agent: Open");
+        click(view, "agent-kind");
+        click(view, "agent-agent-1");
+        click(view, "agent-model");
+        click(view, "agent-model-0");
+        let from = bounds(view, "splitter-right").center();
+        drag(view, from, from + gpui::point(px(100.), px(0.)));
+        assert_eq!(panel_widths(view, &ws).1, 340);
+        advance(view, 1200);
+    }
+    let (root, view) = start(cx, &fixture, opening(&fixture));
+    let ws = workspace(view, &root);
+    ws.update_in(view, |ws, window, cx| {
+        ws.set_settings_file(file.clone(), cx);
+        ws.restore_layout(window, cx);
+        assert!(ws.agent_settings_initial().1.is_none());
+        ws.agent_frame(window, cx);
+        let panel = ws.panel_agent().unwrap();
+        let conversation = panel.read(cx).conversation();
+        assert_eq!(conversation.kind, AgentKind::Codex);
+        assert_eq!(conversation.model.as_deref(), Some("codex-one"));
+    });
+    view.simulate_resize(size(px(1500.), px(900.)));
+    repaint(view);
+    command(view, "Agent: Open");
+    assert_eq!(panel_widths(view, &ws).1, 340);
+    click(view, "agent-model");
+    click(view, "agent-model-default");
+    let stored: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    assert_eq!(stored["agent_window"]["chosen"]["codex"]["model"], Value::Null);
+    command(view, "Agent: New conversation");
+    view.read(|app| {
+        let panel = ws.read(app).panel_agent().unwrap();
+        let conversation = panel.read(app).conversation();
+        assert_eq!(conversation.kind, AgentKind::Codex);
+        assert_eq!(conversation.model, None);
+    });
+}
+
+#[gpui::test]
+fn model_changes_are_saved_to_an_existing_chat_without_another_turn(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (ws, view, script) = open(cx, &fixture, on());
+    command(view, "Agent: Open");
+    ask(view, "Hello");
+    script.send(Event::Efforts(vec!["low".into(), "high".into()]));
+    script.send(Event::TurnEnded(TurnEnd::Done));
+    repaint(view);
+    click(view, "agent-model");
+    click(view, "agent-model-0");
+    click(view, "agent-model");
+    click(view, "agent-effort-1");
+    let id = view.read(|app| ws.read(app).panel_agent().unwrap().read(app).conversation().id.clone());
+    let saved = olivin_agents::History::open(fixture.dir.path().join("history")).load(&id).unwrap();
+    assert_eq!(saved.model.as_deref(), Some("claude-code-one"));
+    assert_eq!(saved.effort.as_deref(), Some("high"));
+    assert_eq!(script.starts.get(), 1);
+}

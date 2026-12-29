@@ -238,6 +238,10 @@ impl Docks {
         }
     }
 
+    pub(super) fn on_right(&self, panel: PanelKind) -> bool {
+        matches!(self.location(panel), Some((Side::Right, _, _)))
+    }
+
     fn location(&self, panel: PanelKind) -> Option<(Side, usize, usize)> {
         [Side::Left, Side::Right].into_iter().find_map(|side| {
             self.groups(side).iter().enumerate().find_map(|(group, item)| {

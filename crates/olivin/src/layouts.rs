@@ -455,6 +455,23 @@ impl Workspace {
         }
     }
 
+    /// Explicit launch paths replace the document tabs but keep the vault's panel arrangement.
+    pub(crate) fn restore_panels(&mut self) {
+        if let Some(mut layout) = Layout::decode(&self.layouts.last.json) {
+            layout.docks.complete(&[]);
+            self.apply_panels(layout.docks, layout.sidebar_width, layout.links_width, layout.links_shown);
+        }
+    }
+
+    fn apply_panels(&mut self, docks: Docks, sidebar: f32, links: f32, shown: bool) {
+        self.docks = docks;
+        self.sidebar_width = sidebar;
+        self.links_width = links;
+        self.right_width_set = true;
+        self.links_shown = shown;
+        self.sync_right_tab();
+    }
+
     fn apply_layout(
         &mut self,
         layout: Layout,
@@ -483,11 +500,7 @@ impl Workspace {
                 self.restore_docked_note(*id, &target, occurrence, window, cx);
             }
         }
-        self.docks = layout.docks;
-        self.sidebar_width = layout.sidebar_width;
-        self.links_width = layout.links_width;
-        self.links_shown = layout.links_shown;
-        self.sync_right_tab();
+        self.apply_panels(layout.docks, layout.sidebar_width, layout.links_width, layout.links_shown);
         self.update_active(window, cx);
         self.layouts.building = false;
         applied
