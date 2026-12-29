@@ -130,6 +130,40 @@ fn a_saved_snippet_is_read_again_and_the_vaults_folder_is_added(cx: &mut gpui::T
 }
 
 #[gpui::test]
+fn reload_removes_renamed_snippets_and_keeps_switches_by_name(cx: &mut gpui::TestAppContext) {
+    let folder = temporary_folder("rename");
+    write(&folder, "old.css", "h2 { color: #ff0000; }\n");
+    cx.update(|cx| cx.set_global(Snippets::load(&folder, None)));
+    cx.update(|cx| set_on(cx, "old.css", true));
+    std::fs::rename(folder.join("old.css"), folder.join("new.css")).expect("rename snippet");
+    cx.update(reload);
+    cx.update(|cx| {
+        let snippets = cx.global::<Snippets>();
+        assert_eq!(snippets.list().len(), 1);
+        assert_eq!(snippets.list()[0].file, "new.css");
+        assert!(!snippets.list()[0].on);
+    });
+    std::fs::remove_file(folder.join("new.css")).expect("remove snippet");
+    cx.update(reload);
+    cx.update(|cx| assert!(cx.global::<Snippets>().list().is_empty()));
+}
+
+#[gpui::test]
+fn changing_vault_drops_old_folder_watches(cx: &mut gpui::TestAppContext) {
+    let folder = temporary_folder("watch-settings");
+    let first = temporary_folder("watch-first");
+    let second = temporary_folder("watch-second");
+    cx.update(|cx| cx.set_global(Snippets::load(&folder, None)));
+    cx.update(|cx| remember_vault(cx, first.clone()));
+    cx.update(|cx| remember_vault(cx, second.clone()));
+    cx.update(|cx| {
+        let snippets = cx.global::<Snippets>();
+        assert!(!snippets.watched.contains(&first.join(".obsidian").join("snippets")));
+        assert_eq!(snippets.watched.len(), snippets._watches.len());
+    });
+}
+
+#[gpui::test]
 fn the_row_of_a_snippet_says_how_many_rules_apply(cx: &mut gpui::TestAppContext) {
     let folder = temporary_folder("said");
     write(&folder, "a.css", "h1 { color: #ff0000; }\nh2 { font-size: 20px; }\n");

@@ -242,6 +242,18 @@ fn watch_all(cx: &mut App) {
     }) else {
         return;
     };
+    // Drop watches for vaults that are no longer open before starting new ones.
+    cx.update_global::<Snippets, _>(|snippets, _| {
+        let current = snippets.folders();
+        let watched = std::mem::take(&mut snippets.watched);
+        let watches = std::mem::take(&mut snippets._watches);
+        for (folder, watch) in watched.into_iter().zip(watches) {
+            if current.contains(&folder) {
+                snippets.watched.push(folder);
+                snippets._watches.push(watch);
+            }
+        }
+    });
     let mut started = Vec::new();
     for folder in missing {
         if let Some(watch) = watch_folder(&folder, cx, reload) {

@@ -169,6 +169,19 @@ fn a_theme_file_saved_while_the_app_runs_shows_in_its_window(cx: &mut gpui::Test
 }
 
 #[test]
+fn an_invalid_theme_can_be_fixed_and_reloaded() {
+    let temp = folder();
+    let file = temp.path().join("live.json");
+    fs::write(&file, "{ invalid").expect("invalid theme");
+    let mut catalog = ThemeCatalog::load(temp.path());
+    assert!(!catalog.faults().is_empty());
+    fs::write(&file, live_theme("#305070")).expect("fixed theme");
+    catalog.refresh();
+    assert!(catalog.faults().is_empty());
+    assert_eq!(catalog.get("live").map(|theme| channels(theme.accent)), Some([0x30, 0x50, 0x70, 255]));
+}
+
+#[test]
 fn a_clear_colour_stays_clear_in_the_file() {
     let temp = folder();
     let original = Theme::dark();
