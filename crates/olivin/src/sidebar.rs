@@ -1783,6 +1783,33 @@ mod ui_tests {
     }
 
     #[gpui::test]
+    fn dragging_a_selected_file_to_its_parent_keeps_the_selection_and_emits_no_move(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx);
+        click(&view, cx, "row-0");
+        click(&view, cx, "row-1");
+        let last = at(cx, "row-2");
+        cx.simulate_click(last, Modifiers { shift: true, ..Modifiers::default() });
+        paint(&view, cx);
+        let selected = HashSet::from([path("notes/a.md"), path("b.md")]);
+        assert_eq!(*view.read_with(cx, |view, _| view.selected.clone()), selected);
+        let log = events(&view, cx);
+        let from = at(cx, "row-1");
+        let parent = at(cx, "row-0");
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(parent, Some(MouseButton::Left), Modifiers::none());
+        paint(&view, cx);
+        view.read_with(cx, |view, _| {
+            assert!(view.drag.as_ref().is_some_and(|drag| drag.moved));
+            assert_eq!(*view.selected, selected);
+            assert!(view.drop_target(view.drag.as_ref().unwrap()).is_none());
+        });
+        cx.simulate_mouse_up(parent, MouseButton::Left, Modifiers::none());
+        paint(&view, cx);
+        assert_eq!(*view.read_with(cx, |view, _| view.selected.clone()), selected);
+        assert!(emitted(&log).is_empty());
+    }
+
+    #[gpui::test]
     fn activation_reuses_rows_and_folder_toggles_reuse_the_sorted_tree(cx: &mut TestAppContext) {
         let (view, cx) = open(cx);
         let builds = crate::tree::BUILDS.get();

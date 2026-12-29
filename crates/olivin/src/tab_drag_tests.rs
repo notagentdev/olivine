@@ -555,6 +555,43 @@ fn tree_file_drop_in_a_note_inserts_one_undoable_reference(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn tree_file_drop_targets_the_unfocused_stacked_document_without_touching_a_dirty_note(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "A"), ("b.md", "B"), ("c.md", "C"), ("d.md", "D")]);
+    let (ws, cx) = open(cx, &fixture, &["a", "b", "c"]);
+    click(cx, "tab-0-label");
+    repaint(cx);
+    command(cx, "Move tab to the group below");
+    groups(cx, &ws, 1, &[&["b", "c"], &["a"]]);
+    click(cx, "group-0-tab-1-label");
+    click(cx, "group-1-tab-0-label");
+    repaint(cx);
+    let source = cx.read(|app| ws.read(app).note_for_test().cloned()).expect("source note");
+    source.update(cx, |note, cx| note.move_to(1, cx));
+    cx.simulate_input("!");
+    repaint(cx);
+    assert_eq!(text(cx, &ws).as_deref(), Some("A!"));
+
+    let from = row_of(cx, &ws, "d.md");
+    let sidebar = bounds(cx, &row_of(cx, &ws, "b.md")).center();
+    drag_tab(cx, &from, sidebar);
+    assert_eq!(text(cx, &ws).as_deref(), Some("A!"), "cancelled drag preserves the dirty source");
+    groups(cx, &ws, 1, &[&["b", "c"], &["a"]]);
+
+    let target = bounds(cx, "group-0-document").center();
+    drag_tab(cx, &from, target);
+    groups(cx, &ws, 0, &[&["b", "c"], &["a"]]);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("c.md"));
+    assert_eq!(text(cx, &ws).as_deref(), Some("C[[d]]"));
+    keys(cx, "secondary-z");
+    assert_eq!(text(cx, &ws).as_deref(), Some("C"));
+    click(cx, "group-1-tab-0-label");
+    repaint(cx);
+    assert_eq!(text(cx, &ws).as_deref(), Some("A!"));
+    assert_eq!(disk(&fixture, "a.md"), "A");
+    assert_eq!(disk(&fixture, "d.md"), "D");
+}
+
+#[gpui::test]
 fn tree_file_drop_on_a_canvas_adds_a_card_without_moving_the_file(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("board.canvas", r#"{"nodes":[],"edges":[]}"#), ("b.md", "B")]);
     let launch = Launch { open: vec!["board.canvas".to_owned()], ..opening(&fixture) };

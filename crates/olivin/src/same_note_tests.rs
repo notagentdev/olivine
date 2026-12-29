@@ -377,6 +377,41 @@ fn duplicate_tab_keeps_two_views_one_save_and_the_active_copy_after_restart(cx: 
 }
 
 #[gpui::test]
+fn linked_scroll_survives_switching_tabs_and_editing_a_long_note(cx: &mut TestAppContext) {
+    let text = "One paragraph.\n\n".repeat(300);
+    let other = "Another paragraph.\n\n".repeat(300);
+    let fixture = Fixture::new(&[("a.md", &text), ("b.md", &other)]);
+    let (ws, cx) = open(cx, &fixture, &["a.md"]);
+    command(cx, "Split right");
+    let [left, right] = pair(cx, &ws);
+    right_click(cx, "group-0-tab-0-label");
+    let labels = ws.read_with(cx, |ws, _| ws.tab_menu_labels_for_test());
+    let index = labels.iter().position(|label| *label == "Link scrolling").unwrap();
+    click(cx, &format!("tab-menu-item-{index}"));
+    repaint(cx);
+
+    click(cx, "group-1-tab-0-label");
+    click(cx, &row_of(cx, &ws, "b.md"));
+    input(cx, "edited ");
+    assert!(active(cx, &ws).read_with(cx, |editor, _| editor.text().contains("edited ")));
+    click(cx, "group-1-tab-0-label");
+    assert_eq!(active(cx, &ws), right);
+
+    for (group, expected) in [(0, 60.), (1, 120.)] {
+        let position = bounds(cx, &format!("group-{group}-document")).center();
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-60.))),
+            modifiers: Modifiers::none(),
+            touch_phase: gpui::TouchPhase::Moved,
+        });
+        repaint(cx);
+        assert_eq!(cx.read(|app| (left.read(app).scroll_top(), right.read(app).scroll_top())), (expected, expected));
+        assert_eq!(active(cx, &ws), right, "scrolling must not steal focus");
+    }
+}
+
+#[gpui::test]
 fn linked_scrolling_follows_both_views_until_unlinked(cx: &mut TestAppContext) {
     let text = "One paragraph.\n\n".repeat(300);
     let fixture = Fixture::new(&[("a.md", &text)]);

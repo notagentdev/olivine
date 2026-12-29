@@ -121,6 +121,24 @@ fn closing_the_window_of_a_detached_tab_puts_it_back_where_it_left(cx: &mut Test
 }
 
 #[gpui::test]
+fn closing_the_parent_saves_edits_in_a_detached_note(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
+    let (ws, cx) = open(cx, &fixture, &["a", "b"]);
+    click(cx, "tab-0-label");
+    cx.simulate_input("!");
+    repaint(cx);
+    let child = detach(cx);
+    assert_eq!(detached_path(cx, &ws).as_deref(), Some("a.md"));
+    drop(ws);
+
+    assert!(cx.simulate_close(), "the parent can close after saving");
+    assert_eq!(crate::ui_tests::disk(&fixture, "a.md"), "!one");
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    assert!(windows(cx).contains(&child), "the detached window is still open");
+}
+
+#[gpui::test]
 fn escape_gives_the_drag_up_and_no_window_opens(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
     let (ws, cx) = open(cx, &fixture, &["a", "b"]);
