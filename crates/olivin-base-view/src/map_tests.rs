@@ -264,6 +264,20 @@ fn map_tiles_of_a_style_with_each_layer_are_asked_for_after_consent_and_painted(
     assert!(count(|op| matches!(op, Op::Text(..))) > 0, "labels");
     assert!(cx.debug_bounds("base-map-attribution").is_some());
     assert!(cx.debug_bounds("base-map-problem").is_none());
+
+    // Late duplicate and unsolicited failures must not replace the loaded style or start retries.
+    base.update(cx, |base, cx| {
+        base.set_map_resources(
+            vec![
+                ("http://t/style.json".to_owned(), Err("late failure".into())),
+                ("http://t/unrequested".to_owned(), Err("unrequested failure".into())),
+            ],
+            cx,
+        );
+    });
+    paint(&base, cx);
+    assert!(cx.debug_bounds("base-map-problem").is_none());
+    assert!(cx.debug_bounds("base-map-attribution").is_some());
 }
 
 #[gpui::test]

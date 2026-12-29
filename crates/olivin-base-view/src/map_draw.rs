@@ -161,8 +161,11 @@ impl Resources {
         self.held.retain(|_, kept| !matches!(&kept.held, Held::Failed(_)));
     }
 
-    pub(crate) fn arrived(&mut self, address: &str, answer: Result<Arc<[u8]>, String>) {
-        let Some(kept) = self.held.get_mut(address) else { return };
+    pub(crate) fn arrived(&mut self, address: &str, answer: Result<Arc<[u8]>, String>) -> bool {
+        let Some(kept) = self.held.get_mut(address) else { return false };
+        if !matches!(kept.held, Held::Waiting) {
+            return false;
+        }
         kept.held = match answer {
             Err(error) => Held::Failed(error.into()),
             Ok(bytes) => match &kept.want {
@@ -183,6 +186,23 @@ impl Resources {
                 },
             },
         };
+        true
+    }
+
+    pub(crate) fn release(&mut self, cx: &mut gpui::App) {
+        for kept in self.held.drain().map(|(_, kept)| kept) {
+            if let Held::Picture(_, image) = kept.held {
+                cx.drop_image(image, None);
+            }
+        }
+        for (_, image) in self.made.drain().map(|(_, value)| value) {
+            cx.drop_image(image, None);
+        }
+        for image in self.temps.drain(..) {
+            cx.drop_image(image, None);
+        }
+        self.passed.clear();
+        self.style = None;
     }
 
     /// What is held for `address`; asks for it when nothing is.

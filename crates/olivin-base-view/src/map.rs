@@ -121,6 +121,7 @@ pub(crate) struct MapState {
     retries: usize,
     waiting: bool,
     font_added: bool,
+    release_registered: bool,
     attribution: SharedString,
     problem: Option<SharedString>,
 }
@@ -227,9 +228,12 @@ impl BaseView {
 
     /// The answers to `BaseViewEvent::Fetch`.
     pub fn set_map_resources(&mut self, answers: Vec<(String, Result<Arc<[u8]>, String>)>, cx: &mut Context<Self>) {
-        let failed = answers.iter().any(|(_, answer)| answer.is_err());
+        let mut failed = false;
         for (address, answer) in answers {
-            self.map.resources.borrow_mut().arrived(&address, answer);
+            let is_error = answer.is_err();
+            if self.map.resources.borrow_mut().arrived(&address, answer) && is_error {
+                failed = true;
+            }
         }
         self.retry_later(failed, cx);
         cx.notify();
@@ -441,6 +445,10 @@ impl BaseView {
     }
 
     pub(crate) fn render_map(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.map.release_registered {
+            self.map.release_registered = true;
+            cx.on_release(|this, cx| this.map.resources.borrow_mut().release(cx)).detach();
+        }
         if !self.map.font_added {
             self.map.font_added = true;
             // Without the font the markers keep their dot.
