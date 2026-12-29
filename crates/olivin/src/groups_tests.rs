@@ -1,4 +1,4 @@
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size};
 
 use crate::root::Launch;
 use crate::ui_tests::{
@@ -514,6 +514,42 @@ fn a_nested_split_only_divides_its_row_and_restores_the_inner_width(cx: &mut Tes
     assert_eq!(bounds(cx, "group-1-pane"), resized);
     double_click(cx, grip);
     assert!((bounds(cx, "group-1-pane").size.width - left.size.width).abs() <= px(1.));
+}
+
+#[gpui::test]
+fn nested_group_drag_close_restore_and_resize_preserves_other_panes(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
+    let (ws, cx) = open(cx, &fixture, &["a", "b"]);
+    command(cx, "Split down");
+    command(cx, "Split right");
+    command(cx, "Split down");
+    groups(cx, &ws, 3, &[&["a", "b"], &["b"], &["b"], &["b"]]);
+    let source = bounds(cx, "group-3-handle").center();
+    let target = bounds(cx, "group-0-pane");
+    let destination = point(target.origin.x + target.size.width * 0.9, target.center().y);
+    cx.simulate_mouse_down(source, MouseButton::Left, Modifiers::default());
+    repaint(cx);
+    cx.simulate_mouse_move(destination, Some(MouseButton::Left), Modifiers::default());
+    repaint(cx);
+    bounds(cx, "group-drag-zone");
+    cx.simulate_mouse_up(destination, MouseButton::Left, Modifiers::default());
+    repaint(cx);
+    assert_eq!(ws.read_with(cx, |ws, _| ws.groups_for_test().1.len()), 4);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("b.md"));
+    keys(cx, "secondary-w");
+    assert_eq!(ws.read_with(cx, |ws, _| ws.groups_for_test().1.len()), 3);
+    let above = bounds(cx, "group-0-pane");
+    let below = bounds(cx, "group-1-pane");
+    advance(cx, 1001);
+    let saved = ws.read_with(cx, |ws, _| ws.layout_for_test());
+    assert!(saved.get("nested_groups").is_some());
+    let (restored, cx) = open(cx, &fixture, &[]);
+    assert_eq!(restored.read_with(cx, |ws, _| ws.layout_for_test()), saved);
+    assert_eq!(bounds(cx, "group-0-pane"), above);
+    let grip = bounds(cx, "group-nested-splitter-1").center();
+    drag(cx, grip, point(grip.x + px(40.), grip.y));
+    assert!((bounds(cx, "group-1-pane").size.width - below.size.width - px(40.)).abs() <= px(1.));
+    assert_eq!(bounds(cx, "group-0-pane"), above);
 }
 
 #[gpui::test]
