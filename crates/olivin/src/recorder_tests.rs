@@ -411,3 +411,28 @@ fn a_note_that_changed_keeps_the_link_out(cx: &mut TestAppContext) {
     assert!(said.contains("take.wav"), "the file is reported: {said:?}");
     assert!(said.contains("the note changed"), "and why it has no link: {said:?}");
 }
+
+#[test]
+fn failed_import_keeps_the_recording_and_reports_its_path() {
+    let vault = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("Recording.wav");
+    let mut bytes = wav::header(FORMAT, 4);
+    bytes.extend([1, 2, 3, 4]);
+    std::fs::write(&file, &bytes).unwrap();
+    std::fs::write(vault.path().join("blocked"), "existing data").unwrap();
+    let error = super::save_recording(
+        folder,
+        file.clone(),
+        Some(SpoolEnd { bytes: 4, failure: None }),
+        FORMAT,
+        vault.path(),
+        &path("note.md"),
+        &olivin_vault::AttachmentPlace::Subfolder("blocked".into()),
+    )
+    .unwrap_err();
+    assert!(error.ends_with(&file.display().to_string()), "{error}");
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    assert_eq!(std::fs::read_to_string(vault.path().join("blocked")).unwrap(), "existing data");
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}

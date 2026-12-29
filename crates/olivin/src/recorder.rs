@@ -231,6 +231,35 @@ fn duration_label(duration: Duration) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
+/// Only discard the spool once the vault owns the recording. A failed writer may
+/// still have put recoverable samples on disk without finalizing its WAV header.
+fn save_recording(
+    folder: TempDir,
+    file: PathBuf,
+    end: Option<SpoolEnd>,
+    format: RecordFormat,
+    root: &std::path::Path,
+    note: &VaultPath,
+    place: &olivin_vault::AttachmentPlace,
+) -> Result<(VaultPath, Duration), String> {
+    let save = || {
+        let end = end.ok_or_else(|| "the recording stopped before it was written".to_string())?;
+        if end.bytes == 0 {
+            return Err(end.failure.unwrap_or_else(|| "the microphone sent no samples".to_string()));
+        }
+        let vault = Vault::open(root).map_err(|error| error.to_string())?;
+        let path = vault.import_file(&file, note, place).map_err(|error| error.to_string())?;
+        Ok((path, format.duration(end.bytes)))
+    };
+    save().map_err(|error| {
+        if file.metadata().is_ok_and(|meta| meta.len() <= wav::HEADER as u64) {
+            return error;
+        }
+        let _ = folder.keep();
+        format!("{error}. Recovery file: {}", file.display())
+    })
+}
+
 impl Workspace {
     pub(super) fn recorder_actions(root: Div, cx: &Context<Self>) -> Div {
         root.on_action(cx.listener(|this, _: &Record, _window, cx| this.start_recording(cx)))
@@ -294,15 +323,8 @@ impl Workspace {
             let saved = cx
                 .background_executor()
                 .spawn(async move {
-                    let end =
-                        end.recv().await.map_err(|_| "the recording stopped before it was written".to_string())?;
-                    if end.bytes == 0 {
-                        return Err(end.failure.unwrap_or_else(|| "the microphone sent no samples".to_string()));
-                    }
-                    let vault = Vault::open(root).map_err(|error| error.to_string())?;
-                    let path = vault.import_file(&file, &note, &place).map_err(|error| error.to_string())?;
-                    drop(folder);
-                    Ok((path, format.duration(end.bytes)))
+                    let end = end.recv().await.ok();
+                    save_recording(folder, file, end, format, &root, &note, &place)
                 })
                 .await;
             this.update(cx, |workspace, cx| workspace.recorded(saved, insertion, problem, cx)).ok();
@@ -350,7 +372,12 @@ impl Workspace {
                 };
                 self.report(said, cx);
             }
-            Err(error) => self.report(format!("Recording failed: {error}"), cx),
+            Err(error) => {
+                let reason = problem.map(|cause| format!("{cause}. ")).unwrap_or_default();
+                self.report(format!("Recording failed: {reason}{error}"), cx);
+                cx.notify();
+                return;
+            }
         }
         if let Some(problem) = problem {
             self.report(format!("Recording stopped: {problem}"), cx);
