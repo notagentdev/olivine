@@ -808,11 +808,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<String> {
         let name = web_save::picture_name(address, bytes);
-        let written = self
-            .session
-            .vault()
-            .attachment_path(note, &name, &self.session.config().attachments)
-            .and_then(|path| self.session.vault().write_bytes(&path, bytes).map(|()| path));
+        let vault = self.session.vault();
+        let written = save_picture(vault, note, &name, &self.session.config().attachments, |path| {
+            vault.create_new_bytes(path, bytes)
+        });
         let path = match written {
             Ok(path) => path,
             Err(error) => {
@@ -831,6 +830,28 @@ impl Workspace {
             self.changed(change, cx);
         }
     }
+}
+
+/// Reserve the chosen name when writing, retrying if another writer took it in the meantime.
+fn save_picture(
+    vault: &olivin_vault::Vault,
+    note: &VaultPath,
+    name: &str,
+    place: &olivin_vault::AttachmentPlace,
+    mut create: impl FnMut(&VaultPath) -> Result<(), olivin_vault::VaultError>,
+) -> Result<VaultPath, olivin_vault::VaultError> {
+    for _ in 0..100 {
+        let path = vault.attachment_path(note, name, place)?;
+        match create(&path) {
+            Ok(()) => return Ok(path),
+            Err(olivin_vault::VaultError::AlreadyExists(_)) => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(olivin_vault::VaultError::Io(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "Could not reserve a picture name after 100 attempts",
+    )))
 }
 
 /// The pictures the article shows, so they can be fetched before the note is written.

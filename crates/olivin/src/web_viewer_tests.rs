@@ -2,7 +2,53 @@
 
 use gpui::{AppContext, TestAppContext};
 
-use super::{Download, State, cancel_download_entry, page_download_rows};
+use super::{Download, State, cancel_download_entry, page_download_rows, save_picture};
+
+#[test]
+fn saved_pictures_preserve_existing_files_and_retry_races() {
+    use olivin_core::VaultPath;
+    use olivin_vault::{AttachmentPlace, Vault};
+
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Vault::open(dir.path()).unwrap();
+    let note = VaultPath::new("note.md").unwrap();
+    let place = AttachmentPlace::VaultRoot;
+    std::fs::write(dir.path().join("photo.png"), b"original").unwrap();
+    let mut raced = false;
+    let first = save_picture(&vault, &note, "photo.png", &place, |path| {
+        if !raced {
+            raced = true;
+            vault.create_new_bytes(path, b"other writer").unwrap();
+        }
+        vault.create_new_bytes(path, b"first URL")
+    })
+    .unwrap();
+    let second =
+        save_picture(&vault, &note, "photo.png", &place, |path| vault.create_new_bytes(path, b"second URL")).unwrap();
+    assert_eq!(first.as_str(), "photo 2.png");
+    assert_eq!(second.as_str(), "photo 3.png");
+    assert_eq!(std::fs::read(dir.path().join("photo.png")).unwrap(), b"original");
+    assert_eq!(std::fs::read(dir.path().join("photo 1.png")).unwrap(), b"other writer");
+    assert_eq!(std::fs::read(first.to_fs(dir.path())).unwrap(), b"first URL");
+    assert_eq!(std::fs::read(second.to_fs(dir.path())).unwrap(), b"second URL");
+}
+
+#[test]
+fn saved_pictures_stop_after_repeated_collisions() {
+    use olivin_core::VaultPath;
+    use olivin_vault::{AttachmentPlace, Vault, VaultError};
+
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Vault::open(dir.path()).unwrap();
+    let note = VaultPath::new("note.md").unwrap();
+    let mut attempts = 0;
+    let result = save_picture(&vault, &note, "photo.png", &AttachmentPlace::VaultRoot, |path| {
+        attempts += 1;
+        Err(VaultError::AlreadyExists(path.clone()))
+    });
+    assert!(result.is_err());
+    assert_eq!(attempts, 100);
+}
 
 #[gpui::test]
 fn page_download_status_filters_origin_and_limits_results(cx: &mut TestAppContext) {
