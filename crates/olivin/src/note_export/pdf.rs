@@ -882,7 +882,7 @@ fn pieces(runs: &[Run]) -> Vec<Piece> {
                     pieces.push(Piece::Word { face: run.face, color: run.color, text: std::mem::take(&mut word) });
                 }
                 pieces.push(Piece::Break);
-            } else if character.is_whitespace() {
+            } else if character.is_ascii_whitespace() {
                 if !word.is_empty() {
                     pieces.push(Piece::Word { face: run.face, color: run.color, text: std::mem::take(&mut word) });
                 }
@@ -1111,7 +1111,9 @@ fn win_ansi(character: char) -> Option<u8> {
         '\u{153}' => Some(0x9C),
         '\u{17E}' => Some(0x9E),
         '\u{178}' => Some(0x9F),
-        '\u{A0}'..='\u{FF}' => u8::try_from(u32::from(character)).ok(),
+        // PDF WinAnsi maps 0xA0 to a normal space, losing non-breaking semantics.
+        '\u{A0}' => None,
+        '\u{A1}'..='\u{FF}' => u8::try_from(u32::from(character)).ok(),
         '\u{0}'..='\u{1F}' | '\u{7F}'..='\u{9F}' => Some(0x20),
         _ => None,
     }
@@ -1623,6 +1625,21 @@ mod tests {
                 width <= content_width + 1.0,
                 "the line is {width} points wide, more than the {content_width} points of a page"
             );
+        }
+    }
+
+    #[test]
+    fn unicode_whitespace_and_unshaped_text_are_not_silently_changed() {
+        for (markdown, unsupported) in [
+            ("# Cafe\u{301}", '\u{301}'),
+            ("[wide\u{2003}space](https://example.com)", '\u{2003}'),
+            ("non\u{a0}breaking", '\u{a0}'),
+            ("# 東京", '東'),
+        ] {
+            assert!(matches!(
+                export_markdown(markdown, None, &PdfExportOptions::default()),
+                Err(PdfExportError::UnsupportedCharacter { character }) if character == unsupported
+            ));
         }
     }
 

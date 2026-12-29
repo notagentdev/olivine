@@ -386,6 +386,20 @@ fn undoing_a_page_move_takes_the_links_back(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn undo_does_not_overwrite_an_externally_replaced_pdf_or_move_its_links(cx: &mut TestAppContext) {
+    let (fixture, root, cx) = open_pdf(cx, "[[Paper.pdf#page=2]]", make_pdf(&["one", "two"]));
+    let ws = workspace(cx, &root);
+    let reader = reader(cx, &ws);
+    change(&reader, cx, Change::MovePages { pages: vec![1], to: 0 });
+    assert_eq!(disk(&fixture, "a.md"), "[[Paper.pdf#page=1]]");
+    let replacement = make_pdf(&["external"]);
+    std::fs::write(fixture.root.join("Paper.pdf"), &replacement).expect("another editor replaces the PDF");
+    command(cx, "pdf:undo");
+    assert_eq!(bytes(&fixture), replacement, "the external PDF is preserved");
+    assert_eq!(disk(&fixture, "a.md"), "[[Paper.pdf#page=1]]", "the link is not moved back");
+}
+
+#[gpui::test]
 fn a_note_that_is_not_what_the_change_left_behind_is_named(cx: &mut TestAppContext) {
     let original = make_pdf(&["one", "two"]);
     let (fixture, root, cx) = open_pdf(cx, "[[Paper.pdf#page=2]]", original.clone());

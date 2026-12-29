@@ -569,6 +569,28 @@ fn comparing_shows_the_changes_from_the_older_version_to_the_newer(cx: &mut Test
 }
 
 #[gpui::test]
+fn comparison_keeps_its_versions_when_a_snapshot_arrives_and_the_note_is_removed(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "current"), ("other.md", "other")]);
+    let store = copies(&fixture);
+    seed(&store, "a.md", NOW - 20, "older\n");
+    seed(&store, "a.md", NOW - 10, "newer\n");
+    let (workspace, cx) = launch(cx, &fixture, &["other.md"]);
+    let view = open_recovery(cx, &workspace);
+    click_on(cx, "recovery-note-a.md");
+    click_on(cx, "recovery-compare");
+    let original = compare(cx, &view).expect("the versions were compared");
+
+    seed(&store, "a.md", NOW, "latest\n");
+    fs::remove_file(fixture.root.join("a.md")).unwrap();
+    click_on(cx, &format!("recovery-time-{}", NOW - 20));
+    assert_eq!(compare(cx, &view), Some(original));
+    assert_eq!(cx.read(|app| view.read(app).compare_other_for_test()), Some(NOW - 20));
+    assert_eq!(selected(cx, &view).1.as_deref(), Some("newer\n"));
+    click_on(cx, "recovery-restore");
+    assert_eq!(disk(&fixture, "a.md"), "newer\n");
+}
+
+#[gpui::test]
 fn choosing_another_version_replaces_the_other_side_and_keeps_the_older_first(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "current")]);
     let store = copies(&fixture);

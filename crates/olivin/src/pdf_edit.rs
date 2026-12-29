@@ -672,6 +672,15 @@ impl Workspace {
         if let Err(error) = Document::open(step.bytes.clone(), password.as_deref()) {
             return self.report(format!("{path} is not written: {error:?}"), cx);
         }
+        match self.read_pdf(&path) {
+            Ok(current) if current == shown => {}
+            Ok(_) => {
+                self.pdf.edits.forget(&path);
+                self.reload_file_tabs(&path, cx);
+                return self.report(format!("{path} was changed by another program: nothing is written"), cx);
+            }
+            Err(error) => return self.report(error, cx),
+        }
         if let Err(error) = self.session.vault().write_bytes(&path, &step.bytes) {
             return self.report(format!("Cannot write {path}: {error}"), cx);
         }
