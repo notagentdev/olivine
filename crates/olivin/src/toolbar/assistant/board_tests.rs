@@ -221,6 +221,43 @@ fn the_text_of_the_board_leaves_only_after_consent(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn switching_boards_does_not_add_the_answer_to_either_board(cx: &mut TestAppContext) {
+    let (setup, cx) = opened(
+        cx,
+        &[("a.canvas", BOARD), ("b.canvas", BOARD)],
+        &["b.canvas", "a.canvas"],
+        configured(true),
+        vec![Ok("generated".to_owned())],
+    );
+    ask(cx, &setup.workspace, true);
+    click_on(cx, "assistant-board-send");
+    assert!(state(cx, &setup.workspace).is_some_and(|(_, ready)| ready));
+    click_on(cx, "tab-0-label");
+    click_on(cx, "assistant-board-add");
+    assert_eq!(texts(cx, &setup.workspace), "first idea");
+    click_on(cx, "tab-1-label");
+    assert_eq!(texts(cx, &setup.workspace), "first idea");
+}
+
+#[gpui::test]
+fn removing_the_selected_card_refuses_its_answer(cx: &mut TestAppContext) {
+    let (setup, cx) =
+        opened(cx, &[("board.canvas", BOARD)], &["board.canvas"], configured(true), vec![Ok("generated".to_owned())]);
+    let view = board_view(cx, &setup.workspace);
+    view.update(cx, |board, cx| board.paste_at(Vec2::new(0.0, 440.0), "chosen", cx));
+    repaint(cx);
+    ask(cx, &setup.workspace, false);
+    click_on(cx, "assistant-board-send");
+    assert!(state(cx, &setup.workspace).is_some_and(|(_, ready)| ready));
+    view.update(cx, |board, cx| board.remove_selection(cx));
+    repaint(cx);
+    click_on(cx, "assistant-board-add");
+    let (line, _) = state(cx, &setup.workspace).expect("the dialog remains open");
+    assert!(line.contains("The board changed since the question"), "{line}");
+    assert_eq!(texts(cx, &setup.workspace), "first idea");
+}
+
+#[gpui::test]
 fn a_board_that_changed_takes_the_answer_no_more(cx: &mut TestAppContext) {
     let (setup, cx) = opened(
         cx,
