@@ -4,6 +4,7 @@ mod boxes;
 mod chem;
 #[cfg(test)]
 mod chem_tests;
+mod companion;
 mod envs;
 mod macros;
 mod pass;
@@ -116,6 +117,22 @@ struct Recipe {
     display: bool,
 }
 
+/// The available line width affects only width-sensitive display environments.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct WidthRecipe {
+    recipe: Recipe,
+    width: Option<u32>,
+}
+
+impl WidthRecipe {
+    fn new(source: &str, display: bool, key: RenderKey) -> Self {
+        let marker = format!(r"\textcolor[RGB]{{1,2,{}}}{{", boxes::FLALIGN);
+        let width = f32::from_bits(key.width) / f32::from_bits(key.em);
+        let width = (display && source.contains(&marker) && width.is_finite() && width > 0.).then(|| width.to_bits());
+        Self { recipe: Recipe { source: Arc::from(source), display }, width }
+    }
+}
+
 #[derive(Default)]
 struct Entry {
     formula: Option<Kept<Formula>>,
@@ -124,8 +141,8 @@ struct Entry {
 
 #[derive(Default)]
 pub(crate) struct Cache {
-    entries: [HashMap<Arc<str>, Entry>; 2],
-    wanted: HashMap<Recipe, Vec<RenderKey>>,
+    entries: HashMap<WidthRecipe, Entry>,
+    wanted: HashMap<WidthRecipe, Vec<RenderKey>>,
     running: Option<Arc<()>>,
     version: u64,
     pub scale: f32,
@@ -172,19 +189,16 @@ impl Cache {
     }
 
     pub fn picture(&mut self, source: &str, display: bool, key: RenderKey) -> Option<Kept<Picture>> {
-        let entries = self.entries.get_mut(usize::from(display))?;
-        let source = if let Some((source, entry)) = entries.get_key_value(source) {
+        let recipe = WidthRecipe::new(source, display, key);
+        if let Some(entry) = self.entries.get(&recipe) {
             if let Some(Err(error)) = &entry.formula {
                 return Some(Err(error.clone()));
             }
             if let Some(picture) = entry.pictures.get(&key) {
                 return Some(picture.clone());
             }
-            source.clone()
-        } else {
-            Arc::from(source)
-        };
-        let renders = self.wanted.entry(Recipe { source, display }).or_default();
+        }
+        let renders = self.wanted.entry(recipe).or_default();
         if !renders.contains(&key) {
             renders.push(key);
         }
@@ -193,13 +207,13 @@ impl Cache {
 }
 
 struct Work {
-    recipe: Recipe,
+    recipe: WidthRecipe,
     formula: Option<Kept<Formula>>,
     renders: Vec<RenderKey>,
 }
 
 struct Done {
-    recipe: Recipe,
+    recipe: WidthRecipe,
     formula: Kept<Formula>,
     pictures: Vec<(RenderKey, Kept<Picture>)>,
     #[cfg(test)]
@@ -218,11 +232,7 @@ pub(crate) fn launch(editor: &Editor, view: WeakEntity<Editor>, cx: &App) {
         .wanted
         .iter()
         .map(|(recipe, renders)| Work {
-            formula: cache
-                .entries
-                .get(usize::from(recipe.display))
-                .and_then(|entries| entries.get(&recipe.source))
-                .and_then(|entry| entry.formula.clone()),
+            formula: cache.entries.get(recipe).and_then(|entry| entry.formula.clone()),
             recipe: recipe.clone(),
             renders: renders.clone(),
         })
@@ -249,8 +259,7 @@ pub(crate) fn launch(editor: &Editor, view: WeakEntity<Editor>, cx: &App) {
                     cache.pictures += done.pictures.len();
                 }
                 let Some(wanted) = cache.wanted.get(&done.recipe) else { continue };
-                let Some(entries) = cache.entries.get_mut(usize::from(done.recipe.display)) else { continue };
-                let entry = entries.entry(done.recipe.source).or_default();
+                let entry = cache.entries.entry(done.recipe).or_default();
                 changed |= entry.formula.is_none();
                 entry.formula = Some(done.formula);
                 for (key, picture) in done.pictures.into_iter().filter(|(key, _)| wanted.contains(key)) {
@@ -268,7 +277,9 @@ pub(crate) fn launch(editor: &Editor, view: WeakEntity<Editor>, cx: &App) {
 fn run(work: Work) -> Done {
     #[cfg(test)]
     let was_new = work.formula.is_none();
-    let formula = work.formula.unwrap_or_else(|| typeset(&work.recipe).map(Arc::new).map_err(Arc::from));
+    let formula = work.formula.unwrap_or_else(|| {
+        typeset_at_width(&work.recipe.recipe, work.recipe.width.map(f32::from_bits)).map(Arc::new).map_err(Arc::from)
+    });
     let pictures = match &formula {
         Ok(formula) => work
             .renders
@@ -292,17 +303,22 @@ fn font() -> Result<&'static MathFont, String> {
 }
 
 /// The box tree of a formula, after the operations of [`boxes`].
+#[cfg(test)]
 fn layout(recipe: &Recipe) -> Result<MathBox, String> {
+    layout_at_width(recipe, None)
+}
+
+fn layout_at_width(recipe: &Recipe, width_em: Option<f32>) -> Result<MathBox, String> {
     let font = font()?;
     if let Some(error) = recipe.source.strip_prefix(pass::ERROR) {
         return Err(error.to_owned());
     }
-    let parsed = parse(&recipe.source)?;
+    let parsed = parse(&companion::marked(&recipe.source))?;
     let style = if recipe.display { MathStyle::Display } else { MathStyle::Text };
     // TeX's 10 pt: the distances of environments are given in points.
     let mut layout = latex_rust::layout_with_em_size_pt(&parsed, font, style, &Dim::from_i64(10))
         .map_err(|error| error.to_string())?;
-    boxes::apply(&mut layout, font);
+    boxes::apply(&mut layout, font, width_em);
     Ok(layout)
 }
 
@@ -413,9 +429,14 @@ fn spaced_font_switches(source: &str) -> String {
     out
 }
 
+#[cfg(test)]
 fn typeset(recipe: &Recipe) -> Result<Formula, String> {
+    typeset_at_width(recipe, None)
+}
+
+fn typeset_at_width(recipe: &Recipe, width_em: Option<f32>) -> Result<Formula, String> {
     let font = font()?;
-    let layout = layout(recipe)?;
+    let layout = layout_at_width(recipe, width_em)?;
     let mut formula = measure(&layout, font)?;
     if !formula.rows.is_empty() {
         let (spread, under) = boxes::spread(&layout, ROOM);
@@ -663,9 +684,9 @@ pub(crate) fn drawn(editor: &Editor, offset: usize) -> Option<crate::Drawn> {
         return None;
     }
     let formula = cache.formulas.iter().find(|formula| formula.range.contains(&offset))?;
-    let entry = cache.entries.get(usize::from(formula.display))?.get(&formula.source)?;
-    let Some(Ok(typeset)) = &entry.formula else { return None };
     let key = formula.look?;
+    let entry = cache.entries.get(&WidthRecipe::new(&formula.source, formula.display, key))?;
+    let Some(Ok(typeset)) = &entry.formula else { return None };
     // The size of the text around it, in the pixels of an SVG.
     let em = f32::from_bits(key.em);
     let [b, g, r, a] = key.bgra;
@@ -675,7 +696,7 @@ pub(crate) fn drawn(editor: &Editor, offset: usize) -> Option<crate::Drawn> {
         .tags
         .iter()
         .zip(&typeset.rows)
-        .filter_map(|(tag, row)| match cache.entries.first()?.get(tag)?.formula.as_ref()? {
+        .filter_map(|(tag, row)| match cache.entries.get(&WidthRecipe::new(tag, false, key))?.formula.as_ref()? {
             Ok(tag) => Some((tag.as_ref(), *row)),
             Err(_) => None,
         })
@@ -721,6 +742,26 @@ pub(crate) fn hit_span<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn width_recipe_tracks_only_finite_flalign_widths() {
+        let key = RenderKey {
+            em: 10f32.to_bits(),
+            width: 200f32.to_bits(),
+            above: 0,
+            below: 0,
+            scale: 1f32.to_bits(),
+            bgra: [0; 4],
+            spread: false,
+        };
+        let wider = RenderKey { width: 300f32.to_bits(), ..key };
+        let source = boxes::op(boxes::FLALIGN, "x");
+        assert_eq!(WidthRecipe::new(&source, true, key).width.map(f32::from_bits), Some(20.));
+        assert!(WidthRecipe::new(&source, true, key) != WidthRecipe::new(&source, true, wider));
+        assert!(WidthRecipe::new("x", true, key) == WidthRecipe::new("x", true, wider));
+        assert_eq!(WidthRecipe::new(&source, false, key).width, None);
+        assert_eq!(WidthRecipe::new(&source, true, RenderKey { width: f32::INFINITY.to_bits(), ..key }).width, None);
+    }
 
     #[test]
     fn layout_keeps_width_and_baseline_and_reports_parse_errors() {
@@ -876,8 +917,8 @@ mod tests {
         let bare = name.trim_end_matches('*');
         let lines = r"a &= b \tag{1} \\ c &= d \tag{2}";
         let (arguments, body, numbers) = match bare {
-            "align" | "flalign" | "gather" | "xxalignat" => ("", lines, 2),
-            "alignat" | "xalignat" => ("{2}", lines, 2),
+            "align" | "flalign" | "gather" => ("", lines, 2),
+            "alignat" | "xalignat" | "xxalignat" => ("{2}", lines, 2),
             "eqnarray" => ("", r"a &=& b \tag{1} \\ c &=& d \tag{2}", 2),
             "numcases" | "subnumcases" => ("{f(x)=}", r"1 & x > 0 \tag{1} \\ 0 & x \le 0 \tag{2}", 2),
             "empheq" => (r"[left=\empheqlbrace]{align}", lines, 2),

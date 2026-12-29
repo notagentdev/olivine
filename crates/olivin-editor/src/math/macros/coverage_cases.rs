@@ -51,7 +51,7 @@ fn the_commands_of_more_than_two_arguments_render_with_their_own() {
         (r"\genfrac{(}{)}{0pt}{}{n}{k}", r"\left(\textcolor[RGB]{1,2,16}{\frac{n}{k}}\right)"),
         // The two rows the split fractions stack.
         (r"\splitfrac{a+b}{c+d}", r"\begin{matrix}a+b\\c+d\end{matrix}"),
-        (r"\splitdfrac{\alpha}{\beta}", r"\begin{matrix}\alpha\\\beta\end{matrix}"),
+        (r"\splitdfrac{\alpha}{\beta}", r"\textcolor[RGB]{1,2,20}{\begin{aligned}\alpha\\\beta\end{aligned}}"),
         // The scripts a prescript writes before its base, and the one it leaves empty.
         (r"\prescript{14}{6}{\mathrm{C}}", r"{{}^{14}_{6}\mathrm{C}}"),
         (r"\prescript{}{2}{H}", r"{{}_{2}H}"),
@@ -99,11 +99,8 @@ fn the_shape_the_historical_check_tried_says_nothing_about_arity() {
 }
 
 #[test]
-fn a_name_the_math_font_cannot_draw_is_still_an_error() {
-    // The control: `\textbaht` stays unknown because the math font holds no baht sign, so the pass leaves the
-    // name to the typesetter, which refuses it. Every check above would fail the same way if it lost its mark.
-    let source = resolved(r"\textbaht");
-    assert!(!source.starts_with(pass::ERROR), "the pass knows the name: {source:?}");
-    let reason = renders(r"\textbaht").expect_err("the math font holds no baht sign");
-    assert!(reason.contains("textbaht"), "{reason}");
+fn composite_baht_sign_renders_and_an_unknown_command_still_fails() {
+    assert!(renders(r"\textbaht").is_ok());
+    let reason = renders(r"\textunknowncurrency").unwrap_err();
+    assert!(reason.contains("textunknowncurrency"), "{reason}");
 }

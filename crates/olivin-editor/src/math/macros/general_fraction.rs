@@ -12,9 +12,7 @@
 //! - a delimiter comes from `\left` and `\right`, with `.` on the side that is left empty. The
 //!   delimiters are the ones the typesetter draws: brackets, bars, floor, ceiling, angle brackets,
 //!   braces and arrows. Anything else, such as `\lgroup`, is refused rather than drawn wrong;
-//! - the styles it can draw are the empty one and `0`, the display size a formula between `$$` is
-//!   already laid in. The styles `1` to `3` shrink the fraction, which the typesetter has no switch
-//!   for, so they are refused;
+//! - style `1` uses a matrix cell to select text style; styles `2` and `3` use script cells;
 //! - positive point thicknesses in hundredths of a point are applied to the fraction after layout;
 //!   unsupported units and values outside the marker's range are refused.
 //!
@@ -113,9 +111,9 @@ fn genfrac(after: &str, limit: usize) -> Result<(String, usize), String> {
     let numerator = argument(after, &mut at)?;
     let denominator = argument(after, &mut at)?;
     let thickness = rule(thickness.trim())?;
-    if !matches!(style.trim(), "" | "0") {
+    if !matches!(style.trim(), "" | "0" | "1" | "2" | "3") {
         return Err(format!(
-            "The style {} of \\genfrac is not one this typesetter draws; it draws the empty one and 0",
+            "The style {} of \\genfrac is not one this typesetter draws; it draws the empty one and 0 through 3",
             style.trim()
         ));
     }
@@ -146,6 +144,17 @@ fn genfrac(after: &str, limit: usize) -> Result<(String, usize), String> {
     } else {
         body
     };
+    let tex = match style.trim() {
+        "1" => {
+            crate::math::boxes::op(crate::math::boxes::TEXT_STYLE, &format!("\\begin{{matrix}}{tex}\\end{{matrix}}"))
+        }
+        "2" => crate::math::boxes::script_style(&tex, false),
+        "3" => crate::math::boxes::script_style(&tex, true),
+        _ => tex,
+    };
+    if tex.len() > limit {
+        return Err("MathJax internal buffer size exceeded".into());
+    }
     Ok((tex, at))
 }
 
@@ -212,7 +221,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn script_fraction_styles_cannot_be_lowered_without_changing_metrics() {
+    fn script_fraction_styles_have_different_metrics_from_display() {
         use latex_rust::{MathFont, MathStyle, layout, parse};
 
         let font = MathFont::stix_two_math().expect("math font");
@@ -227,14 +236,6 @@ mod tests {
             assert!(em(&display.width) > em(&small.width));
             assert!(em(&display.height) + em(&display.depth) > em(&small.height) + em(&small.depth));
             assert!(em(&enclosed.width) > em(&small.width));
-        }
-
-        for formula in [
-            r"\genfrac{(}{)}{}{2}{a}{b}",
-            r"\genfrac{(}{)}{}{3}{a}{b}",
-            r"\genfrac{}{}{}{2}{\genfrac{}{}{}{3}{a}{b}}{c}",
-        ] {
-            assert!(error(formula).contains("style"), "{formula}");
         }
     }
 
@@ -275,16 +276,49 @@ mod tests {
     }
 
     #[test]
-    fn a_style_of_the_largest_size_is_drawn_and_one_of_the_smaller_ones_is_refused() {
+    fn genfrac_accepts_numbered_styles_and_rejects_invalid_styles() {
         assert_eq!(done(r"\genfrac{}{}{}{0}{a}{b}"), r"\frac{a}{b}");
         assert_eq!(done(r"\genfrac{}{}{}{ }{a}{b}"), r"\frac{a}{b}");
-        for style in ["1", "2", "3", r"\textstyle"] {
+        assert_eq!(done(r"\genfrac{}{}{}{1}{a}{b}"), r"\textcolor[RGB]{1,2,9}{\begin{matrix}\frac{a}{b}\end{matrix}}");
+        for style in ["4", r"\textstyle"] {
             assert!(error(&format!(r"\genfrac{{}}{{}}{{}}{{{style}}}{{a}}{{b}}")).contains("style"));
         }
-        assert!(
-            error(r"\genfrac{(}{)}{0pt}{2}{n}{k}")
-                .contains("The style 2 of \\genfrac is not one this typesetter draws")
-        );
+        for style in ["2", "3"] {
+            assert!(done(&format!(r"\genfrac{{(}}{{)}}{{0pt}}{{{style}}}{{n}}{{k}}")).contains(r"\substack"));
+        }
+    }
+
+    #[test]
+    fn forced_script_styles_match_direct_backend_layout() {
+        use crate::math::{Recipe, macros::Macros};
+        use latex_rust::{MathFont, MathStyle, layout, parse};
+
+        let font = MathFont::stix_two_math().unwrap();
+        let parsed = parse(r"\frac{a}{b}").unwrap();
+        for (number, style) in [("2", MathStyle::Script), ("3", MathStyle::ScriptScript)] {
+            let input = format!(r"\genfrac{{}}{{}}{{}}{{{number}}}{{a}}{{b}}");
+            let source = Macros::default().expand(&input).unwrap();
+            let actual = crate::math::layout(&Recipe { source: source.into(), display: true }).unwrap();
+            let expected = layout(&parsed, &font, style).unwrap();
+            let em = crate::math::boxes::em;
+            for (a, b) in
+                [(&actual.width, &expected.width), (&actual.height, &expected.height), (&actual.depth, &expected.depth)]
+            {
+                assert!((em(a) - em(b)).abs() < 0.001, "style {number}: {} != {}", em(a), em(b));
+            }
+        }
+    }
+
+    #[test]
+    fn text_style_fraction_renders_with_delimiters_and_rule_variants() {
+        use crate::math::{Recipe, macros::Macros, typeset};
+
+        for thickness in ["", "0pt", "0.5pt"] {
+            let input = format!(r"\genfrac{{(}}{{)}}{{{thickness}}}{{1}}{{a}}{{b}}");
+            let source = Macros::default().expand(&input).unwrap();
+            let formula = typeset(&Recipe { source: source.into(), display: true }).unwrap();
+            assert!(formula.width > 0. && formula.svg.contains("path"), "{input}");
+        }
     }
 
     #[test]

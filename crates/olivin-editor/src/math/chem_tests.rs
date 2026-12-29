@@ -384,6 +384,18 @@ fn charges_arrows_with_text_isotopes_and_bonds() {
 }
 
 #[test]
+fn unicode_reaction_arrows_keep_conditions_and_direction() {
+    for (unicode, ascii) in [("←", "<-"), ("⟵", "<-"), ("↔", "<->"), ("⟷", "<->")] {
+        for labels in ["", "[H2O]", "[H2O][heat]"] {
+            let input = format!("A {unicode}{labels} B");
+            let reference = format!("A {ascii}{labels} B");
+            assert_eq!(chem::ce(&input).unwrap(), chem::ce(&reference).unwrap(), "{input}");
+            typesets(&format!(r"\ce{{{input}}}")).unwrap();
+        }
+    }
+}
+
+#[test]
 fn ce_inside_tex_inside_ce_is_turned_too() {
     let tex = chem::expand(r"\ce{Zn^2+ <=>[+ 2OH-] $\underset{\text{x}}{\ce{Zn(OH)2 v}}$}").unwrap();
     assert!(!tex.contains("\\ce"), "{tex}");

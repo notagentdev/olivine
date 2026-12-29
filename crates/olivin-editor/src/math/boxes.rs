@@ -25,6 +25,41 @@ pub(crate) const FIRST_ROW: u8 = 13;
 pub(crate) const VANISH: u8 = 14;
 /// A fraction whose own rule is invisible, without changing its layout.
 pub(crate) const NO_FRACTION_RULE: u8 = 16;
+/// Extract a marked substack cell laid out in a forced script style.
+pub(crate) const SCRIPT_STYLE: u8 = 17;
+/// Remove the backend's inter-pair gaps in an alignat environment.
+pub(crate) const ALIGNAT: u8 = 18;
+/// As ALIGNAT, for the aligned backend's additional leading strut.
+pub(crate) const ALIGNEDAT: u8 = 19;
+/// Center the display-style rows of a split fraction.
+pub(crate) const DISPLAY_STACK: u8 = 20;
+/// Distribute extra line width between alignment pairs in a full-width display.
+pub(crate) const FLALIGN: u8 = 21;
+
+/// Force script or scriptscript layout independently of the surrounding style.
+pub(crate) fn script_style(body: &str, scriptscript: bool) -> String {
+    let marked = format!("\\textcolor[RGB]{{1,5,1}}{{{body}}}");
+    let cell = if scriptscript { format!("{{}}^{{{marked}}}") } else { marked };
+    op(SCRIPT_STYLE, &format!("\\substack{{{cell}}}"))
+}
+
+fn take_script(node: &mut MathBox) -> Option<MathBox> {
+    if matches!(&node.content, BoxContent::Color(color, _) if color.r == 1 && color.g == 5 && color.b == 1)
+        && let BoxContent::Color(_, inner) = &mut node.content
+    {
+        let mut result = std::mem::replace(inner.as_mut(), MathBox::empty());
+        result.shift = Dim::zero();
+        return Some(result);
+    }
+    match &mut node.content {
+        BoxContent::HList(kids) | BoxContent::VList(kids) | BoxContent::Overlap(kids) => {
+            kids.iter_mut().find_map(take_script)
+        }
+        BoxContent::Color(_, inner) | BoxContent::BackColor(_, inner) => take_script(inner),
+        BoxContent::Frame { inner, .. } => take_script(inner),
+        _ => None,
+    }
+}
 
 /// The colour of the line marker of [`super::pass::MARKER`].
 pub(crate) const MARKER: Color = Color::rgb(1, 2, 3);
@@ -125,7 +160,12 @@ fn dim(value: f32) -> Dim {
 /// The operation of a marking colour, and its parameter.
 fn operation(colour: &Color) -> Option<(u8, u8)> {
     let [r, g, b] = [colour.r, colour.g, colour.b];
-    (r == 1 && ((g == 2 && b != 3) || g == RAISE || (g == FRACTION_RULE && b != 0))).then_some((g, b))
+    (r == 1
+        && ((g == 2 && b != 3)
+            || g == RAISE
+            || (g == super::companion::MARK && (1..=12).contains(&b))
+            || (g == FRACTION_RULE && b != 0)))
+        .then_some((g, b))
 }
 
 /// Width, height and depth of `node` from its children again, after one of them changed.
@@ -218,6 +258,74 @@ fn jot(list: &mut MathBox) {
         }
     }
     refit(list);
+}
+
+/// Only the backend's pair separators participate in justification. The widest
+/// row, including its equation number, sets the spare space for every row.
+fn pair_gaps(node: &mut MathBox, aligned: bool, available: Option<f32>) {
+    let Some(list) = first_vlist(node) else { return };
+    let extra = available.map(|width| (width - em(&list.width)).max(0.));
+    if let BoxContent::VList(rows) = &mut list.content {
+        for row in rows {
+            let BoxContent::HList(parts) = &mut row.content else { continue };
+            // Numbered align rows wrap the actual row and its number in a three-part list.
+            let body = if !aligned
+                && parts.len() == 3
+                && matches!(parts.get(1).map(|p| &p.content), Some(BoxContent::Kern(_)))
+            {
+                parts.first_mut()
+            } else {
+                None
+            };
+            if let Some(body) = body {
+                set_row_gaps(body, 0, extra);
+                refit(row);
+            } else {
+                set_row_gaps(row, usize::from(aligned), extra);
+            }
+        }
+        refit(list);
+    }
+    refit_to_vlist(node);
+}
+
+fn set_row_gaps(row: &mut MathBox, offset: usize, extra: Option<f32>) {
+    let BoxContent::HList(parts) = &mut row.content else { return };
+    let separators = parts.iter_mut().skip(offset + 2).step_by(3);
+    let count = separators.len();
+    if count == 0 {
+        return;
+    }
+    for part in separators {
+        if matches!(part.content, BoxContent::Kern(_)) {
+            let width = extra.map_or(0., |space| em(&part.width) + space / count as f32);
+            *part = MathBox::kern(dim(width));
+        }
+    }
+    refit(row);
+}
+
+/// The aligned backend gives its single column right alignment; center its padded cells instead.
+fn center_display_stack(node: &mut MathBox) {
+    let Some(list) = first_vlist(node) else { return };
+    if let BoxContent::VList(rows) = &mut list.content {
+        for row in rows {
+            let BoxContent::HList(parts) = &mut row.content else { continue };
+            let Some(cell) = parts.get_mut(1) else { continue };
+            let BoxContent::HList(padded) = &mut cell.content else { continue };
+            if padded.len() != 2 || !matches!(padded.first().map(|part| &part.content), Some(BoxContent::Kern(_))) {
+                continue;
+            }
+            let Some(first) = padded.first_mut() else { continue };
+            let half = first.width.clone() / Dim::from_i64(2);
+            first.width = half.clone();
+            padded.push(MathBox::kern(half));
+            refit(cell);
+            refit(row);
+        }
+        refit(list);
+    }
+    refit_to_vlist(node);
 }
 
 /// The ink of a glyph box, in em: left, bottom, right, top.
@@ -317,16 +425,16 @@ fn resize_fraction_rule(node: &mut MathBox, height: f32) -> bool {
 }
 
 /// Does the marked operations in `node`; true when its size may have changed.
-pub(crate) fn apply(node: &mut MathBox, font: &MathFont) -> bool {
+pub(crate) fn apply(node: &mut MathBox, font: &MathFont, available: Option<f32>) -> bool {
     let mut changed = false;
     match &mut node.content {
         BoxContent::HList(kids) | BoxContent::VList(kids) | BoxContent::Overlap(kids) => {
             for kid in kids {
-                changed |= apply(kid, font);
+                changed |= apply(kid, font, available);
             }
         }
-        BoxContent::Color(_, inner) | BoxContent::BackColor(_, inner) => changed |= apply(inner, font),
-        BoxContent::Frame { inner, .. } => changed |= apply(inner, font),
+        BoxContent::Color(_, inner) | BoxContent::BackColor(_, inner) => changed |= apply(inner, font, available),
+        BoxContent::Frame { inner, .. } => changed |= apply(inner, font, available),
         _ => {}
     }
     if changed {
@@ -337,6 +445,7 @@ pub(crate) fn apply(node: &mut MathBox, font: &MathFont) -> bool {
     let mut inner = std::mem::replace(inner.as_mut(), MathBox::empty());
     let outer = em(&node.shift);
     let mut result = match (kind, code) {
+        (super::companion::MARK, id) => super::companion::draw(id, inner),
         (FRACTION_RULE, amount) => {
             resize_fraction_rule(&mut inner, f32::from(amount) / 1000.);
             inner
@@ -379,6 +488,19 @@ pub(crate) fn apply(node: &mut MathBox, font: &MathFont) -> bool {
         }
         (_, DASH) => {
             dash(&mut inner, font);
+            inner
+        }
+        (_, SCRIPT_STYLE) => take_script(&mut inner).unwrap_or(inner),
+        (_, DISPLAY_STACK) => {
+            center_display_stack(&mut inner);
+            inner
+        }
+        (_, ALIGNAT | ALIGNEDAT | FLALIGN) => {
+            if code != FLALIGN {
+                pair_gaps(&mut inner, code == ALIGNEDAT, None);
+            } else if let Some(width) = available.filter(|w| w.is_finite() && *w > 0.) {
+                pair_gaps(&mut inner, false, Some(width));
+            }
             inner
         }
         (_, TEXT_STYLE) => {

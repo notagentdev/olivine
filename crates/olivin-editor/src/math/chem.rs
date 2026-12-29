@@ -175,7 +175,7 @@ static REGEXES: LazyLock<Result<HashMap<&'static str, Regex>, String>> = LazyLoc
         ("pm-operator", r"^(?:\\pm|\$\\pm\$|\+-|\+/-)".into()),
         ("operator", r"^(?:\+|(?:[\-=<>]|<<|>>|\\approx|\$\\approx\$)(?=\s|$|-?[0-9]))".into()),
         ("arrowUpDown", r"^(?:v|\(v\)|\^|\(\^\))(?=$|[\s,;\)\]\}])".into()),
-        ("->", r"^(?:<->|<-->|->|<-|<=>>|<<=>|<=>|[\x{2192}\x{27F6}\x{21CC}])".into()),
+        ("->", r"^(?:<->|<-->|->|<-|<=>>|<<=>|<=>|[\x{2190}\x{2192}\x{2194}\x{27F5}\x{27F6}\x{27F7}\x{21CC}])".into()),
         ("CMT", r"^[CMT](?=\[)".into()),
         ("1st-level escape", r"^(&|\\\\|\\hline)\s*".into()),
         ("\\,", r"^(?:\\[, ;:])".into()),
@@ -1464,8 +1464,8 @@ fn small_frac(top: &str, bottom: &str) -> String {
 fn arrow_kind(arrow: &str) -> Res<Arrow> {
     Ok(match arrow {
         "->" | "\u{2192}" | "\u{27F6}" => Arrow::Right,
-        "<-" => Arrow::Left,
-        "<->" => Arrow::Both,
+        "<-" | "\u{2190}" | "\u{27F5}" => Arrow::Left,
+        "<->" | "\u{2194}" | "\u{27F7}" => Arrow::Both,
         "<-->" => Arrow::LeftRight,
         "<=>" | "\u{21CC}" => Arrow::Equilibrium,
         "<=>>" => Arrow::RightLies,

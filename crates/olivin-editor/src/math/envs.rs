@@ -3,7 +3,7 @@
 //! `multline`, `equation`, `split`, and `\substack` for script size. What it has no command for is done by the
 //! operations of [`boxes`].
 
-use super::boxes::{self, Arrow, JOT, LAST_BASELINE, op, raise};
+use super::boxes::{self, ALIGNAT, ALIGNEDAT, Arrow, JOT, LAST_BASELINE, op, raise};
 use super::pass::{environment_at, environment_end, environment_token, group_after, rows, text_tex};
 
 /// `source` with every environment written in those of the typesetter. An environment it does not know, or one
@@ -346,11 +346,13 @@ fn translate(name: &str, body: &str) -> String {
         None => (name, false),
     };
     match bare {
-        "align" | "flalign" => op(JOT, &env("align", &relations(body))),
-        "alignat" | "xalignat" | "xxalignat" => op(JOT, &env("align", &relations(argument(body).1))),
+        "align" => op(JOT, &env("align", &relations(body))),
+        "flalign" => op(JOT, &op(boxes::FLALIGN, &env("align", &relations(body)))),
+        "alignat" => op(JOT, &op(ALIGNAT, &env("align", &relations(argument(body).1)))),
+        "xalignat" | "xxalignat" => op(JOT, &env("align", &relations(argument(body).1))),
         "eqnarray" => op(JOT, &array("rcl", body)),
         "aligned" => env("aligned", optional(body).1),
-        "alignedat" => env("aligned", argument(optional(body).1).1),
+        "alignedat" => op(ALIGNEDAT, &env("aligned", argument(optional(body).1).1)),
         "gather" => op(JOT, &env("gather", body)),
         "gathered" | "lgathered" | "rgathered" => {
             let rest = optional(body).1;
@@ -713,6 +715,74 @@ mod tests {
             assert!(a.1 < c.1 && c.1 < d.1 && e.1 < f.1 && f.1 < g.1 && g.1 < h.1, "{env}: {glyphs:?}");
             assert!(x.3 < y.3 && y.3 < z.3, "{env}: {glyphs:?}");
         }
+    }
+
+    #[test]
+    fn flalign_fills_available_width_but_align_remains_natural() {
+        use latex_rust::{BoxContent, MathBox};
+        use std::sync::Arc;
+
+        fn glyph_x(node: &MathBox, x: f32, target: char) -> Option<f32> {
+            let em = super::super::boxes::em;
+            match &node.content {
+                BoxContent::Glyph { ch, .. } if *ch == target => Some(x),
+                BoxContent::HList(kids) => {
+                    let mut at = x;
+                    for kid in kids {
+                        if let Some(found) = glyph_x(kid, at, target) {
+                            return Some(found);
+                        }
+                        at += em(&kid.width);
+                    }
+                    None
+                }
+                BoxContent::VList(kids) | BoxContent::Overlap(kids) => {
+                    kids.iter().find_map(|kid| glyph_x(kid, x, target))
+                }
+                BoxContent::Color(_, inner) | BoxContent::BackColor(_, inner) => glyph_x(inner, x, target),
+                BoxContent::Frame { inner, .. } => glyph_x(inner, x, target),
+                _ => None,
+            }
+        }
+
+        let layout = |env: &str, width| {
+            let text = format!(
+                r"$$
+\begin{{{env}}} 7 &= b & 9 &= d \\ e &= f & g &= h \end{{{env}}}
+$$"
+            );
+            let resolved = super::super::pass::run(&olivin_markdown::syntax(&text), &text);
+            let recipe = super::super::Recipe { source: Arc::clone(&resolved.first().unwrap().source), display: true };
+            super::super::layout_at_width(&recipe, Some(width)).unwrap()
+        };
+        let em = super::super::boxes::em;
+        for env in ["flalign*", "flalign"] {
+            let narrow = layout(env, 30.);
+            let wide = layout(env, 50.);
+            assert!((em(&narrow.width) - 30.).abs() < 0.1, "{env}: {}", em(&narrow.width));
+            assert!((em(&wide.width) - 50.).abs() < 0.1, "{env}: {}", em(&wide.width));
+            assert!(glyph_x(&wide, 0., '9').unwrap() > glyph_x(&narrow, 0., '9').unwrap() + 10., "{env}");
+            assert!((glyph_x(&wide, 0., '7').unwrap() - glyph_x(&narrow, 0., '7').unwrap()).abs() < 0.1, "{env}");
+        }
+        let narrow = layout("align*", 30.);
+        let wide = layout("align*", 50.);
+        assert!((em(&narrow.width) - em(&wide.width)).abs() < 0.1);
+        assert!((glyph_x(&narrow, 0., '9').unwrap() - glyph_x(&wide, 0., '9').unwrap()).abs() < 0.1);
+    }
+
+    #[test]
+    fn alignat_removes_pair_gaps_in_multiple_rows() {
+        use std::sync::Arc;
+        let width = |environment: &str, argument: &str| {
+            let text = format!(
+                r"$$\begin{{{environment}}}{argument} a &= b & c &= d \\ e &= f & g &= h \end{{{environment}}}$$"
+            );
+            let resolved = super::super::pass::run(&olivin_markdown::syntax(&text), &text);
+            let recipe = super::super::Recipe { source: Arc::clone(&resolved.first().unwrap().source), display: true };
+            super::super::boxes::em(&super::super::layout(&recipe).unwrap().width)
+        };
+        assert!(width("align", "") > width("alignat", "{2}") + 0.5);
+        assert!(width("aligned", "") > width("alignedat", "{2}") + 0.5);
     }
 
     #[test]

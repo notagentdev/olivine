@@ -7,10 +7,8 @@
 //! formula it is written in, before or after its use, and not beyond that formula.
 //!
 //! `\splitfrac` and `\splitdfrac` stack their two parts on top of each other without the line of a
-//! fraction. The typesetter draws no fraction without a rule, so each one becomes the two centered
-//! rows of a one-column matrix, which is the same stack written in plain TeX. The typesetter sets
-//! the rows of a matrix in text size and `\splitdfrac` asks for display size, so the two commands
-//! draw the same; the space between their two rows is TeX's between the lines of a matrix.
+//! fraction. A matrix lays out the rows of `\splitfrac` in text style; an aligned environment
+//! lays out those of `\splitdfrac` in display style, with its rows centered after layout.
 //!
 //! `\prescript{sup}{sub}{base}` writes its two scripts on the left of its base, which plain TeX has no
 //! command for: an empty group carries the scripts, the base follows it, and the whole of it is one
@@ -49,9 +47,7 @@ const ARROWS: &[(&str, &str)] = &[
 /// The sizes `\abs[\Big]{x}` may ask for; each one also has the `\Bigl` and `\Bigr` forms.
 const SIZES: &[&str] = &["big", "Big", "bigg", "Bigg"];
 
-/// The commands that stack their two arguments without a line between them. `\splitdfrac` asks for
-/// the largest size and `\splitfrac` for the size around it; the typesetter draws both rows at text
-/// size, so the two are the same here.
+/// The commands that stack their two arguments without a line between them.
 const STACKS: &[&str] = &["splitdfrac", "splitfrac"];
 
 /// The command that writes scripts on the left of its base.
@@ -221,11 +217,18 @@ fn stack(name: &str, after: &str, limit: usize) -> Result<Done, String> {
     let (above, used) = super::argument(after).ok_or_else(|| missing(name))?;
     let (below, rest) = super::argument(after.get(used..).unwrap_or_default()).ok_or_else(|| missing(name))?;
     let mut tex = String::new();
-    push(&mut tex, "\\begin{matrix}", limit)?;
+    let environment = if name == "splitdfrac" { "aligned" } else { "matrix" };
+    push(&mut tex, &format!("\\begin{{{environment}}}"), limit)?;
     push(&mut tex, above.trim(), limit)?;
     push(&mut tex, "\\\\", limit)?;
     push(&mut tex, below.trim(), limit)?;
-    push(&mut tex, "\\end{matrix}", limit)?;
+    push(&mut tex, &format!("\\end{{{environment}}}"), limit)?;
+    if name == "splitdfrac" {
+        tex = crate::math::boxes::op(crate::math::boxes::DISPLAY_STACK, &tex);
+        if tex.len() > limit {
+            return Err("MathJax internal buffer size exceeded".into());
+        }
+    }
     Ok(Done { tex, used: used + rest, rescan: true })
 }
 
@@ -525,7 +528,7 @@ mod tests {
     #[test]
     fn a_split_fraction_is_two_rows_of_a_matrix() {
         assert_eq!(done(r"\splitfrac{a+b}{c+d}"), r"\begin{matrix}a+b\\c+d\end{matrix}");
-        assert_eq!(done(r"\splitdfrac{ x }{ y }"), r"\begin{matrix}x\\y\end{matrix}");
+        assert_eq!(done(r"\splitdfrac{ x }{ y }"), r"\textcolor[RGB]{1,2,20}{\begin{aligned}x\\y\end{aligned}}");
         assert_eq!(done(r"a\splitfrac{b}{c}d"), r"a\begin{matrix}b\\c\end{matrix}d");
     }
 
@@ -636,7 +639,8 @@ mod rendering {
             let note = format!("$$\n{command}\n$$");
             let formulas = pass::run(&olivin_markdown::syntax(&note), &note);
             let Some(formula) = formulas.first() else { panic!("{command} was not read as a formula") };
-            assert!(formula.source.contains(r"\begin{matrix}"), "{command} gave {:?}", formula.source);
+            let environment = if command.contains("splitdfrac") { r"\begin{aligned}" } else { r"\begin{matrix}" };
+            assert!(formula.source.contains(environment), "{command} gave {:?}", formula.source);
             let drawn = typeset(&Recipe { source: formula.source.clone(), display: true })
                 .unwrap_or_else(|error| panic!("{command} failed: {error}"));
             assert!(drawn.width > 0. && drawn.svg.contains("path"), "{command}");
@@ -645,6 +649,18 @@ mod rendering {
             let plain = typeset(&Recipe { source: "a+b".into(), display: true }).unwrap();
             assert!(height > plain.above + plain.below, "{command} is {height} tall");
         }
+    }
+
+    #[test]
+    fn splitdfrac_uses_display_style_for_nested_sums() {
+        let render = |name| {
+            let source = Macros::default().expand(&format!(r"\{name}{{\sum_{{i=1}}^n i}}{{x}}")).unwrap();
+            typeset(&Recipe { source: source.into(), display: true }).unwrap()
+        };
+        let text = render("splitfrac");
+        let display = render("splitdfrac");
+        assert!(display.above + display.below > text.above + text.below);
+        assert!(display.svg.contains("path"));
     }
 
     #[test]
