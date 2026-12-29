@@ -16,6 +16,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.base_event_with_writer(id, event, window, cx, |workspace, path, old, text, cx| {
+            workspace.write_tab(path, Some(old), text, cx)
+        });
+    }
+
+    pub(super) fn base_event_with_writer(
+        &mut self,
+        id: EntityId,
+        event: &BaseViewEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        write: impl FnOnce(&Self, &VaultPath, &str, &str, &Context<Self>) -> Result<TabWrite, String>,
+    ) {
         let Some(index) = self.base_index(id) else { return };
         let Some(host) = self.tabs.get(index).and_then(Tab::path) else { return };
         match event {
@@ -36,7 +49,7 @@ impl Workspace {
             }
             BaseViewEvent::OpenUrl(url) => self.open_note_url(url, window, cx),
             BaseViewEvent::SetProperty { path, key, value } => {
-                self.set_base_property(id, path, key, value.as_ref(), cx)
+                self.set_base_property(id, path, key, value.as_ref(), cx, write)
             }
             BaseViewEvent::MoveFile { path, folder } => self.move_base_file(id, path, folder.as_ref(), cx),
             BaseViewEvent::NewNote { properties, place } => {
@@ -152,6 +165,7 @@ impl Workspace {
         key: &str,
         value: Option<&PropertyValue>,
         cx: &mut Context<Self>,
+        write: impl FnOnce(&Self, &VaultPath, &str, &str, &Context<Self>) -> Result<TabWrite, String>,
     ) {
         if path.kind() != FileKind::Note {
             return;
@@ -177,7 +191,7 @@ impl Workspace {
             Err(error) => return self.report(format!("{path}: {error}"), cx),
         };
         let Some(text) = edit(&old).and_then(|edit| edit.apply(&old)) else { return };
-        let result = match self.write_tab(path, Some(&old), &text, cx) {
+        let result = match write(self, path, &old, &text, cx) {
             Ok(result) => result,
             Err(error) => return self.report(format!("cannot save {path}: {error}"), cx),
         };

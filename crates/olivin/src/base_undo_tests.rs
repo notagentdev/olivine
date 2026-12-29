@@ -79,6 +79,63 @@ fn a_file_changed_since_is_named_and_left_alone(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_failed_row_write_keeps_previous_undo_and_file_bytes(cx: &mut TestAppContext) {
+    let (a, b) = ("---\nn: 1\n---\n", "---\nn: 2\n---\n");
+    let fixture = Fixture::new(&[("R.base", BASE), ("A.md", a), ("B.md", b)]);
+    let (ws, cx) = open(cx, &fixture);
+    emit(&ws, cx, vec![set("A.md", 10.)]);
+    let changed = disk(&fixture, "A.md");
+    assert!(changed.contains("n: 10"));
+    let id = view(&ws, cx).entity_id();
+    let event = set("B.md", 20.);
+    let mut attempted = false;
+    ws.update_in(cx, |ws, window, cx| {
+        ws.base_event_with_writer(id, &event, window, cx, |_, path, old, text, _| {
+            attempted = true;
+            assert_eq!(path.as_str(), "B.md");
+            assert_eq!(old, b);
+            assert!(text.contains("n: 20"));
+            Err("injected write failure".into())
+        });
+    });
+    assert!(attempted);
+    repaint(cx);
+    assert_eq!(disk(&fixture, "B.md"), b);
+    fs::write(fixture.root.join("B.md"), "external").unwrap();
+    press(&ws, cx, "secondary-z");
+    assert_eq!(disk(&fixture, "A.md"), a);
+    assert_eq!(disk(&fixture, "B.md"), "external");
+    press(&ws, cx, "secondary-shift-z");
+    assert_eq!(disk(&fixture, "A.md"), changed);
+    assert_eq!(disk(&fixture, "B.md"), "external");
+}
+
+#[gpui::test]
+fn an_unreadable_row_keeps_the_previous_undo_and_no_phantom_step(cx: &mut TestAppContext) {
+    let (a, b) = ("---\nn: 1\n---\n", "---\nn: 2\n---\n");
+    let fixture = Fixture::new(&[("R.base", BASE), ("A.md", a), ("B.md", b)]);
+    let (ws, cx) = open(cx, &fixture);
+    emit(&ws, cx, vec![set("A.md", 10.)]);
+    let changed = disk(&fixture, "A.md");
+    assert!(changed.contains("n: 10"));
+
+    // A directory cannot be read as a note, even when the tests run as root.
+    let b_path = fixture.root.join("B.md");
+    fs::remove_file(&b_path).unwrap();
+    fs::create_dir(&b_path).unwrap();
+    emit(&ws, cx, vec![set("B.md", 20.)]);
+    fs::remove_dir(&b_path).unwrap();
+    fs::write(&b_path, "external").unwrap();
+
+    press(&ws, cx, "secondary-z");
+    assert_eq!(disk(&fixture, "A.md"), a);
+    assert_eq!(disk(&fixture, "B.md"), "external");
+    press(&ws, cx, "secondary-shift-z");
+    assert_eq!(disk(&fixture, "A.md"), changed);
+    assert_eq!(disk(&fixture, "B.md"), "external");
+}
+
+#[gpui::test]
 fn a_note_made_a_file_moved_and_a_view_changed_are_undone_in_turn(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("R.base", BASE), ("A.md", "a"), ("Sub/keep.md", "k")]);
     let (ws, cx) = open(cx, &fixture);
