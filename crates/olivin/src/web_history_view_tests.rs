@@ -9,7 +9,7 @@ fn at(year: i32, month: u32, day: u32) -> i64 {
 }
 
 fn page(title: &str, address: &str, at: i64) -> Page {
-    Page { title: title.to_owned(), address: address.to_owned(), at }
+    Page { id: 0, title: title.to_owned(), address: address.to_owned(), at }
 }
 
 fn days(rows: &[Row]) -> Vec<String> {

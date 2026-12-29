@@ -9,7 +9,7 @@ fn at(year: i32, month: u32, day: u32) -> i64 {
 }
 
 fn page(title: &str, address: &str, at: i64) -> Page {
-    Page { title: title.to_owned(), address: address.to_owned(), at }
+    Page { id: 0, title: title.to_owned(), address: address.to_owned(), at }
 }
 
 #[test]
@@ -19,16 +19,20 @@ fn the_newest_visit_comes_first() {
     history.record("Two", "https://two.test/", at(2025, 3, 5));
     assert_eq!(
         history.pages(),
-        [page("Two", "https://two.test/", at(2025, 3, 5)), page("One", "https://one.test/", at(2025, 3, 4)),]
+        [
+            Page { id: 2, ..page("Two", "https://two.test/", at(2025, 3, 5)) },
+            Page { id: 1, ..page("One", "https://one.test/", at(2025, 3, 4)) },
+        ]
     );
 }
 
 #[test]
 fn the_same_page_twice_is_one_row() {
     let mut history = History::in_memory();
-    history.record("First", "https://test/", at(2025, 3, 4));
-    history.record("Second", "https://test/", at(2025, 3, 5));
-    assert_eq!(history.pages(), [page("Second", "https://test/", at(2025, 3, 5))]);
+    let first = history.record("First", "https://test/", at(2025, 3, 4)).unwrap();
+    let second = history.record("Second", "https://test/", at(2025, 3, 5)).unwrap();
+    assert!(!history.title(first, "Stale"));
+    assert_eq!(history.pages(), [Page { id: second, ..page("Second", "https://test/", at(2025, 3, 5)) }]);
 }
 
 #[test]
@@ -55,11 +59,35 @@ fn a_visit_is_found_by_its_title_or_its_address() {
 fn a_visit_is_forgotten_one_by_one() {
     let mut history = History::in_memory();
     let first = at(2025, 3, 4);
-    history.record("One", "https://one.test/", first);
+    let id = history.record("One", "https://one.test/", first).unwrap();
     history.record("Two", "https://two.test/", at(2025, 3, 5));
-    assert!(history.remove("https://one.test/", first));
-    assert!(!history.remove("https://one.test/", first));
-    assert_eq!(history.pages(), [page("Two", "https://two.test/", at(2025, 3, 5))]);
+    assert!(history.remove(id));
+    assert!(!history.remove(id));
+    assert_eq!(history.pages(), [Page { id: 2, ..page("Two", "https://two.test/", at(2025, 3, 5)) }]);
+}
+
+#[test]
+fn deleted_visit_cannot_rename_a_same_second_revisit() {
+    let mut history = History::in_memory();
+    let old = history.record("Old", "https://test/", 10).unwrap();
+    assert!(history.remove(old));
+    let new = history.record("New", "https://test/", 10).unwrap();
+    assert_ne!(old, new);
+    assert!(!history.title(old, "Late"));
+    assert_eq!(history.pages()[0].title, "New");
+    history.clear();
+    assert!(!history.title(new, "Later"));
+}
+
+#[test]
+fn title_updates_only_the_visit_of_its_tab() {
+    let mut history = History::in_memory();
+    let first = history.record("First", "https://test/", 10).unwrap();
+    history.record("In between", "https://other.test/", 10);
+    let second = history.record("Second", "https://test/", 10).unwrap();
+    assert!(history.title(first, "First updated"));
+    assert_eq!(history.pages().iter().find(|page| page.id == first).unwrap().title, "First updated");
+    assert_eq!(history.pages().iter().find(|page| page.id == second).unwrap().title, "Second");
 }
 
 #[test]
@@ -99,7 +127,10 @@ fn the_file_holds_the_visits() {
     history.record("Two", "https://two.test/", at(2025, 3, 5));
     write(history.pages(), &history.file().unwrap());
     let read_back = History::in_app_data(Some(folder.path()), true);
-    assert_eq!(read_back.pages(), history.pages());
+    assert_eq!(
+        read_back.pages().iter().map(|page| (&page.title, &page.address, page.at)).collect::<Vec<_>>(),
+        history.pages().iter().map(|page| (&page.title, &page.address, page.at)).collect::<Vec<_>>()
+    );
 
     let mut read_back = read_back;
     read_back.record("Three", "https://three.test/", at(2025, 3, 6));
@@ -158,7 +189,8 @@ fn of_two_fast_changes_the_file_holds_the_last() {
     let mut history = History::in_app_data(Some(folder.path()), true);
     history.record("", "https://test/", at(2025, 3, 4));
     let first = snapshot(&mut history).unwrap();
-    history.record("Title", "https://test/", at(2025, 3, 4));
+    let id = history.pages()[0].id;
+    assert!(history.title(id, "Title"));
     let last = snapshot(&mut history).unwrap();
     last.write();
     first.write();

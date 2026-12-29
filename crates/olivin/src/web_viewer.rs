@@ -573,12 +573,19 @@ impl Workspace {
 
     /// Keeps the page `page` shows now, when the history is kept.
     pub(super) fn record_web_visit(&mut self, page: &Entity<WebView>, cx: &mut Context<Self>) {
-        if !self.history_kept() {
-            return;
-        }
         let address = page.read(cx).address().to_owned();
-        let title = self.web_tab_title(page);
-        let snapshot = web_history::record(cx, &title, &address, web_history::now());
+        let (visit, snapshot) =
+            if self.history_kept() { web_history::record(cx, "", &address, web_history::now()) } else { (None, None) };
+        if let Some(web) = self.web_tab(page) {
+            web.visit = visit;
+        }
+        self.write_history(snapshot, cx);
+        self.refresh_web_history_rows(cx);
+    }
+
+    pub(super) fn update_web_visit_title(&mut self, page: &Entity<WebView>, title: &str, cx: &mut Context<Self>) {
+        let Some(id) = self.web_tab(page).and_then(|web| web.visit) else { return };
+        let snapshot = web_history::title(cx, id, title);
         self.write_history(snapshot, cx);
         self.refresh_web_history_rows(cx);
     }
@@ -587,16 +594,6 @@ impl Workspace {
     fn write_history(&self, snapshot: Option<web_history::Snapshot>, cx: &mut Context<Self>) {
         let Some(snapshot) = snapshot else { return };
         cx.background_executor().spawn(async move { snapshot.write() }).detach();
-    }
-
-    fn web_tab_title(&self, page: &Entity<WebView>) -> String {
-        self.tabs
-            .iter()
-            .find_map(|tab| match &tab.kind {
-                TabKind::Web(web) if &web.page == page => web.title().map(str::to_owned),
-                _ => None,
-            })
-            .unwrap_or_default()
     }
 
     /// Forgets every page when the app ends, as the setting says.
@@ -641,7 +638,7 @@ impl Workspace {
                 self.show_web(&address, window, cx);
             }
             HistoryEvent::Remove(page) => {
-                let snapshot = web_history::remove(cx, &page.address, page.at);
+                let snapshot = web_history::remove(cx, page.id);
                 self.write_history(snapshot, cx);
                 self.refresh_web_history_rows(cx);
             }

@@ -34,6 +34,7 @@ pub(super) struct WebTab {
     pub(super) page: Entity<WebView>,
     pub(super) input: Entity<Editor>,
     title: Option<String>,
+    pub(super) visit: Option<u64>,
     /// The refs of the agent API's snapshots of this page.
     pub(super) refs: RefMap,
     /// The article of the page, when the reader view shows it instead of the page.
@@ -67,7 +68,7 @@ impl WebTab {
         let address = page.read(cx).address().to_owned();
         let input = cx.new(|cx| Editor::single_line(address, "Enter an address", cx));
         let trail = Trail::default();
-        Self { page, input, title: None, refs: RefMap::default(), reader: None, trail, suggest: None }
+        Self { page, input, title: None, visit: None, refs: RefMap::default(), reader: None, trail, suggest: None }
     }
 
     pub(super) fn connect(&self, cx: &mut Context<Workspace>) {
@@ -424,7 +425,7 @@ impl Workspace {
                     web.trail.title(title);
                     self.refresh_group_bars(cx);
                 }
-                self.record_web_visit(&page, cx);
+                self.update_web_visit_title(&page, title, cx);
             }
             WebViewEvent::Loading(loading) => {
                 if *loading {

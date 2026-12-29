@@ -21,6 +21,7 @@ pub(crate) const FILE: &str = "web-history.json";
 /// One visit: what the page was called and where it was, and when it was shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Page {
+    pub id: u64,
     pub title: String,
     pub address: String,
     /// The second of the visit, since the epoch.
@@ -40,6 +41,7 @@ impl Page {
             return None;
         }
         Some(Self {
+            id: 0,
             title: value.get("title").and_then(Value::as_str).unwrap_or_default().to_owned(),
             address: address.to_owned(),
             at: value.get("at").and_then(Value::as_i64).unwrap_or_default(),
@@ -62,6 +64,7 @@ pub(crate) struct History {
     /// Whether the pages are kept: the setting "Keep history".
     keep: bool,
     pages: Vec<Page>,
+    next_id: u64,
     /// The number of the newest snapshot.
     changes: u64,
     /// The number of the newest snapshot on disk, held while the file is written.
@@ -103,32 +106,45 @@ impl History {
     /// Takes what the file holds behind what this run has seen. Read once, when the app finds its data folder again.
     fn merge_file(&mut self) {
         let Some(file) = self.file() else { return };
-        for page in read(&file).unwrap_or_default() {
-            let known = self.pages.iter().any(|known| known.address == page.address && known.at == page.at);
-            if !known {
-                self.pages.push(page);
+        let mut known = HashMap::new();
+        for page in &self.pages {
+            *known.entry((page.address.clone(), page.at)).or_insert(0usize) += 1;
+        }
+        for mut page in read(&file).unwrap_or_default() {
+            if let Some(count) = known.get_mut(&(page.address.clone(), page.at))
+                && *count > 0
+            {
+                *count -= 1;
+                continue;
             }
+            self.next_id += 1;
+            page.id = self.next_id;
+            self.pages.push(page);
         }
         self.sort();
     }
 
-    /// Records a visit of `address` at `at`. The newest visit of the same page becomes this one instead of a row
-    /// more, so a page that loads twice is one row.
-    pub(crate) fn record(&mut self, title: &str, address: &str, at: i64) {
+    /// Records one visit and returns its identity for later title updates.
+    pub(crate) fn record(&mut self, title: &str, address: &str, at: i64) -> Option<u64> {
         let address = address.trim();
         if address.is_empty() || address == "about:blank" {
-            return;
+            return None;
         }
-        if let Some(newest) = self.pages.first_mut()
-            && newest.address == address
-        {
-            newest.title = title.trim().to_owned();
-            newest.at = at;
-            self.sort();
-            return;
+        self.next_id += 1;
+        let id = self.next_id;
+        // Coalesce consecutive loads without reusing the old title callback's identity.
+        if self.pages.first().is_some_and(|page| page.address == address) {
+            self.pages.remove(0);
         }
-        self.pages.insert(0, Page { title: title.trim().to_owned(), address: address.to_owned(), at });
+        self.pages.insert(0, Page { id, title: title.trim().to_owned(), address: address.to_owned(), at });
         self.sort();
+        Some(id)
+    }
+
+    fn title(&mut self, id: u64, title: &str) -> bool {
+        let Some(page) = self.pages.iter_mut().find(|page| page.id == id) else { return false };
+        page.title = title.trim().to_owned();
+        true
     }
 
     /// Newest visit first; visits of the same second keep the order they came in.
@@ -142,9 +158,9 @@ impl History {
         matching(&self.pages, query)
     }
 
-    /// Forgets the visit of `address` at `at`; false when there was no such visit.
-    pub(crate) fn remove(&mut self, address: &str, at: i64) -> bool {
-        let Some(index) = self.pages.iter().position(|page| page.address == address && page.at == at) else {
+    /// Forgets exactly one visit; false when it was already removed.
+    pub(crate) fn remove(&mut self, id: u64) -> bool {
+        let Some(index) = self.pages.iter().position(|page| page.id == id) else {
             return false;
         };
         self.pages.remove(index);
@@ -387,16 +403,21 @@ pub(crate) fn sync(cx: &App, folder: Option<&Path>, keep: bool) -> Option<Snapsh
 }
 
 /// Records a visit of `address`, then tells the caller what to write away from the window.
-pub(crate) fn record(cx: &App, title: &str, address: &str, at: i64) -> Option<Snapshot> {
+pub(crate) fn record(cx: &App, title: &str, address: &str, at: i64) -> (Option<u64>, Option<Snapshot>) {
     with(cx, |history| {
-        history.record(title, address, at);
-        snapshot(history)
+        let id = history.record(title, address, at);
+        let saved = id.and_then(|_| snapshot(history));
+        (id, saved)
     })
 }
 
-/// Forgets the visit of `address` at `at`; what to write when there was one.
-pub(crate) fn remove(cx: &App, address: &str, at: i64) -> Option<Snapshot> {
-    with(cx, |history| history.remove(address, at).then(|| snapshot(history)).flatten())
+pub(crate) fn title(cx: &App, id: u64, title: &str) -> Option<Snapshot> {
+    with(cx, |history| history.title(id, title).then(|| snapshot(history)).flatten())
+}
+
+/// Forgets the exact visit; what to write when there was one.
+pub(crate) fn remove(cx: &App, id: u64) -> Option<Snapshot> {
+    with(cx, |history| history.remove(id).then(|| snapshot(history)).flatten())
 }
 
 /// Forgets every visit; what to write.
