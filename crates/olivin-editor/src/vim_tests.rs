@@ -410,6 +410,38 @@ fn change_previous_search_match_dot_repeats(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn dot_after_exhausting_search_never_executes_inserted_keys(cx: &mut TestAppContext) {
+    let (view, cx) = note("one one\nsafe\nlast", cx);
+    press(&view, cx, "/ o n e enter c g n");
+    cx.simulate_input("dd");
+    press(&view, cx, "escape");
+    assert_eq!(text(&view, cx), "one dd\nsafe\nlast");
+    press(&view, cx, ".");
+    assert_eq!(text(&view, cx), "dd dd\nsafe\nlast");
+    press(&view, cx, "3 .");
+    assert_eq!(text(&view, cx), "dd dd\nsafe\nlast");
+    assert_eq!(mode(&view, cx), Some(VimMode::Normal));
+    press(&view, cx, "u");
+    assert_eq!(text(&view, cx), "one dd\nsafe\nlast");
+}
+
+#[gpui::test]
+fn dot_after_changing_search_does_not_run_backward_change_payload(cx: &mut TestAppContext) {
+    let (view, cx) = note("one one one\nsafe\nlast", cx);
+    press(&view, cx, "/ o n e enter");
+    move_to(&view, cx, 10);
+    press(&view, cx, "c g N");
+    cx.simulate_input("dd");
+    press(&view, cx, "escape");
+    assert_eq!(text(&view, cx), "one dd one\nsafe\nlast");
+    press(&view, cx, "/ z z z enter 2 .");
+    assert_eq!(text(&view, cx), "one dd one\nsafe\nlast");
+    assert_eq!(mode(&view, cx), Some(VimMode::Normal));
+    press(&view, cx, "u");
+    assert_eq!(text(&view, cx), "one one one\nsafe\nlast");
+}
+
+#[gpui::test]
 fn g_i_goes_back_to_the_last_insert_and_g_i_to_the_start_of_the_line(cx: &mut TestAppContext) {
     let (view, cx) = note("one\ntwo\nthree", cx);
     press(&view, cx, "l l i x escape");
@@ -467,6 +499,56 @@ fn slash_and_question_search_from_the_foot_line(cx: &mut TestAppContext) {
     assert_eq!(caret(&view, cx), 8);
     press(&view, cx, "N");
     assert_eq!(caret(&view, cx), 18);
+}
+
+#[gpui::test]
+fn foot_line_histories_restore_drafts_and_keep_unicode(cx: &mut TestAppContext) {
+    let (view, cx) = note("one two 日本", cx);
+    press(&view, cx, "/ o n e enter / t w o enter");
+    press(&view, cx, ": s e t space i c enter");
+    press(&view, cx, "/ d up");
+    assert_eq!(view.read_with(cx, |v, _| v.vim_foot_line()), Some("two".into()));
+    press(&view, cx, "up");
+    assert_eq!(view.read_with(cx, |v, _| v.vim_foot_line()), Some("one".into()));
+    press(&view, cx, "down down");
+    assert_eq!(view.read_with(cx, |v, _| v.vim_foot_line()), Some("d".into()));
+    press(&view, cx, "escape ? up");
+    assert_eq!(view.read_with(cx, |v, _| v.vim_foot_line()), Some("two".into()));
+    press(&view, cx, "escape : up");
+    assert_eq!(view.read_with(cx, |v, _| v.vim_foot_line()), Some("set ic".into()));
+    press(&view, cx, "escape /");
+    cx.simulate_input("日本");
+    assert_eq!(view.read_with(cx, |v, _| v.vim_foot_line()), Some("日本".into()));
+    press(&view, cx, "enter / up");
+    assert_eq!(view.read_with(cx, |v, _| v.vim_foot_line()), Some("日本".into()));
+}
+
+#[gpui::test]
+fn unicode_search_history_preserves_draft_and_backspace_removes_graphemes(cx: &mut TestAppContext) {
+    let (view, cx) = note("e\u{301} 日本 e\u{301}", cx);
+    press(&view, cx, "/");
+    cx.simulate_input("e\u{301}");
+    press(&view, cx, "enter ?");
+    cx.simulate_input("日本");
+    press(&view, cx, "enter / ");
+    cx.simulate_input("草e\u{301}");
+    press(&view, cx, "up");
+    assert_eq!(view.read_with(cx, |v, _| v.vim_foot_line()), Some("日本".into()));
+    press(&view, cx, "up");
+    assert_eq!(view.read_with(cx, |v, _| v.vim_foot_line()), Some("e\u{301}".into()));
+    press(&view, cx, "down down");
+    assert_eq!(view.read_with(cx, |v, _| v.vim_foot_line()), Some("草e\u{301}".into()));
+    press(&view, cx, "backspace");
+    assert_eq!(view.read_with(cx, |v, _| v.vim_foot_line()), Some("草".into()));
+    press(&view, cx, "escape ? up");
+    assert_eq!(view.read_with(cx, |v, _| v.vim_foot_line()), Some("日本".into()));
+    press(&view, cx, "escape : up");
+    assert_eq!(view.read_with(cx, |v, _| v.vim_foot_line()), Some(String::new()));
+    cx.simulate_input("e\u{301}");
+    press(&view, cx, "backspace");
+    assert_eq!(view.read_with(cx, |v, _| v.vim_foot_line()), Some(String::new()));
+    press(&view, cx, "backspace");
+    assert_eq!(view.read_with(cx, |v, _| v.vim_foot_line()), None);
 }
 
 #[gpui::test]

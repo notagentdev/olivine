@@ -640,6 +640,11 @@ impl Editor {
         self.buffer.text()
     }
 
+    /// Changes whenever this editor's text changes. Compare only within the same editor.
+    pub fn text_version(&self) -> u64 {
+        self.buffer.version()
+    }
+
     /// Replaces the whole text, e.g. after the file changed on disk.
     pub fn set_text(&mut self, text: String, cx: &mut Context<Self>) {
         let version = self.buffer.version();
@@ -1621,7 +1626,7 @@ impl EntityInputHandler for Editor {
         if reading::on(self.mode) {
             return;
         }
-        if self.vim_drop_input() {
+        if self.vim_line_input(new_text, cx) || self.vim_drop_input() {
             return;
         }
         if range_utf16.is_none() && self.marked.is_none() {

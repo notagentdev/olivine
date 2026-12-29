@@ -269,12 +269,17 @@ impl Editor {
     pub(super) fn vim_search_match(&mut self, forward: bool, count: usize, cx: &mut Context<Self>) {
         let pattern = session::get(cx).search.clone();
         if pattern.is_empty() {
+            self.vim.cancel();
             self.vim.message = Some("no previous search".to_owned());
             cx.notify();
             return;
         }
         let from = self.vim_from();
-        let Some(range) = self.vim_search_hit(&pattern, forward, count, from, true, cx) else { return };
+        let Some(range) = self.vim_search_hit(&pattern, forward, count, from, true, cx) else {
+            // A failed cgn must not leave the operator pending for the next repeat or key.
+            self.vim.cancel();
+            return;
+        };
         let source = self.text().to_owned();
         self.vim.last_jump = Some(from);
         let span = Span::chars(range.clone());

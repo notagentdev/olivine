@@ -40,8 +40,9 @@ pub(crate) struct Session {
     pub(crate) macros: BTreeMap<char, Vec<Key>>,
     /// `@@`: the macro `@` played last.
     pub(crate) last_macro: Option<char>,
-    /// The lines typed at the foot, newest last.
-    pub(crate) history: Vec<String>,
+    /// Ex commands and search patterns have independent histories, newest last.
+    pub(crate) command_history: Vec<String>,
+    pub(crate) search_history: Vec<String>,
     pub(crate) ignorecase: bool,
     pub(crate) smartcase: bool,
     /// The last substitution, for `&` and `:s` without a pattern.
@@ -61,6 +62,26 @@ pub(crate) fn get(cx: &App) -> Session {
 }
 
 impl Session {
+    pub(crate) fn history(&self, kind: super::cmdline::Kind) -> &[String] {
+        match kind {
+            super::cmdline::Kind::Ex => &self.command_history,
+            super::cmdline::Kind::Search { .. } => &self.search_history,
+        }
+    }
+
+    pub(crate) fn remember_line(&mut self, kind: super::cmdline::Kind, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let history = match kind {
+            super::cmdline::Kind::Ex => &mut self.command_history,
+            super::cmdline::Kind::Search { .. } => &mut self.search_history,
+        };
+        if history.last().is_none_or(|last| last != text) {
+            history.push(text.to_owned());
+        }
+    }
+
     /// The text of `register`; `None` for the black hole, the clipboard and an
     /// empty register. The caller reads the clipboard.
     pub(crate) fn read(&self, register: Option<char>) -> Option<Clip> {

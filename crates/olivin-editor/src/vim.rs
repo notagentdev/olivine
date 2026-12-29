@@ -441,6 +441,17 @@ impl Editor {
         self.vim_mode().is_some_and(|mode| mode != VimMode::Insert)
     }
 
+    pub(crate) fn vim_line_input(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let Some(line) = self.vim.line.as_mut() else { return false };
+        // ASCII keys are handled by Vim bindings; committed Unicode reaches the input handler.
+        if !text.is_ascii() || text.len() > 1 {
+            line.text.push_str(text);
+            line.edited();
+            cx.notify();
+        }
+        true
+    }
+
     pub(crate) fn vim_drop_input(&mut self) -> bool {
         let drop = self.vim_command_mode();
         if drop {
@@ -1277,10 +1288,12 @@ impl Editor {
                     }
                 }
                 None => {
-                    let mut keys = change.keys.clone();
-                    keys.extend(change.text.chars().map(Key::Char));
-                    keys.push(Key::Escape);
-                    self.vim_replay(&keys, window, cx);
+                    self.vim_replay(&change.keys, window, cx);
+                    if self.vim_mode() == Some(VimMode::Insert) {
+                        let mut text: Vec<_> = change.text.chars().map(Key::Char).collect();
+                        text.push(Key::Escape);
+                        self.vim_replay(&text, window, cx);
+                    }
                 }
             }
         }
@@ -1406,7 +1419,7 @@ impl Editor {
                 text.push_str("'<,'>");
             }
         }
-        self.vim.line = Some(cmdline::Line { kind, text, error: None, index: None });
+        self.vim.line = Some(cmdline::Line { kind, text, error: None, index: None, draft: None });
         cx.notify();
     }
 
@@ -1421,33 +1434,22 @@ impl Editor {
                 return;
             }
             Key::Backspace => {
-                if line.text.pop().is_none() {
+                let Some((start, _)) = line.text.grapheme_indices(true).next_back() else {
                     cx.notify();
                     return;
-                }
-                line.error = None;
+                };
+                line.text.truncate(start);
+                line.edited();
                 self.vim.line = Some(line);
             }
             Key::Char(c) => {
                 line.text.push(c);
-                line.error = None;
+                line.edited();
                 self.vim.line = Some(line);
             }
             Key::Up | Key::Down => {
-                let history = session::get(cx).history;
-                let index = match key {
-                    Key::Up => match line.index {
-                        Some(index) => index.checked_sub(1),
-                        None => history.len().checked_sub(1),
-                    },
-                    _ => line.index.and_then(|index| Some(index + 1).filter(|index| *index < history.len())),
-                };
-                if let Some(index) = index {
-                    if let Some(text) = history.get(index) {
-                        line.text = text.clone();
-                        line.index = Some(index);
-                    }
-                }
+                let session = session::get(cx);
+                line.navigate(session.history(line.kind), matches!(key, Key::Up));
                 self.vim.line = Some(line);
             }
         }
@@ -1458,12 +1460,7 @@ impl Editor {
     fn vim_run_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(line) = self.vim.line.take() else { return };
         let text = line.text.clone();
-        if !text.is_empty() {
-            let session = session::of(cx);
-            if session.history.last().is_none_or(|last| *last != text) {
-                session.history.push(text.clone());
-            }
-        }
+        session::of(cx).remember_line(line.kind, &text);
         match line.kind {
             cmdline::Kind::Search { forward } => {
                 if text.is_empty() {

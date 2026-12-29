@@ -25,9 +25,43 @@ pub(crate) struct Line {
     pub(crate) error: Option<String>,
     /// Where the history led, while the user steps through it.
     pub(crate) index: Option<usize>,
+    /// The unfinished line, restored after stepping past the newest entry.
+    pub(crate) draft: Option<String>,
 }
 
 impl Line {
+    pub(crate) fn navigate(&mut self, history: &[String], up: bool) {
+        if up {
+            let index = match self.index {
+                Some(index) => index.checked_sub(1),
+                None => history.len().checked_sub(1),
+            };
+            if let Some((index, text)) = index.and_then(|index| history.get(index).map(|text| (index, text))) {
+                if self.index.is_none() {
+                    self.draft = Some(self.text.clone());
+                }
+                self.text = text.clone();
+                self.index = Some(index);
+                self.error = None;
+            }
+        } else if let Some(index) = self.index {
+            if let Some(text) = history.get(index + 1) {
+                self.index = Some(index + 1);
+                self.text = text.clone();
+            } else {
+                self.index = None;
+                self.text = self.draft.take().unwrap_or_default();
+            }
+            self.error = None;
+        }
+    }
+
+    pub(crate) fn edited(&mut self) {
+        self.index = None;
+        self.draft = None;
+        self.error = None;
+    }
+
     fn prefix(&self) -> &'static str {
         match self.kind {
             Kind::Ex => ":",
