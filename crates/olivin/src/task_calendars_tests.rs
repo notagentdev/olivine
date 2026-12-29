@@ -8,6 +8,29 @@ use olivin_task_view::calendar::RemoteChange;
 
 use super::super::super::Workspace;
 
+#[test]
+fn pagination_rejects_cycles_and_invalid_links() {
+    let first = Url::parse("https://calendar.example/api/events").unwrap();
+    for provider in [Provider::Google, Provider::Microsoft] {
+        let mut pages = Pages::new(provider, first.clone());
+        pages.visit(&first).unwrap();
+        let page = match provider {
+            Provider::Google => json!({"nextPageToken": "second"}),
+            Provider::Microsoft => json!({"@odata.nextLink": "https://calendar.example/api/events?page=second"}),
+        };
+        let second = pages.next(&page).unwrap().unwrap();
+        pages.visit(&second).unwrap();
+        assert!(pages.visit(&second).is_err());
+        assert!(pages.next(&json!({})).unwrap().is_none());
+        let key = if provider == Provider::Google { "nextPageToken" } else { "@odata.nextLink" };
+        assert!(pages.next(&json!({(key): 42})).is_err());
+        assert!(pages.next(&json!({(key): ""})).is_err());
+    }
+    let pages = Pages::new(Provider::Microsoft, first);
+    assert!(pages.next(&json!({"@odata.nextLink": "not a URL"})).is_err());
+    assert!(pages.next(&json!({"@odata.nextLink": "https://other.example/events"})).is_err());
+}
+
 const SECRET: &str = "client-secret-7f3a";
 const ACCESS: &str = "access-token-91c2";
 const REFRESH: &str = "refresh-token-55d0";

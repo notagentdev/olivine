@@ -458,6 +458,45 @@ pub(crate) fn event_of(provider: Provider, v: &Value) -> Option<RemoteEvent> {
     Some(RemoteEvent { id, etag, series, url, data })
 }
 
+/// Tracks listing pages without publishing a partial result.
+struct Pages {
+    provider: Provider,
+    first: Url,
+    seen: BTreeSet<String>,
+}
+
+impl Pages {
+    fn new(provider: Provider, first: Url) -> Self {
+        Self { provider, first, seen: BTreeSet::new() }
+    }
+
+    fn visit(&mut self, url: &Url) -> Result<(), Error> {
+        if !self.seen.insert(url.to_string()) {
+            return Err(Error::Refused("Calendar pagination repeated a page".into()));
+        }
+        Ok(())
+    }
+
+    fn next(&self, page: &Value) -> Result<Option<Url>, Error> {
+        let key = if self.provider == Provider::Google { "nextPageToken" } else { "@odata.nextLink" };
+        let Some(value) = page.get(key) else { return Ok(None) };
+        let invalid = || Error::Refused("Invalid calendar pagination link".into());
+        let text = value.as_str().filter(|s| !s.is_empty()).ok_or_else(invalid)?;
+        let next = match self.provider {
+            Provider::Google => {
+                let mut next = self.first.clone();
+                next.query_pairs_mut().append_pair("pageToken", text);
+                next
+            }
+            Provider::Microsoft => Url::parse(text).map_err(|_| invalid())?,
+        };
+        if next.origin() != self.first.origin() {
+            return Err(invalid());
+        }
+        Ok(Some(next))
+    }
+}
+
 /// A signed-in account. `tokens` are kept up to date and saved in the store.
 pub(crate) struct Session {
     pub provider: Provider,
@@ -555,27 +594,13 @@ impl Session {
     async fn all(&mut self, url: Url) -> Result<Vec<Value>, Error> {
         let mut out = vec![];
         let mut next = Some(url.clone());
-        let mut seen = BTreeSet::new();
+        let mut pages = Pages::new(self.provider, url);
         while let Some(at) = next {
-            if !seen.insert(at.to_string()) {
-                break;
-            }
+            pages.visit(&at)?;
             let page = self.send(Method::GET, at, None, None).await?;
             let key = if self.provider == Provider::Google { "items" } else { "value" };
             out.extend(page.get(key).and_then(Value::as_array).into_iter().flatten().cloned());
-            next = match self.provider {
-                Provider::Google => page.get("nextPageToken").and_then(Value::as_str).map(|token| {
-                    let mut next = url.clone();
-                    next.query_pairs_mut().append_pair("pageToken", token);
-                    next
-                }),
-                // Only the service itself gets the token.
-                Provider::Microsoft => page
-                    .get("@odata.nextLink")
-                    .and_then(Value::as_str)
-                    .and_then(|l| Url::parse(l).ok())
-                    .filter(|l| l.origin() == url.origin()),
-            };
+            next = pages.next(&page)?;
         }
         Ok(out)
     }
