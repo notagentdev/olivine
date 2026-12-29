@@ -15,6 +15,8 @@ pub mod adblock;
 mod answering;
 pub mod article;
 pub mod automation;
+mod html_drop;
+pub use html_drop::{HtmlDrop, HtmlDropEvent};
 #[cfg(any(test, target_os = "macos", target_os = "windows"))]
 mod events;
 #[cfg(any(target_os = "macos", target_os = "windows"))]

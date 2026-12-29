@@ -164,6 +164,7 @@ commands! {
     ReopenTab, "workspace:reopen-tab", "Reopen closed tab", None;
     NewTab, "workspace:new-tab", "New tab", Some("secondary-t");
     DetachTab, "workspace:detach-tab", "Move tab to its own window", None;
+    DropHtmlSelection, "workspace:drop-html-selection", "Drop formatted selection into note", None;
     BookmarkHeading, "bookmarks:bookmark-heading", "Bookmark heading under cursor", None;
     BookmarkBlock, "bookmarks:bookmark-block", "Bookmark block under cursor", None;
     CopyPath, "file:copy-path", "Copy path", None;

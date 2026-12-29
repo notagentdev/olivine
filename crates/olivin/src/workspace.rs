@@ -248,6 +248,8 @@ mod detached_tests;
 pub(crate) mod file_actions;
 #[path = "folds.rs"]
 mod folds;
+#[path = "html_drop.rs"]
+mod html_drop;
 mod notifications;
 #[cfg(test)]
 mod notifications_tests;
@@ -4757,6 +4759,7 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &keys::ReopenTab, window, cx| this.reopen_closed_tab(window, cx)))
         .on_action(cx.listener(|this, _: &keys::NewTab, window, cx| this.new_tab(this.groups.focused(), window, cx)))
         .on_action(cx.listener(|this, _: &keys::DetachTab, window, cx| this.detach_active(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::DropHtmlSelection, window, cx| this.open_html_drop(window, cx)))
         .on_action(cx.listener(|this, _: &keys::CloseVault, _, cx| {
             this.close_vault(cx);
         }))

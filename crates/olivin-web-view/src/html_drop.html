@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { height: 100%; margin: 0; font: 14px sans-serif; }
+body { display: grid; place-items: center; text-align: center; }
+</style>
+<p>Drop a selection here to insert it into the note.<br>If dropping is unavailable, paste into the note instead.</p>
+<script>
+const limit = 1048576;
+document.addEventListener('dragover', event => { event.preventDefault(); });
+document.addEventListener('drop', event => {
+  event.preventDefault();
+  if (!event.isTrusted || !event.dataTransfer) return;
+  const html = event.dataTransfer.getData('text/html');
+  const text = event.dataTransfer.getData('text/plain');
+  const value = html ? {kind: 'html', html, text} : {kind: 'text', text};
+  if ((!html && !text) || new TextEncoder().encode(html).length + new TextEncoder().encode(text).length > limit) return;
+  void olivine.send(value);
+});
+</script>

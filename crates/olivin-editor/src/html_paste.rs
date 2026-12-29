@@ -19,6 +19,53 @@ use crate::{Editor, EditorEvent, pairs};
 
 type Fragment = Task<Result<(String, String), String>>;
 
+#[cfg(test)]
+mod external_tests {
+    use crate::ui_tests::open;
+    use gpui::TestAppContext;
+    use std::rc::Rc;
+
+    #[gpui::test]
+    fn external_html_uses_plain_text_when_conversion_is_disabled(cx: &mut TestAppContext) {
+        let (view, cx) = open("", cx);
+        let version = view.read_with(cx, |editor, _| editor.text_version());
+        let selection = view.read_with(cx, |editor, _| editor.selection());
+        view.update(cx, |editor, cx| {
+            editor.set_html_paste(None, cx);
+            editor.paste_external_selection(
+                Some("<b>chosen</b>".into()),
+                "chosen".into(),
+                version,
+                selection,
+                Rc::new(|_| true),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |editor, _| editor.text().to_owned()), "chosen");
+    }
+
+    #[gpui::test]
+    fn external_selection_rejects_stale_version_and_closed_owner(cx: &mut TestAppContext) {
+        let (view, cx) = open("before", cx);
+        let version = view.read_with(cx, |editor, _| editor.text_version());
+        let selection = view.read_with(cx, |editor, _| editor.selection());
+        view.update(cx, |editor, cx| editor.insert("x", cx));
+        view.update(cx, |editor, cx| {
+            editor.paste_external_selection(None, "bad".into(), version, selection, Rc::new(|_| true), cx)
+        });
+        cx.run_until_parked();
+        assert!(!view.read_with(cx, |editor, _| editor.text().contains("bad")));
+        let version = view.read_with(cx, |editor, _| editor.text_version());
+        let selection = view.read_with(cx, |editor, _| editor.selection());
+        view.update(cx, |editor, cx| {
+            editor.paste_external_selection(None, "bad".into(), version, selection, Rc::new(|_| false), cx)
+        });
+        cx.run_until_parked();
+        assert!(!view.read_with(cx, |editor, _| editor.text().contains("bad")));
+    }
+}
+
 /// A formatted selection being dragged from another view in this app.
 /// The source starts reading on drag, while the page still owns its selection.
 #[derive(Default)]
@@ -31,6 +78,56 @@ impl HtmlDrag {
 }
 
 impl Editor {
+    /// Inserts an external selection only while the original editor and selection remain unchanged.
+    /// HTML conversion runs off the UI thread; `valid` checks that the host still owns the note.
+    pub fn paste_external_selection(
+        &mut self,
+        html: Option<String>,
+        text: String,
+        version: u64,
+        selection: Range<usize>,
+        valid: Rc<dyn Fn(&gpui::App) -> bool>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_input()
+            || self.passages.is_child()
+            || crate::reading::on(self.mode)
+            || self.buffer.multiple()
+            || self.buffer.version() != version
+            || self.selection() != selection
+        {
+            return;
+        }
+        let convert = self.html_paste.is_some()
+            && self.layout.borrow_mut().paste_converts(self.buffer.text(), std::slice::from_ref(&selection));
+        cx.spawn(async move |this, cx| {
+            let converted = if convert {
+                if let Some(html) = html {
+                    cx.background_executor().spawn(async move { markdown(&html) }).await
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            this.update(cx, |editor, cx| {
+                if valid(cx)
+                    && editor.buffer.version() == version
+                    && editor.selection() == selection
+                    && !editor.buffer.multiple()
+                    && !crate::reading::on(editor.mode)
+                {
+                    let insert = converted.unwrap_or(text);
+                    if !insert.is_empty() {
+                        editor.insert(&insert, cx);
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub(crate) fn drop_fragment(&mut self, drag: &HtmlDrag, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_input() || self.passages.is_child() || crate::reading::on(self.mode) {
             return;
