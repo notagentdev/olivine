@@ -174,7 +174,7 @@ fn references(source: &str, labels: &HashMap<String, Tag>) -> String {
         let from = rest.get(at..).unwrap_or_default();
         let word = from.get(1..).unwrap_or_default().chars().take_while(char::is_ascii_alphabetic).count();
         let name = from.get(1..1 + word).unwrap_or_default();
-        if (name == "ref" || name == "eqref")
+        if matches!(name, "ref" | "eqref" | "refeq")
             && let Some((key, len)) = group_after(from.get(1 + word..).unwrap_or_default())
         {
             let text = labels.get(key.trim()).map_or("???", |tag| tag.text.as_str());

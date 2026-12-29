@@ -1,0 +1,16 @@
+Olivine offline formula renderer
+
+mathjax.js.gz contains a selected, bundled and minified subset of MathJax 4.1.3,
+MathJax New Computer Modern, the BBM, Bboldx, Dsfont and Mhchem SVG extensions,
+and mhchemParser 4.2.1. These packages are distributed under Apache-2.0 (LICENSE).
+MathJax copyright (c) 2017-2026 The MathJax Consortium.
+mhchemParser copyright (c) 2015-2023 Martin Hensel.
+
+https://github.com/mathjax/MathJax-src
+https://github.com/mathjax/MathJax-fonts
+https://github.com/mhchem/mhchemParser
+
+The local entry point selects TeX packages and vector fonts, isolates parser
+state and exports geometry only. To reproduce the compressed asset in this
+directory use npm ci --ignore-scripts followed by npm run build. Running
+Olivine does not require npm, Node.js or network access.

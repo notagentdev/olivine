@@ -7,6 +7,7 @@ mod chem_tests;
 mod companion;
 mod envs;
 mod macros;
+mod mathjax;
 mod pass;
 
 use std::collections::HashMap;
@@ -436,7 +437,15 @@ fn typeset(recipe: &Recipe) -> Result<Formula, String> {
 
 fn typeset_at_width(recipe: &Recipe, width_em: Option<f32>) -> Result<Formula, String> {
     let font = font()?;
-    let layout = layout_at_width(recipe, width_em)?;
+    let preferred = mathjax::prefers(&recipe.source);
+    if preferred && let Some(formula) = mathjax::typeset(recipe) {
+        return Ok(formula);
+    }
+    let layout = match layout_at_width(recipe, width_em) {
+        Ok(layout) => layout,
+        Err(error) if !preferred => return mathjax::typeset(recipe).ok_or(error),
+        Err(error) => return Err(error),
+    };
     let mut formula = measure(&layout, font)?;
     if !formula.rows.is_empty() {
         let (spread, under) = boxes::spread(&layout, ROOM);
@@ -691,7 +700,11 @@ pub(crate) fn drawn(editor: &Editor, offset: usize) -> Option<crate::Drawn> {
     let em = f32::from_bits(key.em);
     let [b, g, r, a] = key.bgra;
     let fill = format!("<g fill=\"#{r:02x}{g:02x}{b:02x}\" fill-opacity=\"{:.3}\">", f32::from(a) / 255.);
-    let coloured = |svg: &str| svg.replacen("<g fill=\"#000000\">", &fill, 1);
+    let coloured = |svg: &str| {
+        let coloured = svg.replacen("<g fill=\"#000000\">", &fill, 1);
+        // The offline extension draws strokes as well as solid paths.
+        coloured.replace("=\"currentColor\"", &format!("=\"#{r:02x}{g:02x}{b:02x}\""))
+    };
     let tags: Vec<(&Formula, f32)> = formula
         .tags
         .iter()

@@ -150,6 +150,7 @@ impl Macros {
     pub(crate) fn expand(&mut self, source: &str) -> Result<String, String> {
         let mut out = String::with_capacity(source.len());
         let mut work = source.to_owned();
+        let mut control_end = None;
         let mut at = 0;
         let mut count = 0;
         while let Some(found) = work.get(at..).and_then(|rest| rest.find('\\')) {
@@ -164,7 +165,17 @@ impl Macros {
             let after = rest.get(len..).unwrap_or_default();
             let used = match name {
                 "newcommand" | "renewcommand" | "providecommand" => self.newcommand(name, after)?,
-                "def" => self.def(after)?,
+                "def" | "gdef" => self.def(after)?,
+                // The note's table already has global lifetime. Only consume
+                // the prefix when the next operation really is a definition.
+                "global"
+                    if matches!(
+                        control(after.trim_start()),
+                        Some(("def" | "let" | "newcommand" | "DeclareMathOperator", _))
+                    ) =>
+                {
+                    skip_spaces(after)
+                }
                 "let" => self.let_(after)?,
                 "DeclareMathOperator" => self.operator(after)?,
                 _ => {
@@ -187,6 +198,11 @@ impl Macros {
                                 "MathJax internal buffer size exceeded; is there a recursive macro call?".into()
                             );
                         }
+                        // An expansion may also join the preceding command, as
+                        // in a group terminator followed by a letter macro.
+                        if control_end == Some(out.len()) && text.starts_with(|ch: char| ch.is_ascii_alphabetic()) {
+                            out.push(' ');
+                        }
                         text.push_str(tail);
                         work = text;
                         at = 0;
@@ -203,7 +219,12 @@ impl Macros {
                         .or_else(|| paired_operators::replacement(name))
                     {
                         Some(symbol) => out.push_str(symbol),
-                        None => out.push_str(rest.get(..len).unwrap_or_default()),
+                        None => {
+                            out.push_str(rest.get(..len).unwrap_or_default());
+                            if name.starts_with(|ch: char| ch.is_ascii_alphabetic()) {
+                                control_end = Some(out.len());
+                            }
+                        }
                     }
                     at = start + len;
                     continue;

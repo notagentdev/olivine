@@ -17,11 +17,13 @@ olivin-markdown.workspace = true
 olivin-ui.workspace = true
 gpui.workspace = true
 fancy-regex = "0.16.2"
+flate2 = "1.1"
 htmd = "0.5.5"
 image = { version = "0.25.10", default-features = false }
 latex-rust = "2.1.1"
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 regex = "1"
+rquickjs-core = { version = "0.12.0", features = ["parallel"] }
 resvg = { version = "0.45.1", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 syntect = { version = "5.3.0", default-features = false, features = ["default-syntaxes", "regex-fancy"] }
 unicode-bidi = "0.3.18"

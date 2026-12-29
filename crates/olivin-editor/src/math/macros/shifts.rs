@@ -1,4 +1,4 @@
-//! Bounded em shifts, marked for the post-layout box pass.
+//! Bounded vertical shifts, marked for the post-layout box pass.
 
 use crate::math::boxes;
 
@@ -57,11 +57,20 @@ fn dimension(source: &str) -> Option<(f32, usize)> {
         (rest, 0, false)
     };
     let number_len = text.chars().take_while(|ch| ch.is_ascii_digit() || matches!(ch, '+' | '-' | '.')).count();
-    let number = text.get(..number_len)?.parse::<f32>().ok()?;
+    let value = text.get(..number_len)?.parse::<f32>().ok()?;
+    // The layout engine uses ten TeX points per em. Bound the converted
+    // distance so it still fits the signed hundredths in the box marker.
+    let units = text.get(number_len..)?;
+    let number = match units.get(..2)? {
+        "em" => value,
+        "pt" => value / 10.,
+        "mu" => value / 18.,
+        _ => return None,
+    };
     if !number.is_finite() || number.abs() > 1.27 {
         return None;
     }
-    let after = text.get(number_len..)?.strip_prefix("em")?;
+    let after = units.get(2..)?;
     if (grouped && !after.trim().is_empty()) || (!grouped && after.starts_with(|ch: char| ch.is_ascii_alphabetic())) {
         return None;
     }
@@ -110,10 +119,19 @@ mod tests {
     }
 
     #[test]
+    fn shifts_convert_points_and_math_units_before_checking_the_bound() {
+        let mut macros = Macros::default();
+        for unit in ["1pt", "1.8mu", ".1em"] {
+            assert_eq!(macros.expand(&format!(r"\raise{unit}{{x}}")).unwrap(), boxes::raise(0.1, "x"));
+        }
+    }
+
+    #[test]
     fn shifts_reject_unsupported_dimensions_and_missing_groups() {
         for source in [
             r"\raise1.28em{x}",
-            r"\raise1pt{x}",
+            r"\raise13pt{x}",
+            r"\raise1zz{x}",
             r"\raise{1em extra}{x}",
             r"\raise1em x",
             r"\lower.5em{x",

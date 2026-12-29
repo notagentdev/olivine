@@ -411,6 +411,15 @@ fn translate(name: &str, body: &str) -> String {
         }
         "empheq" => empheq(body),
         "CD" => cd(body),
+        // A matrix has neither directional inference rules nor sequent alignment.
+        // Leave those proofs intact for the bundled bussproofs extension.
+        "prooftree"
+            if [r"\dashedLine", r"\alwaysDashedLine", r"\rootAt", r"\alwaysRootAt", r"\fCenter"]
+                .iter()
+                .any(|name| body.contains(name)) =>
+        {
+            env("prooftree", body)
+        }
         "prooftree" => prooftree(body),
         _ => format!("\\begin{{{name}}}{body}\\end{{{name}}}"),
     }
@@ -612,7 +621,7 @@ fn prooftree(body: &str) -> String {
                 once = Some(Line::None);
                 continue;
             }
-            "singleLine" | "solidLine" | "dashedLine" => {
+            "singleLine" | "solidLine" => {
                 once = Some(Line::Solid);
                 continue;
             }
@@ -620,7 +629,7 @@ fn prooftree(body: &str) -> String {
                 always = Line::None;
                 continue;
             }
-            "alwaysSingleLine" | "alwaysSolidLine" | "alwaysDashedLine" => {
+            "alwaysSingleLine" | "alwaysSolidLine" => {
                 always = Line::Solid;
                 continue;
             }
