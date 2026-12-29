@@ -13,7 +13,12 @@ pub(crate) mod read;
 mod sound;
 mod timeline;
 
-use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use gpui::{
     AnyElement, Bounds, Context, MouseButton, MouseDownEvent, ObjectFit, Pixels, Point, Render, RenderImage,
@@ -46,6 +51,8 @@ struct Ready {
     generation: u64,
     /// How long the movie has been playing.
     elapsed: Duration,
+    /// Last monotonic clock sample used for silent playback.
+    clock: Option<Instant>,
     /// Whether the movie reached its last frame.
     ended: bool,
     /// Whether the audio has finished before the movie.
@@ -106,8 +113,12 @@ impl Ready {
         if let Some(sound) = &self.sound {
             sound.pause();
         }
-        self.timeline.seek(self.current);
-        self.elapsed = Duration::from_nanos(u64::try_from(self.frame_nanos(self.current)).unwrap_or(u64::MAX));
+        // A pending seek may point at a frame that was never shown. Otherwise
+        // keep the elapsed fraction of this frame so resume does not drift.
+        if self.current != self.wanted {
+            self.timeline.seek(self.current);
+            self.elapsed = Duration::from_nanos(u64::try_from(self.frame_nanos(self.current)).unwrap_or(u64::MAX));
+        }
         self.wanted = self.current;
         self.generation = self.generation.wrapping_add(1);
     }
@@ -219,6 +230,7 @@ impl VideoView {
                         decoding: None,
                         generation: 0,
                         elapsed: Duration::ZERO,
+                        clock: None,
                         ended: false,
                         audio_exhausted: false,
                         track: Rc::new(RefCell::new(None)),
@@ -270,19 +282,21 @@ impl VideoView {
         if !self.visible || ready.ended || !ready.timeline.is_playing() {
             return;
         }
+        let now = cx.background_executor().now();
+        let delta = ready.clock.replace(now).map_or(Duration::ZERO, |last| now.saturating_duration_since(last));
         if let Some(sound) = &ready.sound {
             if !ready.audio_exhausted && sound.is_playing() {
                 ready.elapsed = sound.position();
             } else {
+                ready.elapsed = ready.elapsed.saturating_add(delta);
                 if !ready.audio_exhausted {
                     ready.elapsed = ready.elapsed.max(sound.position());
                     ready.audio_exhausted = true;
                 }
-                ready.elapsed = ready.elapsed.saturating_add(TICK);
             }
         } else {
-            ready.elapsed = ready.elapsed.saturating_add(TICK);
-            ready.timeline.advance(TICK);
+            ready.elapsed = ready.elapsed.saturating_add(delta);
+            ready.timeline.advance(delta);
         }
         if ready.elapsed.as_nanos() >= ready.total_nanos() {
             ready.ended = true;
@@ -349,10 +363,18 @@ impl VideoView {
 
     /// Play, or pause when the movie is playing.
     fn toggle_play(&mut self, cx: &mut Context<Self>) {
+        if matches!(&self.status, Status::Ready(ready) if ready.timeline.is_playing()) {
+            self.tick(cx);
+            if matches!(&self.status, Status::Ready(ready) if ready.ended) {
+                return;
+            }
+        }
         let Status::Ready(ready) = &mut self.status else { return };
         if ready.timeline.is_playing() {
             ready.pause();
+            ready.clock = None;
         } else {
+            ready.clock = Some(cx.background_executor().now());
             if ready.ended {
                 ready.ended = false;
                 ready.elapsed = Duration::ZERO;
@@ -383,6 +405,7 @@ impl VideoView {
         let Status::Ready(ready) = &mut self.status else { return };
         ready.ended = false;
         ready.elapsed = Duration::ZERO;
+        ready.clock = None;
         ready.timeline.restart();
         ready.audio_exhausted = false;
         ready.generation = ready.generation.wrapping_add(1);
@@ -413,6 +436,7 @@ impl VideoView {
         let frame = frame.min(count.saturating_sub(1));
         ready.ended = false;
         ready.elapsed = Duration::from_nanos(u64::try_from(ready.frame_nanos(frame)).unwrap_or(u64::MAX));
+        ready.clock = ready.timeline.is_playing().then(|| cx.background_executor().now());
         ready.timeline.seek(frame);
         ready.generation = ready.generation.wrapping_add(1);
         if let Some(sound) = &ready.sound {
@@ -441,11 +465,15 @@ impl VideoView {
         if self.visible == visible {
             return;
         }
+        if !visible {
+            self.tick(cx);
+        }
         self.visible = visible;
         if let Status::Ready(ready) = &mut self.status {
             if !visible {
                 // A paused seek can still have a decode in flight.
                 ready.pause();
+                ready.clock = None;
             }
         }
         cx.notify();

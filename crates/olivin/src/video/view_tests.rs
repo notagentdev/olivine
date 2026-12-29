@@ -270,6 +270,20 @@ fn timer_is_only_armed_for_playback_and_is_not_duplicated(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn delayed_timer_uses_monotonic_elapsed_and_excludes_paused_time(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, avi(4));
+    click(cx, "video-play");
+    advance(cx, 1_100);
+    assert_eq!(current(cx, &view), Some(2));
+    click(cx, "video-pause");
+    advance(cx, 5_000);
+    assert_eq!(current(cx, &view), Some(2));
+    click(cx, "video-play");
+    advance(cx, 500);
+    assert_eq!(current(cx, &view), Some(3));
+}
+
+#[gpui::test]
 fn plays_and_pauses_the_movie(cx: &mut TestAppContext) {
     let (view, cx) = open(cx, avi(2));
     assert!(drawn(cx, "video-play"), "the player is ready");
@@ -368,6 +382,7 @@ fn a_stale_frame_result_frees_the_decoder_for_the_wanted_frame() {
         decoding: Some((1, 7)),
         generation: 7,
         elapsed: Duration::ZERO,
+        clock: None,
         ended: false,
         audio_exhausted: false,
         track: Rc::new(RefCell::new(None)),
@@ -396,6 +411,7 @@ fn replacing_frames_returns_the_old_image_for_atlas_release() {
         decoding: Some((1, 1)),
         generation: 1,
         elapsed: Duration::ZERO,
+        clock: None,
         ended: false,
         audio_exhausted: false,
         track: Rc::new(RefCell::new(None)),
@@ -422,6 +438,7 @@ fn pausing_invalidates_a_pending_completion_even_for_the_displayed_frame() {
         decoding: Some((0, 7)),
         generation: 7,
         elapsed: Duration::ZERO,
+        clock: None,
         ended: false,
         audio_exhausted: false,
         track: Rc::new(RefCell::new(None)),
