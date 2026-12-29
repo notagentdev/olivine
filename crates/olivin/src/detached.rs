@@ -9,20 +9,18 @@
 //!
 //! - the editing toolbar and the context menu of a note: both read the width of a group and focus it;
 //! - strips, so there is no second tab in it, and no drag from it to another window;
-//! - a page to draw once the main window is gone: the workspace of the app dies with the root of that window,
-//!   and the detached window shows an empty page.
 //!
 //! Crossing windows, that is dragging a tab from the main window onto a detached one, needs an operating system
 //! drop target that gpui does not offer: a release outside the window only detaches.
 
 use gpui::{
-    AnyElement, App, Bounds, Context, IntoElement, Render, Subscription, WeakEntity, Window, WindowBounds,
-    WindowDecorations, WindowOptions, div, prelude::*, px, size,
+    AnyElement, AnyWindowHandle, App, Bounds, Context, Entity, EntityId, IntoElement, Render, Subscription, Window,
+    WindowBounds, WindowDecorations, WindowOptions, div, prelude::*, px, size,
 };
 use olivin_ui::theme;
 
 use super::groups::GroupId;
-use super::{Target, Workspace, active_after_close};
+use super::{TabKind, Target, Workspace, active_after_close};
 
 /// The tabs of the workspace that are shown in a window of their own.
 #[derive(Default)]
@@ -73,40 +71,102 @@ impl DetachedTabs {
 
 /// The window one detached tab is shown in.
 pub(super) struct DetachedWindow {
-    workspace: WeakEntity<Workspace>,
+    workspace: Entity<Workspace>,
+    parent: AnyWindowHandle,
     id: usize,
     /// Held so that closing the window tells the workspace to take the tab back.
     _release: Subscription,
 }
 
+fn parent_owns_workspace(parent: AnyWindowHandle, workspace: EntityId, cx: &App) -> bool {
+    parent
+        .downcast::<crate::root::Root>()
+        .and_then(|handle| handle.read(cx).ok())
+        .and_then(crate::root::Root::workspace)
+        .is_some_and(|owned| owned.entity_id() == workspace)
+}
+
 impl DetachedWindow {
-    fn new(workspace: WeakEntity<Workspace>, id: usize, cx: &mut Context<Self>) -> Self {
+    fn new(
+        workspace: Entity<Workspace>,
+        parent: AnyWindowHandle,
+        id: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let workspace_id = workspace.entity_id();
+        cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
+        let editor = workspace
+            .read(cx)
+            .tabs
+            .iter()
+            .find(|tab| tab.detached == Some(id))
+            .and_then(|tab| if let TabKind::Note(editor) = &tab.kind { Some(editor.clone()) } else { None });
+        if let Some(editor) = editor {
+            workspace.update(cx, |_, cx| {
+                cx.subscribe_in(&editor, window, move |workspace, editor, event, window, cx| {
+                    if !parent_owns_workspace(parent, workspace_id, cx) {
+                        workspace.editor_event(editor, event, window, cx);
+                    }
+                })
+                .detach();
+            });
+        }
+        let held = workspace.downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            if parent_owns_workspace(parent, workspace_id, cx) {
+                return true;
+            }
+            held.update(cx, |workspace, cx| {
+                let Some(index) = workspace.tabs.iter().position(|tab| tab.detached == Some(id)) else { return true };
+                match workspace.try_save(index, cx) {
+                    Ok(()) => workspace.conflict_element(window, cx).is_none(),
+                    Err(error) => {
+                        workspace.report(error, cx);
+                        false
+                    }
+                }
+            })
+            .unwrap_or(true)
+        });
         let release = cx.on_release(move |this: &mut Self, cx: &mut App| {
-            if let Some(workspace) = this.workspace.upgrade() {
-                workspace.update(cx, |workspace, cx| {
+            if parent_owns_workspace(this.parent, this.workspace.entity_id(), cx) {
+                this.workspace.update(cx, |workspace, cx| {
                     workspace.detached.back(this.id);
                     cx.notify();
                 });
             }
         });
-        Self { workspace, id, _release: release }
+        Self { workspace, parent, id, _release: release }
     }
 }
 
 impl Render for DetachedWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let id = self.id;
-        let document = self
-            .workspace
-            .upgrade()
-            .and_then(|workspace| workspace.update(cx, |workspace, cx| workspace.detached_document(id, window, cx)));
-        div().size_full().flex().flex_col().overflow_hidden().bg(theme(cx).background).children(document)
+        let (document, conflict, status) = self.workspace.update(cx, |workspace, cx| {
+            (
+                workspace.detached_document(id, window, cx),
+                workspace.conflict_element(window, cx),
+                workspace.status.clone(),
+            )
+        });
+        div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(theme(cx).background)
+            .children(document)
+            .children(status)
+            .children(conflict)
     }
 }
 
 /// Opens the window of tab `id`, after the frame that moved the tab out of its group: the first draw of the
 /// window renders the workspace, which is busy until that frame ends.
-fn open_detached(workspace: WeakEntity<Workspace>, id: usize, title: String, cx: &mut App) {
+fn open_detached(workspace: Entity<Workspace>, parent: AnyWindowHandle, id: usize, title: String, cx: &mut App) {
     cx.defer(move |cx: &mut App| {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(900.), px(700.)), cx))),
@@ -116,10 +176,9 @@ fn open_detached(workspace: WeakEntity<Workspace>, id: usize, title: String, cx:
             ..Default::default()
         };
         let held = workspace.clone();
-        let opened = cx.open_window(options, move |_, cx| cx.new(|cx| DetachedWindow::new(held, id, cx)));
-        if let Err(error) = opened
-            && let Some(workspace) = workspace.upgrade()
-        {
+        let opened =
+            cx.open_window(options, move |window, cx| cx.new(|cx| DetachedWindow::new(held, parent, id, window, cx)));
+        if let Err(error) = opened {
             // The tab goes back to its group on the next frame, as it does when its window is closed.
             workspace.update(cx, |workspace, cx| {
                 workspace.detached.back(id);
@@ -160,7 +219,7 @@ impl Workspace {
             self.refresh(cx);
         }
         self.layout_changed(cx);
-        open_detached(cx.entity().downgrade(), id, title, cx);
+        open_detached(cx.entity(), window.window_handle(), id, title, cx);
     }
 
     /// Moves the tab the workspace shows into a window of its own.

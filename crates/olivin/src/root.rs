@@ -289,6 +289,11 @@ impl Root {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn show_picker_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_picker(None, window, cx);
+    }
+
     /// Shows the picker over a freshly read vault list.
     fn show_picker(&mut self, error: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         window.set_background_appearance(gpui::WindowBackgroundAppearance::Opaque);
