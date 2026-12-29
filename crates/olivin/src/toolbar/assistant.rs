@@ -61,6 +61,7 @@ pub(crate) struct Dialog {
     pub action: &'static str,
     pub prompt: Entity<Editor>,
     pub snapshot: ai::Snapshot,
+    editor_id: gpui::EntityId,
     pub note: String,
     pub properties: Vec<(String, String)>,
     pub result: Option<Entity<Editor>>,
@@ -162,6 +163,7 @@ impl Workspace {
             action: name,
             prompt,
             snapshot,
+            editor_id: view.entity_id(),
             note: path.as_str().to_owned(),
             properties: ai::properties(&text),
             result: None,
@@ -375,12 +377,13 @@ impl Workspace {
         let Some(dialog) = self.toolbar.assistant.dialog.as_ref() else { return };
         let Some(preview) = dialog.canvas.as_ref() else { return };
         let snapshot = dialog.snapshot.clone();
+        let editor_id = dialog.editor_id;
         let document = preview.document.clone();
         let name = preview.name.clone();
         let folder = preview.folder.clone();
         // A file on its own needs no note; embedding needs one that still fits.
         let view = if embed {
-            match self.canvas_view(&snapshot, cx) {
+            match self.canvas_view(&snapshot, editor_id, cx) {
                 Ok(view) => Some(view),
                 Err(error) => return self.notice(error, true, cx),
             }
@@ -418,17 +421,28 @@ impl Workspace {
         self.report(format!("Created {}", path.as_str()), cx);
     }
     /// The note the answer came from, when it can still take the canvas.
-    fn canvas_view(&self, snapshot: &ai::Snapshot, cx: &App) -> Result<Entity<Editor>, String> {
-        let opened = self.tabs.iter().find(|tab| tab.path() == Some(&snapshot.path)).and_then(|tab| match &tab.kind {
-            TabKind::Note(view) => Some(view.clone()),
-            _ => None,
-        });
-        let Some(view) = opened else { return Err("The note of the answer is no longer open".to_owned()) };
+    fn canvas_view(
+        &self,
+        snapshot: &ai::Snapshot,
+        editor_id: gpui::EntityId,
+        cx: &App,
+    ) -> Result<Entity<Editor>, String> {
+        let Some(view) = self.toolbar_editor().filter(|view| view.entity_id() == editor_id) else {
+            return Err("Return to the original note before embedding the canvas".to_owned());
+        };
+        if !self.tabs.iter().any(|tab| {
+            tab.path() == Some(&snapshot.path) && matches!(&tab.kind, TabKind::Note(editor) if editor == &view)
+        }) {
+            return Err("The note of the answer is no longer open".to_owned());
+        }
         if view.read(cx).mode() == Mode::Reading {
             return Err("Leave the reading mode before the canvas is embedded".to_owned());
         }
         if snapshot.stale(view.read(cx).text()) {
             return Err("The note changed since the question. Ask again for this text".to_owned());
+        }
+        if view.read(cx).selection() != snapshot.range {
+            return Err("The selection changed since the question. Select the original text again".to_owned());
         }
         Ok(view)
     }
@@ -853,6 +867,16 @@ fn beginning(text: &str) -> String {
 
 #[cfg(test)]
 impl Workspace {
+    pub(crate) fn duplicate_assistant_note_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_active_to_group(Direction::Right, true, window, cx);
+    }
+
+    pub(crate) fn select_assistant_note_for_test(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = self.toolbar_editor() {
+            view.update(cx, |editor, cx| editor.select_all(cx));
+        }
+    }
+
     /// Answer the assistant without a network: each request takes the next reply.
     pub(crate) fn assistant_offline_for_test(
         &mut self,

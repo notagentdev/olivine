@@ -630,6 +630,42 @@ fn the_canvas_can_be_created_and_embedded_in_one_go(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn canvas_embed_rejects_a_duplicate_editor_but_create_only_still_works(cx: &mut TestAppContext) {
+    let (setup, _offline, cx) = open(cx, "one", configured(true, true), vec![Ok("an idea".to_owned())]);
+    press(cx, "secondary-a");
+    press(cx, "secondary-shift-space");
+    press(cx, "enter");
+    click_on(cx, "assistant-canvas");
+    setup.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.duplicate_assistant_note_for_test(window, cx);
+    });
+    repaint(cx);
+    click_on(cx, "assistant-canvas-embed");
+    assert!(notice_of(&setup, cx).contains("original note"));
+    assert_eq!(text(cx, &setup.workspace).as_deref(), Some("one"));
+    assert!(!setup.fixture.root.join("a canvas.canvas").exists());
+    click_on(cx, "assistant-canvas-create");
+    assert_eq!(text(cx, &setup.workspace).as_deref(), Some("one"));
+    assert!(setup.fixture.root.join("a canvas.canvas").exists());
+}
+
+#[gpui::test]
+fn canvas_embed_rejects_a_changed_selection_without_creating_a_file(cx: &mut TestAppContext) {
+    let (setup, offline, cx) = open(cx, "one two", configured(true, true), vec![Ok("an idea".to_owned())]);
+    press(cx, "home");
+    press(cx, "shift-right");
+    press(cx, "secondary-shift-space");
+    press(cx, "enter");
+    assert_eq!(asked(&offline).len(), 1);
+    click_on(cx, "assistant-canvas");
+    setup.workspace.update(cx, |workspace, cx| workspace.select_assistant_note_for_test(cx));
+    click_on(cx, "assistant-canvas-embed");
+    assert!(notice_of(&setup, cx).contains("selection changed"));
+    assert_eq!(text(cx, &setup.workspace).as_deref(), Some("one two"));
+    assert!(!setup.fixture.root.join("a canvas.canvas").exists());
+}
+
+#[gpui::test]
 fn back_to_the_text_drops_the_canvas_without_a_file(cx: &mut TestAppContext) {
     let (setup, _offline, cx) = open(cx, "one", configured(true, true), vec![Ok("an idea".to_owned())]);
     press(cx, "secondary-a");
