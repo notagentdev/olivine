@@ -109,7 +109,7 @@ pub(crate) fn run(syntax: &Syntax, text: &str) -> Vec<Resolved> {
     for formula in &found {
         let mut own = Vec::new();
         let result = macros
-            .expand(&formula.raw)
+            .expand(&without_comments(&formula.raw))
             .and_then(|source| chem::expand(&source))
             .and_then(|source| structure(&source, formula.display, &mut own))
             .map(|(source, tags)| (envs::rewrite(&source), tags));
@@ -274,37 +274,91 @@ fn numbered(name: &str) -> bool {
     EACH_LINE.contains(&bare) || ONE.contains(&bare)
 }
 
+/// Remove TeX comments before macros, tags and environment scanning, retaining escaped percent signs.
+fn without_comments(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut at = 0;
+    while let Some(rest) = source.get(at..) {
+        let Some(ch) = rest.chars().next() else { break };
+        let len = match ch {
+            '%' => rest.find('\n').map_or(rest.len(), |index| index + 1),
+            '\\' => {
+                let size = rest.get(1..).and_then(|tail| tail.chars().next()).map_or(0, char::len_utf8);
+                1 + size
+            }
+            _ => ch.len_utf8(),
+        };
+        if ch != '%' {
+            out.push_str(rest.get(..len).unwrap_or_default());
+        }
+        at += len;
+    }
+    out
+}
+
+/// Parse only at this position. Row and cell splitting call this once per control sequence.
+pub(super) fn environment_at(source: &str) -> Option<(usize, bool, &str)> {
+    let (begin, rest) = match source.strip_prefix(r"\begin") {
+        Some(rest) => (true, rest),
+        None => (false, source.strip_prefix(r"\end")?),
+    };
+    let (name, len) = group_after(rest)?;
+    Some((source.len() - rest.len() + len, begin, name.trim()))
+}
+
+/// Find the next genuine environment token, skipping comments and escaped control symbols.
+pub(super) fn environment_token(source: &str, mut at: usize) -> Option<(usize, usize, bool, &str)> {
+    while let Some(rest) = source.get(at..) {
+        let ch = rest.chars().next()?;
+        if ch == '%' {
+            at += rest.find('\n').map_or(rest.len(), |index| index + 1);
+        } else if ch == '\\' {
+            let command = rest.get(1..)?;
+            let letters = command.chars().take_while(char::is_ascii_alphabetic).count();
+            if letters == 0 {
+                at += 1 + command.chars().next().map_or(0, char::len_utf8);
+                continue;
+            }
+            if let Some((len, begin, name)) = environment_at(rest) {
+                return Some((at, at + len, begin, name));
+            }
+            at += 1 + letters;
+        } else {
+            at += ch.len_utf8();
+        }
+    }
+    None
+}
+
+/// Locate a matching end with a bounded stack of environment names.
+pub(super) fn environment_end(source: &str, name: &str) -> Option<(usize, usize)> {
+    let mut stack = vec![name];
+    let mut at = 0;
+    while let Some((start, end, begin, found)) = environment_token(source, at) {
+        if begin {
+            if stack.len() >= 128 {
+                return None;
+            }
+            stack.push(found);
+        } else if stack.pop()? != found {
+            return None;
+        } else if stack.is_empty() {
+            return Some((start, end));
+        }
+        at = end;
+    }
+    None
+}
+
 /// The first numbered environment of `source`: its name as written, and the ranges of the body and of all of it.
 fn environment(source: &str) -> Option<(String, Range<usize>, Range<usize>)> {
     let mut search = 0;
-    while let Some(found) = source.get(search..)?.find("\\begin{") {
-        let start = search + found;
-        let name_start = start + "\\begin{".len();
-        let name_end = name_start + source.get(name_start..)?.find('}')?;
-        let name = source.get(name_start..name_end)?.trim().to_owned();
-        if numbered(&name) {
-            let body_start = name_end + 1;
-            let begin = format!("\\begin{{{name}}}");
-            let end = format!("\\end{{{name}}}");
-            let mut depth = 1usize;
-            let mut at = body_start;
-            while depth > 0 {
-                let tail = source.get(at..)?;
-                let next_end = tail.find(&end)?;
-                match tail.find(&begin) {
-                    Some(next_begin) if next_begin < next_end => {
-                        depth += 1;
-                        at += next_begin + begin.len();
-                    }
-                    _ => {
-                        depth -= 1;
-                        at += next_end + if depth == 0 { 0 } else { end.len() };
-                    }
-                }
-            }
-            return Some((name, body_start..at, start..at + end.len()));
+    while let Some((start, body_start, begin, name)) = environment_token(source, search) {
+        if begin && numbered(name) {
+            let (body_end, end) = environment_end(source.get(body_start..)?, name)?;
+            return Some((name.to_owned(), body_start..body_start + body_end, start..body_start + end));
         }
-        search = name_end;
+        search = body_start;
     }
     None
 }
@@ -326,10 +380,16 @@ pub(super) fn rows(body: &str) -> Vec<&str> {
             at += 2;
             continue;
         }
-        if rest.starts_with("\\begin{") {
-            envs += 1;
-        } else if rest.starts_with("\\end{") {
-            envs = envs.saturating_sub(1);
+        if ch == '\\'
+            && let Some((end, begin, _)) = environment_at(rest)
+        {
+            if begin {
+                envs += 1;
+            } else {
+                envs = envs.saturating_sub(1);
+            }
+            at += end;
+            continue;
         }
         match ch {
             '\\' => {
@@ -529,6 +589,17 @@ mod tests {
         assert_eq!(&*out[2].source, r"\mathbb{R}");
         assert_eq!(&*out[3].source, r"{\mathrm{H}{\vphantom{A}}_{2}\mathrm{O}}");
         assert!(out[4].source.starts_with(ERROR));
+    }
+
+    #[test]
+    fn environment_boundaries_skip_comments_and_nested_names() {
+        let source = "\\begin{align}a % \\end{align}\n + \\begin {aligned}b\\\\c\\end {aligned}\\\\d\\end{align}";
+        let clean = without_comments(source);
+        let (_, body, whole) = environment(&clean).expect("outer environment");
+        assert_eq!(whole, 0..clean.len());
+        assert_eq!(rows(clean.get(body).expect("body")).len(), 2);
+        assert_eq!(without_comments("x\\%y%ignored\nz"), "x\\%yz");
+        assert!(environment(r"\\begin{align}x\\begin{matrix}y\\end{align}").is_none());
     }
 
     #[test]

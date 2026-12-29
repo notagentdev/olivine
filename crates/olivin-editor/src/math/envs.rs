@@ -4,31 +4,37 @@
 //! operations of [`boxes`].
 
 use super::boxes::{self, Arrow, JOT, LAST_BASELINE, op, raise};
-use super::pass::{group_after, rows, text_tex};
+use super::pass::{environment_at, environment_end, environment_token, group_after, rows, text_tex};
 
 /// `source` with every environment written in those of the typesetter. An environment it does not know, or one
 /// without its `\end`, stays as it is: the typesetter reports it.
 pub(crate) fn rewrite(source: &str) -> String {
+    rewrite_inner(source, 0)
+}
+
+fn rewrite_inner(source: &str, depth: usize) -> String {
+    if depth >= 128 {
+        return source.to_owned();
+    }
     let mut out = String::with_capacity(source.len());
     let mut rest = source;
-    while let Some(at) = rest.find("\\begin{") {
-        out.push_str(rest.get(..at).unwrap_or_default());
-        let from = rest.get(at..).unwrap_or_default();
-        let Some((name, len)) = group_after(from.get("\\begin".len()..).unwrap_or_default()) else {
-            out.push_str(from);
-            return out;
-        };
-        let name = name.trim().to_owned();
-        let after = from.get("\\begin".len() + len..).unwrap_or_default();
-        match end_of(after, &name) {
+    while let Some((start, end, begin, name)) = environment_token(rest, 0) {
+        if !begin {
+            out.push_str(rest.get(..end).unwrap_or_default());
+            rest = rest.get(end..).unwrap_or_default();
+            continue;
+        }
+        out.push_str(rest.get(..start).unwrap_or_default());
+        let after = rest.get(end..).unwrap_or_default();
+        match environment_end(after, name) {
             Some((body, end)) => {
-                let body = rewrite(after.get(..body).unwrap_or_default());
-                out.push_str(&translate(&name, &body));
+                let body = rewrite_inner(after.get(..body).unwrap_or_default(), depth + 1);
+                out.push_str(&translate(name, &body));
                 rest = after.get(end..).unwrap_or_default();
             }
             None => {
-                out.push_str(from.get(.."\\begin".len() + len).unwrap_or_default());
-                rest = after;
+                out.push_str(rest.get(start..).unwrap_or_default());
+                return out;
             }
         }
     }
@@ -39,27 +45,7 @@ pub(crate) fn rewrite(source: &str) -> String {
 /// The end of the body of `name` in `text` and the end of its `\end{name}`, past environments of the same name
 /// inside it.
 fn end_of(text: &str, name: &str) -> Option<(usize, usize)> {
-    let begin = format!("\\begin{{{name}}}");
-    let end = format!("\\end{{{name}}}");
-    let mut depth = 1usize;
-    let mut at = 0;
-    loop {
-        let tail = text.get(at..)?;
-        let next_end = tail.find(&end)?;
-        match tail.find(&begin) {
-            Some(next_begin) if next_begin < next_end => {
-                depth += 1;
-                at += next_begin + begin.len();
-            }
-            _ => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some((at + next_end, at + next_end + end.len()));
-                }
-                at += next_end + end.len();
-            }
-        }
-    }
+    environment_end(text, name)
 }
 
 /// An optional argument `[…]` after spaces at the start of `text`, and the rest.
@@ -94,10 +80,16 @@ fn cells(row: &str) -> Vec<&str> {
     let (mut depth, mut envs, mut start, mut at) = (0usize, 0usize, 0, 0);
     while let Some(ch) = row.get(at..).and_then(|rest| rest.chars().next()) {
         let rest = row.get(at..).unwrap_or_default();
-        if rest.starts_with("\\begin{") {
-            envs += 1;
-        } else if rest.starts_with("\\end{") {
-            envs = envs.saturating_sub(1);
+        if ch == '\\'
+            && let Some((end, begin, _)) = environment_at(rest)
+        {
+            if begin {
+                envs += 1;
+            } else {
+                envs = envs.saturating_sub(1);
+            }
+            at += end;
+            continue;
         }
         match ch {
             '\\' => {
@@ -134,10 +126,12 @@ fn relations(body: &str) -> String {
         match ch {
             '\\' => {
                 let rest = body.get(at..).unwrap_or_default();
-                if rest.starts_with("\\begin{") {
-                    envs += 1;
-                } else if rest.starts_with("\\end{") {
-                    envs = envs.saturating_sub(1);
+                if let Some((_, begin, _)) = environment_at(rest) {
+                    if begin {
+                        envs += 1;
+                    } else {
+                        envs = envs.saturating_sub(1);
+                    }
                 }
                 let Some((_, next)) = chars.next() else { break };
                 out.push(next);
@@ -640,6 +634,18 @@ mod tests {
         ] {
             assert_eq!(kept(body), held);
         }
+    }
+
+    #[test]
+    fn nested_and_commented_environment_boundaries() {
+        let nested = r"a & \begin {matrix} b & c \end {matrix} & d";
+        assert_eq!(cells(nested).len(), 3);
+        let source = "\\begin{matrix}a % \\end{matrix}\n \\begin{matrix}b\\end{matrix}\\end{matrix}";
+        let (_, end) =
+            environment_end(source.strip_prefix(r"\begin{matrix}").expect("prefix"), "matrix").expect("matching end");
+        assert_eq!(end + r"\begin{matrix}".len(), source.len());
+        let malformed = r"\begin{matrix}a\begin{aligned}b\end{matrix}";
+        assert_eq!(rewrite(malformed), malformed);
     }
 
     #[test]
