@@ -1,13 +1,15 @@
 //! Headless tests of the properties tab: a real window on a vault in a temporary
 //! folder, clicked and typed into like a user does.
 
+use std::fs;
+
 use gpui::{Entity, Focusable, TestAppContext, VisualTestContext};
 use olivin_core::Edit;
 
 use crate::properties::PropertiesPanel;
 use crate::root::Launch;
 use crate::settings::{self, RightTab};
-use crate::ui_tests::{Fixture, advance, click, opening, repaint, selector, start, text, workspace};
+use crate::ui_tests::{Fixture, advance, click, disk, opening, repaint, selector, start, text, workspace};
 use crate::workspace::Workspace;
 
 const NOTE: &str = "---\ntitle: Hello\ncount: 3\ndone: true\nday: 2026-05-01\nat: 2026-05-01T10:30\ntags:\n  - a\n  - b\nmeta:\n  x: 1\n---\nBody\n";
@@ -101,6 +103,42 @@ fn a_row_per_property_with_the_control_of_its_type(cx: &mut TestAppContext) {
         .map(|(key, _)| f32::from(crate::ui_tests::bounds(cx, &format!("prop-row-{key}")).top()))
         .collect();
     assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "source order: {tops:?}");
+}
+
+#[gpui::test]
+fn property_edit_merges_with_external_body_edit(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[("a.md", NOTE)], &["a.md"]);
+    setup
+        .workspace
+        .update(cx, |ws, cx| ws.set_snapshot_folder(setup.fixture.dir.path().join("copies"), 2_000_000_000, cx));
+    type_in(cx, "prop-value-title", "World");
+    let outside = NOTE.replace("Body\n", "Outside body\n");
+    fs::write(setup.fixture.root.join("a.md"), &outside).unwrap();
+    focus_note(cx, &setup);
+    press(cx, "secondary-s");
+    let expected = outside.replace("title: Hello", "title: World");
+    assert_eq!(disk(&setup.fixture, "a.md"), expected);
+    assert_eq!(note(cx, &setup), expected);
+}
+
+#[gpui::test]
+fn body_edit_merges_with_external_property_edit(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[("a.md", NOTE)], &["a.md"]);
+    setup
+        .workspace
+        .update(cx, |ws, cx| ws.set_snapshot_folder(setup.fixture.dir.path().join("copies"), 2_000_000_000, cx));
+    focus_note(cx, &setup);
+    press(cx, "secondary-end");
+    cx.simulate_input("Local body\n");
+    repaint(cx);
+    let local = note(cx, &setup);
+    assert_eq!(local, format!("{NOTE}Local body\n"));
+    let outside = NOTE.replace("title: Hello", "title: Outside");
+    fs::write(setup.fixture.root.join("a.md"), &outside).unwrap();
+    press(cx, "secondary-s");
+    let expected = local.replace("title: Hello", "title: Outside");
+    assert_eq!(disk(&setup.fixture, "a.md"), expected);
+    assert_eq!(note(cx, &setup), expected);
 }
 
 #[gpui::test]
