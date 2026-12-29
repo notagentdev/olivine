@@ -38,6 +38,8 @@ struct Shared {
 /// One row: a file that comes, or came.
 #[derive(Clone, Debug)]
 pub(crate) struct Download {
+    /// Opaque identifier shared by all clones of this row.
+    pub id: String,
     pub name: String,
     pub path: PathBuf,
     /// The address, when the web view itself writes the file: a `blob:` or `data:` address, which only the page has.
@@ -63,7 +65,7 @@ impl Download {
             stop: AtomicBool::new(false),
             state: Mutex::new(state),
         };
-        Self { name, path, by_view, origin: None, shared: Arc::new(shared) }
+        Self { id: format!("{:032x}", fastrand::u128(..)), name, path, by_view, origin: None, shared: Arc::new(shared) }
     }
 
     /// A file the web view writes to `path`.
@@ -124,6 +126,24 @@ impl Download {
 
     pub(crate) fn stop(&self) {
         self.shared.stop.store(true, Ordering::SeqCst);
+    }
+
+    /// Only app-managed running transfers can accept a new stop request.
+    pub(crate) fn cancellable(&self) -> bool {
+        self.by_view.is_none() && self.running() && !self.shared.stop.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn request_stop(&self) -> bool {
+        if self.by_view.is_some() {
+            return false;
+        }
+        let state = self.shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+        *state == State::Running && !self.shared.stop.swap(true, Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn synthetic(state: State) -> Self {
+        Self::new("test.txt".into(), PathBuf::from("test.txt"), None, state)
     }
 
     /// The end the web view reports for a file it writes itself.

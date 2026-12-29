@@ -22,6 +22,27 @@ use crate::{Surroundings, run};
 pub(super) type Reply = Arc<dyn Fn(&Call) -> Result<Value, ApiError> + Send + Sync>;
 
 #[test]
+fn cancel_download_uses_registry_to_parse_url_and_opaque_id() {
+    let args = vec![
+        "web.cancelDownload".to_string(),
+        "url=https://example.com/a?x=1".to_string(),
+        "id=opaque=a-1".to_string(),
+    ];
+    let parsed = crate::parse(&args, &mut io::empty());
+    let Ok((_, crate::Request::Call { method, params })) = parsed else { panic!("expected a method call") };
+    assert_eq!(method.name, "web.cancelDownload");
+    assert_eq!(params, json!({"url": "https://example.com/a?x=1", "id": "opaque=a-1"}).as_object().unwrap().clone());
+    for args in [
+        vec!["web.cancelDownload", "url=https://example.com"],
+        vec!["web.cancelDownload", "id=opaque"],
+        vec!["web.cancelDownload", "url=https://example.com", "id=opaque", "extra=x"],
+    ] {
+        let args: Vec<String> = args.into_iter().map(str::to_owned).collect();
+        assert!(crate::parse(&args, &mut io::empty()).is_err());
+    }
+}
+
+#[test]
 fn downloads_uses_the_registry_to_parse_only_a_page_url() {
     let args = vec!["web.downloads".to_string(), "url=https://example.com/a?x=1".to_string()];
     let parsed = crate::parse(&args, &mut io::empty());
@@ -281,7 +302,7 @@ fn methods_prints_the_list_that_needs_no_app() {
     assert_eq!(outcome.code, 0);
     let lines: Vec<&str> = outcome.stdout.lines().collect();
     assert_eq!(lines.len(), methods().len());
-    assert_eq!(lines.len(), 79);
+    assert_eq!(lines.len(), 80);
     for entry in methods() {
         let line = lines.iter().find(|line| line.starts_with(entry.name)).unwrap();
         assert!(line.contains(entry.summary), "summary missing in {line}");

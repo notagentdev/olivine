@@ -25,7 +25,7 @@ const NO_ANSWER: &str = "the page gave no answer in 10 seconds";
 
 /// The web methods answered after their page script finishes.
 pub(in super::super) fn answers_later(method: &str) -> bool {
-    method.starts_with("web.") && !matches!(method, "web.open" | "web.downloads")
+    method.starts_with("web.") && !matches!(method, "web.open" | "web.downloads" | "web.cancelDownload")
 }
 
 enum Job {
@@ -65,7 +65,7 @@ fn web_address<'a>(tab: &'a Tab, cx: &'a App) -> Option<&'a str> {
 }
 
 impl Workspace {
-    pub(in super::super) fn api_web_downloads(&self, call: &Call, cx: &App) -> Result<Value, ApiError> {
+    fn download_page(&self, call: &Call, cx: &App) -> Result<&gpui::Entity<WebView>, ApiError> {
         if !self.web_links_enabled() {
             return Err(failed("web pages in the app are off (the setting web_viewer_links)"));
         }
@@ -74,7 +74,20 @@ impl Workspace {
         if page.read(cx).address() != url {
             return Err(ApiError::new(ErrorCode::NotFound, "the page has navigated away"));
         }
-        Ok(self.page_downloads(page, cx))
+        Ok(page)
+    }
+
+    pub(in super::super) fn api_web_downloads(&self, call: &Call, cx: &App) -> Result<Value, ApiError> {
+        Ok(self.page_downloads(self.download_page(call, cx)?, cx))
+    }
+
+    pub(in super::super) fn api_web_cancel_download(&self, call: &Call, cx: &App) -> Result<Value, ApiError> {
+        let page = self.download_page(call, cx)?;
+        let id = text(call, "id")?;
+        if id.trim().is_empty() {
+            return Err(ApiError::new(ErrorCode::InvalidParams, "download id must not be empty"));
+        }
+        Ok(json!({"requested": self.cancel_page_download(page, id, cx)?}))
     }
 
     /// Starts the script of a web call and answers the call when it is done, after 10 seconds at most.

@@ -341,6 +341,12 @@ const METHODS: &[Method] = &[
         params: &[PAGE],
     },
     Method {
+        name: "web.cancelDownload",
+        access: Access::Control,
+        summary: "Cancel a download belonging to an open page",
+        params: &[PAGE, param("id", ParamKind::Text, true, None, "Opaque download identifier")],
+    },
+    Method {
         name: "web.snapshot",
         access: Access::Control,
         summary: "Read a web page as an outline with element refs",

@@ -80,6 +80,7 @@ fn every_host_method_in_methods_list_has_an_answer(cx: &mut TestAppContext) {
 
     let mut profile = full_profile();
     profile.allow.push("web.downloads(https://example.com)".to_owned());
+    profile.allow.push("web.cancelDownload(https://example.com)".to_owned());
     let mut host_methods = 0usize;
     for def in methods() {
         if matches!(def.name, "app.methods" | "app.access" | "events.subscribe") {
@@ -124,7 +125,7 @@ fn every_host_method_in_methods_list_has_an_answer(cx: &mut TestAppContext) {
             res
         );
     }
-    assert_eq!(host_methods, 76);
+    assert_eq!(host_methods, 77);
 }
 
 #[gpui::test]

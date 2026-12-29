@@ -20,13 +20,22 @@ use super::*;
 use crate::settings_view::SettingsEvent;
 use crate::{web_adblock, web_history};
 
-/// Return only in-memory, non-sensitive fields for downloads of one page at one address.
-fn page_download_rows(downloads: &[Download], page: gpui::EntityId, address: &str) -> serde_json::Value {
-    let rows: Vec<_> = downloads
+/// Only the most recent disclosed rows of this exact page and address are addressable.
+fn page_download_entries<'a>(
+    downloads: &'a [Download],
+    page: gpui::EntityId,
+    address: &'a str,
+) -> impl Iterator<Item = &'a Download> {
+    downloads
         .iter()
         .rev()
-        .filter(|download| download.origin.as_ref().is_some_and(|(id, shown)| *id == page && shown == address))
+        .filter(move |download| download.origin.as_ref().is_some_and(|(id, shown)| *id == page && shown == address))
         .take(100)
+}
+
+/// Return only in-memory, non-sensitive fields for downloads of one page at one address.
+fn page_download_rows(downloads: &[Download], page: gpui::EntityId, address: &str) -> serde_json::Value {
+    let rows: Vec<_> = page_download_entries(downloads, page, address)
         .map(|download| {
             let state = match download.state() {
                 State::Running => "running",
@@ -38,10 +47,22 @@ fn page_download_rows(downloads: &[Download], page: gpui::EntityId, address: &st
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            serde_json::json!({"name": name, "state": state, "bytes": download.reported_bytes()})
+            serde_json::json!({"id": download.id, "name": name, "state": state, "bytes": download.reported_bytes(), "cancellable": download.cancellable()})
         })
         .collect();
     serde_json::json!({"downloads": rows})
+}
+
+fn cancel_download_entry(
+    downloads: &[Download],
+    page: gpui::EntityId,
+    address: &str,
+    id: &str,
+) -> Result<bool, olivin_agent_api::ApiError> {
+    let download = page_download_entries(downloads, page, address)
+        .find(|download| download.id == id)
+        .ok_or_else(|| olivin_agent_api::ApiError::new(olivin_agent_api::ErrorCode::NotFound, "Download not found"))?;
+    Ok(download.request_stop())
 }
 
 #[cfg(test)]
@@ -308,16 +329,32 @@ impl Workspace {
         .detach();
     }
 
+    fn attached_download_page(&self, page: &Entity<WebView>) -> bool {
+        self.tabs
+            .iter()
+            .any(|tab| tab.detached.is_none() && matches!(&tab.kind, TabKind::Web(web) if &web.page == page))
+    }
+
     /// Privacy-limited download status for the current page and exact shown address.
     pub(super) fn page_downloads(&self, page: &Entity<WebView>, cx: &gpui::App) -> serde_json::Value {
-        let attached = self
-            .tabs
-            .iter()
-            .any(|tab| tab.detached.is_none() && matches!(&tab.kind, TabKind::Web(web) if &web.page == page));
-        if !attached {
+        if !self.attached_download_page(page) {
             return serde_json::json!({"downloads": []});
         }
         page_download_rows(&self.web.downloads, page.entity_id(), page.read(cx).address())
+    }
+
+    /// Request cancellation only for a currently disclosed transfer belonging to this attached page.
+    pub(super) fn cancel_page_download(
+        &self,
+        page: &Entity<WebView>,
+        id: &str,
+        cx: &gpui::App,
+    ) -> Result<bool, olivin_agent_api::ApiError> {
+        let not_found = || olivin_agent_api::ApiError::new(olivin_agent_api::ErrorCode::NotFound, "Download not found");
+        if !self.attached_download_page(page) {
+            return Err(not_found());
+        }
+        cancel_download_entry(&self.web.downloads, page.entity_id(), page.read(cx).address(), id)
     }
 
     pub(super) fn download_done(&mut self, address: &str, success: bool, cx: &mut Context<Self>) {

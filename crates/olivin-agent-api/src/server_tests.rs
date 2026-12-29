@@ -519,7 +519,7 @@ fn built_in_methods_and_event_filtering_and_queuing() {
     let mut client = h.connect();
 
     let list = client.call("app.methods", Map::new()).unwrap();
-    assert_eq!(list.as_array().unwrap().len(), 79);
+    assert_eq!(list.as_array().unwrap().len(), 80);
 
     // Unknown event kind refused.
     assert!(matches!(
@@ -588,7 +588,7 @@ fn changed_agents_file_takes_effect_without_restart() {
     agents.save_to(&h.agents_file).unwrap();
 
     let list = client.call("app.methods", Map::new()).unwrap();
-    assert_eq!(list.as_array().unwrap().len(), 79);
+    assert_eq!(list.as_array().unwrap().len(), 80);
 
     agents.profiles.clear();
     agents.save_to(&h.agents_file).unwrap();
@@ -920,6 +920,45 @@ fn downloads_local_and_server_enforce_the_same_page_rule() {
     assert_eq!(local_call(&scoped, "web.downloads", other).unwrap_err().code, ErrorCode::PermissionDenied);
     let denied = Profile { deny: vec!["web.*".into()], ..scoped };
     assert_eq!(local_call(&denied, "web.downloads", args()).unwrap_err().code, ErrorCode::PermissionDenied);
+}
+
+#[test]
+fn cancel_download_local_and_server_require_its_own_page_permission() {
+    let page = "https://example.com/a";
+    let args = || params(&[("url", json!(page)), ("id", json!("opaque/../id"))]);
+    let h = Harness::new(&["*", "web.downloads(https://example.com/**)"], &[], &[], Otherwise::Deny);
+    let mut client = h.connect();
+    let profile = Agents::load_from(&h.agents_file).profiles.remove(0);
+    assert_eq!(local_call(&profile, "web.cancelDownload", args()).unwrap_err().code, ErrorCode::PermissionDenied);
+    assert!(matches!(
+        client.call("web.cancelDownload", args()),
+        Err(ClientError::Api(ApiError { code: ErrorCode::PermissionDenied, .. }))
+    ));
+    let scoped = Profile { allow: vec!["web.cancelDownload(https://example.com/**)".into()], ..profile };
+    let (call, _) = local_call(&scoped, "web.cancelDownload", args()).unwrap();
+    assert_eq!(call.text("id"), Some("opaque/../id"));
+    assert_eq!(
+        local_call(&scoped, "web.cancelDownload", params(&[("url", json!(page))])).unwrap_err().code,
+        ErrorCode::InvalidParams
+    );
+    assert_eq!(
+        local_call(&scoped, "web.cancelDownload", params(&[("id", json!("x"))])).unwrap_err().code,
+        ErrorCode::InvalidParams
+    );
+    assert_eq!(
+        local_call(
+            &scoped,
+            "web.cancelDownload",
+            params(&[("url", json!("https://other.example/a")), ("id", json!("x"))])
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::PermissionDenied
+    );
+    assert_eq!(
+        local_call(&scoped, "web.downloads", params(&[("url", json!(page))])).unwrap_err().code,
+        ErrorCode::PermissionDenied
+    );
 }
 
 #[test]

@@ -17,9 +17,24 @@ fn downloads_has_only_the_required_page_url() {
 }
 
 #[test]
+fn cancel_download_requires_page_and_opaque_id() {
+    use crate::methods::{Access, Resource};
+    let entry = method("web.cancelDownload").unwrap();
+    assert_eq!(entry.access, Access::Control);
+    assert_eq!(entry.params.len(), 2);
+    let page = entry.params.first().unwrap();
+    assert_eq!(
+        (page.name, page.kind, page.required, page.resource),
+        ("url", ParamKind::Text, true, Some(Resource::Url))
+    );
+    let id = entry.params.get(1).unwrap();
+    assert_eq!((id.name, id.kind, id.required, id.resource), ("id", ParamKind::Text, true, None));
+}
+
+#[test]
 fn method_list_matches_contract_invariants() {
     let all = methods();
-    assert_eq!(all.len(), 79);
+    assert_eq!(all.len(), 80);
 
     let mut seen = HashSet::new();
     for entry in all {

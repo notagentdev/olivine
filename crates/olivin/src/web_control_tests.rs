@@ -144,6 +144,70 @@ fn downloads_are_synchronous_site_scoped_and_do_not_run_scripts(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn cancel_download_is_synchronous_and_separately_scoped(cx: &mut TestAppContext) {
+    let (_fixture, ws, cx) = setup(cx, true);
+    let (scripts, _) = page(cx, &ws);
+    let site = profile(&["web.cancelDownload(https://example.com/**)"]);
+    let params = args(&[("url", json!(URL)), ("id", json!("unknown"))]);
+    let answered = send(cx, &ws, &site, "web.cancelDownload", params.clone());
+    assert_eq!(answered.take().unwrap().unwrap_err().code, ErrorCode::NotFound);
+    let id = ws.update(cx, |ws, _| {
+        use super::super::super::web_downloads::{Download, State};
+        let page = ws
+            .tabs
+            .iter()
+            .find_map(|tab| match &tab.kind {
+                TabKind::Web(web) => Some(web.page.entity_id()),
+                _ => None,
+            })
+            .expect("open web page");
+        let mut transfer = Download::synthetic(State::Running);
+        transfer.origin = Some((page, URL.to_owned()));
+        let id = transfer.id.clone();
+        ws.web.downloads.push(transfer);
+        id
+    });
+    let known = args(&[("url", json!(URL)), ("id", json!(id))]);
+    for expected in [true, false] {
+        let reply = send(cx, &ws, &site, "web.cancelDownload", known.clone());
+        assert_eq!(reply.take().unwrap().unwrap(), json!({"requested": expected}));
+    }
+    assert!(scripts.borrow().is_empty());
+
+    let read_only = profile(&["web.downloads(https://example.com/**)"]);
+    assert_eq!(
+        local_call(&read_only, "web.cancelDownload", params.clone()).unwrap_err().code,
+        ErrorCode::PermissionDenied
+    );
+    assert_eq!(
+        local_call(&profile(&["*"]), "web.cancelDownload", params.clone()).unwrap_err().code,
+        ErrorCode::PermissionDenied
+    );
+    assert_eq!(
+        local_call(&site, "web.downloads", args(&[("url", json!(URL))])).unwrap_err().code,
+        ErrorCode::PermissionDenied
+    );
+    let other = args(&[("url", json!("https://other.example/")), ("id", json!("unknown"))]);
+    assert_eq!(local_call(&site, "web.cancelDownload", other).unwrap_err().code, ErrorCode::PermissionDenied);
+    let missing = args(&[("url", json!("https://example.com/not-open")), ("id", json!("unknown"))]);
+    let answered = send(cx, &ws, &site, "web.cancelDownload", missing);
+    assert_eq!(answered.take().unwrap().unwrap_err().code, ErrorCode::NotFound);
+    let empty = args(&[("url", json!(URL)), ("id", json!(" "))]);
+    let answered = send(cx, &ws, &site, "web.cancelDownload", empty);
+    assert_eq!(answered.take().unwrap().unwrap_err().code, ErrorCode::InvalidParams);
+    assert!(scripts.borrow().is_empty());
+}
+
+#[gpui::test]
+fn cancel_download_respects_the_web_viewer_setting(cx: &mut TestAppContext) {
+    let (_fixture, ws, cx) = setup(cx, false);
+    let site = profile(&["web.cancelDownload(https://example.com/**)"]);
+    let params = args(&[("url", json!(URL)), ("id", json!("unknown"))]);
+    let answered = send(cx, &ws, &site, "web.cancelDownload", params);
+    assert_eq!(answered.take().unwrap().unwrap_err().code, ErrorCode::Failed);
+}
+
+#[gpui::test]
 fn downloads_respect_the_web_viewer_setting(cx: &mut TestAppContext) {
     let (_fixture, ws, cx) = setup(cx, false);
     let site = profile(&["web.downloads(https://example.com/**)"]);
