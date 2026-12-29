@@ -148,6 +148,17 @@ fn writing_never_replaces_a_note_and_numbers_the_name() {
 }
 
 #[test]
+fn partial_write_reports_only_successes_and_failures() {
+    let (folder, vault) = vault(&[]);
+    let (written, failed) = write(&vault, &[imported("Good", "saved"), imported("../escape", "not saved")]);
+    assert_eq!(written.first().map(VaultPath::as_str), Some("Good.md"));
+    assert_eq!(written.len(), 1);
+    assert_eq!(failed.len(), 1);
+    assert_eq!(disk(folder.path(), "Good.md").as_deref(), Some("saved"));
+    assert!(summary(written.len(), &failed, 0).contains("1 note could not be written"));
+}
+
+#[test]
 fn writing_a_note_that_is_not_in_the_vault_uses_its_own_name() {
     let (folder, vault) = vault(&[]);
     let (written, failed) = write(&vault, &[imported("Fresh", "# Fresh")]);

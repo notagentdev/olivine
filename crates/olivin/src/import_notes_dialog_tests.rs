@@ -162,6 +162,20 @@ fn a_name_already_in_the_vault_is_numbered_and_the_old_note_is_kept(cx: &mut Tes
 }
 
 #[gpui::test]
+fn a_late_collision_is_numbered_without_overwriting(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[]);
+    let (workspace, _, cx) = opened(cx, &fixture, &[("One.md", "first"), ("Two.md", "second")]);
+    assert_eq!(preview(cx, &workspace).unwrap().targets, ["One.md", "Two.md"]);
+    fs::write(fixture.root.join("Two.md"), "late user content").unwrap();
+    click(cx, "import-confirm");
+    repaint(cx);
+    assert_eq!(disk(&fixture, "One.md"), "first");
+    assert_eq!(disk(&fixture, "Two.md"), "late user content");
+    assert_eq!(disk(&fixture, "Two 1.md"), "second");
+    assert_eq!(status(cx, &workspace).as_deref(), Some("Imported 2 notes"));
+}
+
+#[gpui::test]
 fn a_file_that_cannot_be_imported_is_listed_and_says_why(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[]);
     let (workspace, _, cx) = opened(cx, &fixture, &[("Scan.pdf", "%PDF-1.7"), ("Inbox.md", "# Inbox\n")]);
