@@ -33,6 +33,8 @@ const NAMES: usize = 12;
 pub(super) struct PropertyDialog {
     /// The note the question is about.
     pub path: VaultPath,
+    /// The specific editor the dialog belongs to.
+    pub view: Entity<Editor>,
     /// The text of the note when the question left, so a stale answer is told from a fresh one.
     pub note: String,
     /// The properties the question asked for.
@@ -55,10 +57,10 @@ impl Workspace {
     /// business and is never read out of them.
     pub(crate) fn assistant_properties_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let opened = self.active.and_then(|index| self.tabs.get(index)).and_then(|tab| match &tab.kind {
-            TabKind::Note(_) => tab.path().cloned(),
+            TabKind::Note(view) => tab.path().cloned().map(|path| (path, view.clone())),
             _ => None,
         });
-        let Some(path) = opened else {
+        let Some((path, view)) = opened else {
             return self.report("Open a note before you ask the writing assistant for its properties", cx);
         };
         let config = self.toolbar.config.ai.clone();
@@ -84,6 +86,7 @@ impl Workspace {
         self.toolbar.assistant.board = None;
         self.toolbar.assistant.properties = Some(PropertyDialog {
             path,
+            view,
             note: String::new(),
             sent: Vec::new(),
             names,
@@ -133,8 +136,8 @@ impl Workspace {
             Err(error) => return self.properties_notice(sentence(error), true, cx),
         };
         let language = (!asked.is_empty()).then_some(asked);
-        let opened = self.tabs.iter().find(|tab| tab.path() == Some(&path)).and_then(|tab| match &tab.kind {
-            TabKind::Note(view) => Some(view.clone()),
+        let opened = self.active.and_then(|index| self.tabs.get(index)).and_then(|tab| match &tab.kind {
+            TabKind::Note(view) if tab.path() == Some(&path) && *view == dialog.view => Some(view.clone()),
             _ => None,
         });
         let Some(view) = opened else {
@@ -182,9 +185,9 @@ impl Workspace {
             return;
         }
         self.toolbar.assistant.busy = false;
-        let Some(path) = self.toolbar.assistant.properties.as_ref().map(|dialog| dialog.path.clone()) else { return };
-        let current = self.tabs.iter().find(|tab| tab.path() == Some(&path)).and_then(|tab| match &tab.kind {
-            TabKind::Note(view) => Some(view.read(cx).text().to_owned()),
+        let Some(dialog) = self.toolbar.assistant.properties.as_ref() else { return };
+        let current = self.active.and_then(|index| self.tabs.get(index)).and_then(|tab| match &tab.kind {
+            TabKind::Note(view) if *view == dialog.view => Some(view.read(cx).text().to_owned()),
             _ => None,
         });
         let Some(dialog) = self.toolbar.assistant.properties.as_mut() else { return };
@@ -230,13 +233,18 @@ impl Workspace {
     /// Fill the values of the preview into the note, as one undo step.
     pub(crate) fn assistant_properties_apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dialog) = self.toolbar.assistant.properties.as_ref() else { return };
-        let (empty, path, expected, values) =
-            (dialog.preview.is_empty(), dialog.path.clone(), dialog.note.clone(), dialog.preview.clone());
+        let (empty, path, expected, values, original) = (
+            dialog.preview.is_empty(),
+            dialog.path.clone(),
+            dialog.note.clone(),
+            dialog.preview.clone(),
+            dialog.view.clone(),
+        );
         if empty {
             return self.properties_notice("Ask the service for the values first".to_owned(), true, cx);
         }
-        let opened = self.tabs.iter().find(|tab| tab.path() == Some(&path)).and_then(|tab| match &tab.kind {
-            TabKind::Note(view) => Some(view.clone()),
+        let opened = self.active.and_then(|index| self.tabs.get(index)).and_then(|tab| match &tab.kind {
+            TabKind::Note(view) if tab.path() == Some(&path) && *view == original => Some(view.clone()),
             _ => None,
         });
         let Some(view) = opened else {

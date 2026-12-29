@@ -204,6 +204,62 @@ fn the_values_of_the_service_are_a_preview_until_the_note_takes_them(cx: &mut Te
 }
 
 #[gpui::test]
+fn property_preview_does_not_overwrite_unicode_edits_or_a_switched_tab(cx: &mut TestAppContext) {
+    let original = "---\ntitle: Café\nsummary: 第一行\n---\nBody before.\n";
+    let (setup, cx) = opened(
+        cx,
+        &[("a.md", original), ("b.md", original)],
+        &["b.md", "a.md"],
+        configured(true),
+        vec![Ok(r#"{"properties":{"topic":"Generated"}}"#.to_owned()); 2],
+    );
+    open_dialog(cx, &setup.workspace);
+    set_names(cx, &setup.workspace, "topic");
+    click(cx, "assistant-properties-send");
+    repaint(cx);
+    assert!(
+        preview(cx, &setup.workspace).is_some_and(|values| !values.is_empty()),
+        "{:?}",
+        state(cx, &setup.workspace)
+    );
+
+    let editor = note(cx, &setup.workspace).expect("the original editor");
+    cx.update(|window, app| window.focus(&editor.read(app).focus_handle(app)));
+    repaint(cx);
+    cx.simulate_keystrokes("secondary-end");
+    cx.simulate_input(" New body.");
+    repaint(cx);
+    let changed = text(cx, &setup.workspace).expect("the edited note");
+    assert!(changed.contains(" New body."), "{changed}");
+    click(cx, "assistant-properties-apply");
+    assert_eq!(text(cx, &setup.workspace).as_deref(), Some(changed.as_str()));
+    assert!(state(cx, &setup.workspace).is_some_and(|(_, failed)| failed));
+
+    click(cx, "assistant-properties-send");
+    repaint(cx);
+    assert!(
+        preview(cx, &setup.workspace).is_some_and(|values| !values.is_empty()),
+        "{:?}",
+        state(cx, &setup.workspace)
+    );
+    // Route the tab activation through the host while the modal owns pointer input.
+    let activate = |cx: &mut VisualTestContext, path: &str| {
+        setup.workspace.update_in(cx, |ws, window, cx| {
+            let index = ws.tabs.iter().position(|tab| tab.path().is_some_and(|p| p.as_str() == path)).unwrap();
+            ws.activate(index, window, cx);
+            assert_eq!(ws.active_path_for_test().as_deref(), Some(path));
+        });
+        repaint(cx);
+    };
+    activate(cx, "b.md");
+    assert!(preview(cx, &setup.workspace).is_some_and(|values| !values.is_empty()));
+    apply(cx, &setup.workspace);
+    assert_eq!(text(cx, &setup.workspace).as_deref(), Some(original));
+    activate(cx, "a.md");
+    assert_eq!(text(cx, &setup.workspace).as_deref(), Some(changed.as_str()));
+}
+
+#[gpui::test]
 fn an_answer_for_a_note_that_changed_is_dropped(cx: &mut TestAppContext) {
     let (setup, cx) = opened(cx, &[("a.md", NOTE)], &["a.md"], configured(true), Vec::new());
     open_dialog(cx, &setup.workspace);
