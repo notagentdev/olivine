@@ -725,6 +725,46 @@ fn the_rights_chosen_last_are_the_start_of_the_next_conversation(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn damaged_saved_agent_history_does_not_replace_data_or_block_other_tabs(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let history = fixture.dir.path().join("history");
+    fs::create_dir_all(&history).unwrap();
+    let damaged = history.join("damaged.json");
+    let bytes = b"{not valid json";
+    fs::write(&damaged, bytes).unwrap();
+    let saved = tempfile::tempdir().unwrap();
+    let folder = saved.path().join(".olivin");
+    fs::create_dir(&folder).unwrap();
+    let layout = json!({
+        "groups": [{"share":1., "tabs":["a.md", {"agent":"damaged"}], "active":1}],
+        "focused":0, "sidebar_width":260., "links_width":240., "links_shown":true, "right_tab":"links"
+    });
+    fs::write(folder.join("workspace.json"), layout.to_string()).unwrap();
+
+    for enabled in [true, false] {
+        let settings = if enabled { on() } else { json!({}) };
+        let (ws, cx, script) = open(cx, &fixture, settings.clone());
+        ws.update_in(cx, |ws, window, cx| {
+            ws.layouts = super::layouts::Layouts::load(saved.path());
+            ws.restore_layout(window, cx);
+        });
+        repaint(cx);
+        keys(cx, "secondary-1");
+        cx.read(|app| {
+            let ws = ws.read(app);
+            assert!(ws.tabs.iter().any(|tab| tab.path().is_some_and(|p| p.as_str() == "a.md")));
+            assert!(!ws.tabs.iter().any(|tab| matches!(tab.kind, TabKind::Agent(_))));
+        });
+        ws.update(cx, |ws, cx| ws.close_agents(cx));
+        assert_eq!(fs::read(&damaged).unwrap(), bytes);
+        assert_eq!(script.starts.get(), 0);
+        let stored: Value =
+            serde_json::from_slice(&fs::read(fixture.dir.path().join("settings.json")).unwrap()).unwrap();
+        assert_eq!(stored, settings);
+    }
+}
+
+#[gpui::test]
 fn an_agent_tab_reopens_local_history_without_starting_a_session(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "one")]);
     let (mut layout, id) = {

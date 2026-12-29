@@ -1681,6 +1681,30 @@ fn saved_git_tabs_reopen_changes_commits_and_file_versions(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn saved_git_tab_reports_a_missing_repository_and_keeps_other_tabs_usable(cx: &mut TestAppContext) {
+    use serde_json::json;
+
+    // This vault has no .git directory, as when a former worktree is no longer a repository.
+    let fixture = Fixture::new(&[("a.md", "original\n")]);
+    save_config(&fixture, &enabled_config());
+    let target = json!({"git":{"kind":"change", "path":"a.md", "staged":false}});
+    let saved = json!({
+        "groups": [{"share":1., "tabs":["a.md", target], "active":1}],
+        "focused":0, "sidebar_width":260., "links_width":240., "links_shown":true, "right_tab":"links"
+    });
+    fs::write(fixture.root.join(".olivin").join("workspace.json"), saved.to_string()).unwrap();
+    let (ws, cx) = launch(cx, &fixture, false);
+    wait_until(cx, "missing repository error", |cx| shown(cx, "git-diff-error"));
+    let current = ws.read_with(cx, |ws, _| ws.layout_for_test());
+    assert_eq!(current["groups"][0]["tabs"][1], target);
+    press(cx, "secondary-1");
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("a.md"));
+    assert_eq!(disk(&fixture, "a.md"), "original\n");
+    press(cx, "secondary-2");
+    bounds(cx, "git-diff-error");
+}
+
+#[gpui::test]
 fn saved_git_tabs_leave_the_other_tabs_alone_when_disabled_or_invalid(cx: &mut TestAppContext) {
     use serde_json::json;
 
