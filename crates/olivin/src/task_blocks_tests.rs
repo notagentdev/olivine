@@ -68,6 +68,30 @@ fn each_change_reaches_the_daily_note_and_keeps_the_rest(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn duplicate_titles_keep_identity_and_reject_a_stale_move(cx: &mut TestAppContext) {
+    let source = "---\ntimeblocks:\n  - id: a\n    title: Work\n    startTime: \"09:00\"\n    endTime: \"10:00\"\n    mood: calm\n  - id: b\n    title: Work\n    startTime: \"09:30\"\n    endTime: \"10:30\"\n    mood: busy\n---\nOriginal\n";
+    let (f, ws, cx) = setup(cx, &[(A, source)]);
+    let blocks = all(&ws, cx);
+    let first = blocks.iter().find(|b| b.id == "a").unwrap().clone();
+    let second = blocks.iter().find(|b| b.id == "b").unwrap().clone();
+    let mut moved = second.clone();
+    assert!(moved.move_to(block(4, 11).start, block(4, 12).end));
+    send(&ws, cx, Some(&second), Some(&moved));
+    let result = all(&ws, cx);
+    assert!(result.contains(&first));
+    assert!(result.contains(&moved));
+    let text = disk(&f, A);
+    assert!(text.contains("mood: calm") && text.contains("mood: busy"));
+    let external = format!("{text}External edit\n");
+    std::fs::write(f.root.join(A), &external).unwrap();
+    let mut stale = second.clone();
+    assert!(stale.move_to(block(4, 15).start, block(4, 16).end));
+    send(&ws, cx, Some(&second), Some(&stale));
+    assert_eq!(disk(&f, A), external);
+    assert!(status(cx, &ws).is_some());
+}
+
+#[gpui::test]
 fn a_move_to_another_day_is_one_step_of_undo_and_carries_unknown_keys(cx: &mut TestAppContext) {
     let source = "---\ntimeblocks:\n  - id: a\n    title: Work\n    startTime: \"09:00\"\n    endTime: \"10:00\"\n    mood: good\n---\n";
     let (f, ws, cx) = setup(

@@ -184,10 +184,7 @@ impl Workspace {
                 let (path, note) = self.wanted_task(call)?;
                 let fields = call.json("task").cloned().unwrap_or_default();
                 let updated = merged(&note, &fields)?;
-                if let Some(details) = fields.get("details").and_then(Value::as_str) {
-                    self.api_details(&path, details, cx)?;
-                }
-                self.api_save(&path, &note, updated, cx)
+                self.api_update(&path, &note, updated, fields.get("details").and_then(Value::as_str), cx)
             }
             "delete" => {
                 let (path, _) = self.wanted_task(call)?;
@@ -590,13 +587,48 @@ impl Workspace {
         Ok(task_json(path, now).into())
     }
 
-    fn api_details(&mut self, path: &VaultPath, details: &str, cx: &mut Context<Self>) -> Result<()> {
+    fn api_update(
+        &mut self,
+        path: &VaultPath,
+        note: &TaskNote,
+        mut updated: TaskNote,
+        details: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Result<Value> {
         let text = self.task_source(path, cx).ok_or_else(|| missing("The file is gone"))?;
         let front = index::front(&text).ok_or_else(|| failed("The note has no properties"))?;
-        let start = text.get(front.end..).and_then(|r| r.find('\n')).map_or(text.len(), |n| front.end + n + 1);
-        let edit = olivin_core::Edit { range: start..text.len(), text: details.to_owned() };
-        self.apply_task_edits(Some(vec![(path.clone(), text, edit)]), cx);
-        Ok(())
+        let yaml = text.get(front.clone()).ok_or_else(|| failed("The note has no properties"))?;
+        let fields = &self.tasks.index.fields;
+        let mut current = notes::read(yaml, fields);
+        if current.title.is_empty() {
+            current.title = path.stem().into();
+        }
+        if current != *note {
+            return Err(conflict(format!("{path} changed; read it again")));
+        }
+        let mut next = text.clone();
+        if let Some(details) = details {
+            let start = text.get(front.end..).and_then(|r| r.find('\n')).map_or(text.len(), |n| front.end + n + 1);
+            next.truncate(start);
+            if !details.is_empty() && !next.ends_with('\n') {
+                next.push('\n');
+            }
+            next.push_str(details);
+        }
+        if updated != *note {
+            updated.date_modified = Some(now_text(Utc::now()));
+            let properties = notes::write_named(&updated, path, fields, yaml);
+            next.replace_range(front, &properties);
+        }
+        if next != text {
+            let edit = olivin_core::Edit { range: 0..text.len(), text: next.clone() };
+            self.apply_task_edits(Some(vec![(path.clone(), text, edit)]), cx);
+            if self.task_source(path, cx).as_deref() != Some(next.as_str()) {
+                return Err(conflict(format!("{path} changed or cannot be written; read it again")));
+            }
+        }
+        let now = self.tasks.index.notes.get(path).ok_or_else(|| missing("The task is gone"))?;
+        Ok(task_json(path, now).into())
     }
 
     fn api_time_summary(&self, call: &Call) -> Result<Value> {

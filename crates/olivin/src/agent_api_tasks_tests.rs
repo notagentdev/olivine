@@ -99,6 +99,33 @@ fn methods_of_tasks_answer_with_write_access(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_update_writes_details_and_fields_in_one_edit(cx: &mut TestAppContext) {
+    let (f, ws, cx) = setup(cx);
+    let result =
+        call(&ws, cx, "tasks.update", json!({"path": "Plan.md", "task": {"priority": "high", "details": "Café\n"}}))
+            .unwrap();
+    let saved = disk(&f, "Plan.md");
+    assert!(saved.contains("priority: high"), "{saved}");
+    assert!(saved.ends_with("---\nCafé\n"), "{saved}");
+    assert_eq!(result["priority"], "high");
+}
+
+#[gpui::test]
+fn stale_update_does_not_write_details_or_other_fields(cx: &mut TestAppContext) {
+    let (f, ws, cx) = setup(cx);
+    let changed = PLAN.replace("status: open", "status: done");
+    std::fs::write(f.root.join("Plan.md"), &changed).unwrap();
+    let result = call(
+        &ws,
+        cx,
+        "tasks.update",
+        json!({"path": "Plan.md", "task": {"priority": "high", "details": "replacement"}}),
+    );
+    assert!(result.is_err());
+    assert_eq!(disk(&f, "Plan.md"), changed);
+}
+
+#[gpui::test]
 fn methods_of_tasks_that_write_are_refused_with_read_access(cx: &mut TestAppContext) {
     let (_f, _ws, _cx) = setup(cx);
     let mut read = 0;
