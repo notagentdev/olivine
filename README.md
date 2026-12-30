@@ -4,10 +4,10 @@
 
 # Olivine
 
-**A local-first knowledge base. Your notes stay plain Markdown.**
+**Local Markdown notes. Custom widgets built by your AI agent.**
 
-Notes, a knowledge graph, whiteboards, tasks, AI agents and widgets in one desktop app,<br>
-written in Rust with [gpui](https://crates.io/crates/gpui): one code base for macOS, Windows and Linux.
+Link ideas, sketch a whiteboard and track tasks in a folder you own.<br>
+Describe a widget to your AI agent and use it right inside a note.
 
 ![Rust 1.95.0](https://img.shields.io/badge/Rust-1.95.0-a5c848?style=flat-square&logo=rust&logoColor=white&labelColor=1e1e1e)
 ![gpui 0.2.2](https://img.shields.io/badge/gpui-0.2.2-a5c848?style=flat-square&labelColor=1e1e1e)
@@ -15,7 +15,7 @@ written in Rust with [gpui](https://crates.io/crates/gpui): one code base for ma
 ![Whiteboards are JSON Canvas 1.0](https://img.shields.io/badge/whiteboards-JSON%20Canvas%201.0-a5c848?style=flat-square&labelColor=1e1e1e)
 ![Local-first](https://img.shields.io/badge/local--first-no%20account-a5c848?style=flat-square&labelColor=1e1e1e)
 
-[Screenshots](#screenshots) · [What works today](#what-works-today) · [Install](#install) · [Build and run](#build-and-run) · [Crates](#crates)
+[Install](#install) · [First note](#your-first-note) · [AI widgets](#build-a-widget-with-ai) · [Screenshots](#screenshots) · [Features](#what-works-today) · [Build](#build-and-run) · [Crates](#crates)
 
 <br>
 
@@ -28,9 +28,40 @@ written in Rust with [gpui](https://crates.io/crates/gpui): one code base for ma
 
 <br>
 
-Olivine is a knowledge base in the spirit of Obsidian: a folder of Markdown notes is a *vault*, the links
-between the notes form a knowledge graph, and free-form canvases are *whiteboards* stored in the open
-[JSON Canvas](https://jsoncanvas.org) format. Everything is a file in a folder of yours.
+Olivine is a local-first desktop knowledge base written in Rust with [GPUI](https://crates.io/crates/gpui).
+Open a folder of Markdown files as a *vault*, including an existing Obsidian vault. Links between notes
+form a knowledge graph. Whiteboards use the open [JSON Canvas](https://jsoncanvas.org) format.
+You can write, search and organize your notes offline without an account or an AI agent.
+
+**Platform support.** Olivine targets macOS, Windows and Linux. The embedded web viewer and widgets
+currently run on macOS and Windows. There are no iOS or Android builds.
+
+## Your first note
+
+1. [Build and run Olivine](#build-and-run) and open an empty folder or an existing vault.
+2. Press **Cmd+O** on macOS or **Ctrl+O** on Windows or Linux. Type `Field journal` and create the note.
+3. Write `The green grains in the sand are [[Olivine]].` Hold **Cmd** or **Ctrl** and click **Olivine**
+   to open the linked note or create it.
+4. Press **Cmd+G** or **Ctrl+G** to see how the two notes connect. Open the command palette with
+   **Cmd+P** or **Ctrl+P** to explore the other tools.
+
+## Build a widget with AI
+
+On macOS or Windows, install and configure Claude Code, Codex or notagent-lite. Enable it under
+**Settings → Agents → Agent window**, then choose **Widgets: New widget** in the command palette.
+Describe what you want in your own words.
+
+> Make a weather widget for my field journal. Call it Weather. Let me pick a city, show the next
+> 24 hours and remember the last forecast so I can read it offline.
+
+Your agent writes `Widgets/Weather.widget` in the vault. Open it in a tab or put `![[Weather.widget]]`
+on its own line in a note. Choose **Change** in the widget tab and ask for a refinement, such as
+“Highlight the first two hours without rain.” The finished widget runs without the agent.
+
+The same workflow can produce a focus timer, a crypto dashboard or a tool specific to your project.
+Each widget is an HTML file with its own sandbox. Olivine asks before giving a widget internet access.
+Use `![[Weather.widget#Trip]]` for a second city with separate saved settings.
+The [widget guide](crates/olivin-widgets/src/guide.md) covers storage, requests and alerts.
 
 ## Screenshots
 
@@ -38,8 +69,7 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
   <tr>
     <td colspan="2" valign="top">
       <a href="assets/screenshots/widget.png"><img src="assets/screenshots/widget.png" alt="A widget in a note, and the list of alerts"></a>
-      <br><b>Widgets.</b> A small tool in a note, here a tide gauge. It runs on in the background, and the bell at the
-      top right lists what it tells.
+      <br><b>Widgets.</b> A tide gauge runs inside the note. The bell shows alerts from widgets running in the background.
     </td>
   </tr>
   <tr>
@@ -87,31 +117,26 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
   </tr>
 </table>
 
-<sub>Window captures on macOS of the example vault "Soundings"; `assets/screenshots/README.md` says how they were made.</sub>
+<sub>Captured on macOS in the Soundings example vault. See the <a href="assets/screenshots/README.md">capture notes</a>.</sub>
 
 ## What works today
 
-- **Look.** A dark and a light theme after the default look of Obsidian, with the green of olivine as the
-  accent. The app follows the appearance of the system; the button at the foot of the ribbon, or
-  Cmd/Ctrl-Shift-T, steps through system, dark and light, and the choice is kept in
-  `<config dir>/olivin/settings.json`. `docs/design.md` has every size and colour with its source.
-- **Window.** The sidebar and the links panel have a splitter: drag it to make the panel as wide as you like, 180 at
-  least, double-click it for the default width; the widths are kept, and the panels give way in a window that is too
-  narrow for them. Tabs are moved by drag and drop. "Split right"
-  (the menu of a tab, the command palette) opens the note a second time in a group at its right: the groups stand
-  side by side, each with its own tabs, and the border between them is dragged. "Split down" does the same in a group
-  below its group, in the same column, with half of its height; that border is dragged too, and no group gets
-  lower than 120. Commands move the focus and a tab to the group at the right, at the left, below and above. A
-  file can be open in more than one group; its tabs show one text, each with its own caret and scroll place. "Open to the right" is in the menu of a file in the tree, on
-  Cmd/Ctrl-Alt-Enter in the quick switcher and on a link clicked with Cmd/Ctrl and Alt. The layout of the window
-  (columns, groups, tabs, panels) comes back when the vault opens again. "Manage layouts" saves a layout under a
-  name, loads it and deletes it.
-- **Several windows.** "New window" opens another vault beside the first one; on macOS the menu of the icon in the
-  Dock lists the open windows and the ten vaults used last. A setting changed in one window holds in the others. A
-  window with text that cannot be saved, because the disk is full or gone, does not close: it names the file and
-  the reason and asks first.
-- **Vaults.** Pick a folder as a vault, or one of the vaults opened before. The vault loads in the background;
-  the file tree stays quick with 10,000 files. Changes made by other programs show up while the app is open.
+### Workspace and vaults
+
+- **Appearance.** Follow the system theme or switch between light and dark with Cmd/Ctrl-Shift-T.
+  Preview custom themes and apply CSS snippets to style notes.
+- **Window layout.** Drag splitters to resize panels and double-click to reset them. Use **Split right** or
+  **Split down** to edit the same note in two places with independent cursors and scroll positions.
+  Move tabs or groups, stack tabs or move a tab to its own window. **Manage layouts** saves named layouts.
+- **Restoring your workspace.** Each vault remembers its tabs, groups and panel sizes. Olivine keeps the
+  size and position of the main and detached windows on the current computer.
+- **Vaults.** Open several vaults in separate windows. Olivine watches for changes made by other programs
+  and warns you before closing a window with unsaved edits. On macOS the Dock menu lists open windows
+  and recently used vaults.
+- **Import.** Choose **Import notes…** to preview Markdown, text and HTML files before adding them to a vault.
+
+### Writing and editing
+
 - **Notes.** Each note opens in its own tab, in a readable column, with selection, undo and IME. The line above
   a note shows its path and goes back and forward through the files visited; a box at the bottom right counts
   backlinks, words and characters, of the selection too. Changes are saved one second after the last keystroke and before a tab or the
@@ -145,9 +170,11 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
 - **Tables.** A table is a grid that is edited in its cells. Tab and Shift-Tab go to the next and the previous
   cell, Enter to the cell below; both add a row at the end. A right click inserts and deletes rows and columns
   and aligns a column. The source of the table is written again with its columns padded.
-- **Embeds.** `![[image.png]]` and `![alt](path)` show the picture below their line, with `|300` or `|300x200`
-  for a size; `![[Note]]` and `![[Note#Heading]]` show the text of the note or of that section in a box; any
-  other file is a box with its name.
+- **Embeds.** Use `![[image.png|300]]` for a picture with a width of 300 pixels or `![[Note#Heading]]`
+  for a section of another note. You can also embed a canvas, a base, a widget or supported media.
+- **Vim and editing tools.** Enable **Vim key bindings** under **Settings → Editor** for motions, marks,
+  registers and macros. Drag a block by its margin handle to move it with its children. The footnotes panel
+  lets you edit references and definitions and spot missing ones.
 - **Reading view and folding.** The reading view shows a note as formatted text that cannot be edited: a plain
   click follows a link, text can be selected and copied, a task box can still be ticked. A heading and a list
   item with items below it fold from an arrow before them; the folds of a note are kept in `.olivin/folds.json`.
@@ -182,10 +209,14 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
 - **Note composer.** A note is merged into another one: its links are rewritten, its text and its properties are
   added, and it goes to the trash only after the other note is saved. The selection, or the section of a
   heading, is moved into another note or a new one, with a link left in its place.
-- **Slides.** "Start presentation" shows a note as slides over the whole window: the text is cut at every
-  line of hyphens (`---`), the arrow keys step through the slides and Esc ends the presentation.
-- **File recovery.** The app keeps snapshots of the notes it writes, outside the vault; a view lists them by
-  note and time and restores one as a step of undo.
+- **Slides and export.** Separate slides with `---` on its own line and choose **Start presentation**.
+  Pick a theme, use the arrow keys to advance and press Esc to finish. Export the deck to HTML without
+  speaker notes, or choose **Export to PDF** to print a note to a PDF file.
+- **File recovery.** Compare a note with earlier snapshots stored outside the vault. You can also recover
+  a previous version of an edited PDF.
+
+### Graph, boards and tasks
+
 - **Knowledge graph.** Notes, unresolved links and tags as a force-directed graph: pan, zoom about the cursor,
   drag nodes, hover to see a node's neighbours, click a node to open the note. Switches for tags, unresolved
   links, orphans and attachments; the whole vault, or the surroundings of the open note up to three links away.
@@ -198,58 +229,75 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
   card that shows its text. Cards are connected by a drag from the dots at their sides or with the Connect tool;
   a line is curved, straight or square, solid or dashed. Text cards have eight shapes for flow charts. Mind maps are
   written with Tab and Enter and keep themselves in order. A pen draws smooth ink, saved as SVG files.
-- **Bases.** A `.base` file is a view over the notes of the vault and their properties, with filters and
-  formulas: a table, cards, a list or a Kanban board. A base can be put into a note. The file format is
-  that of Obsidian's Bases.
+- **Bases.** View notes and their properties as a table, cards, a list, a Kanban board or a map.
+  Use filters and formulas, edit properties and undo changes. Embed a `.base` file in a note.
 - **Kanban.** A board is one Markdown note: a lane is a heading and a card is a list item.
 - **Tasks.** Task lines in the format of the Tasks plugin and task notes in the format of TaskNotes, with
   recurrence, queries, capture and time; the views are query results, task dialogs, a board of task notes
   and calendars. Task notes are kept in step with a CalDAV calendar in both directions; the password stays in the
   credential store of the system.
-- **PDF and EPUB.** A PDF opens in a reader with its pages, outline, links, selection and search; an EPUB book
-  with its table of contents and a search. The search of the vault also reads the text of PDF, Word and Excel
-  files and of pictures.
-- **Editing toolbar.** A toolbar for formatting at the top of a note, one that follows the selection and one
-  that stays fixed; each can be switched on and off.
-- **Web viewer.** A web page opens in a tab, with back, forward, reload and the address. Web pages and widgets run on
-  macOS and Windows; on Linux Olivine has no web view yet and shows a stand-in.
-- **Terminal.** A shell in a tab (Cmd/Ctrl-Shift-`).
-- **Sync.** A vault is a folder: put it into iCloud Drive or Google Drive and open it there on each computer.
-  `docs/features/sync.md` says how.
-- **Git.** Commands initialize a repository, commit, pull, push and sync; a panel shows the changes.
-- **Agent window.** Claude Code, Codex and notagent-lite in a panel or a tab, with the same look: an agent reads and
-  edits the notes of the vault, shows the diff and takes the changes of a turn back on request. Changes made by a shell
-  command count too, with their diff and the output of the command. Three rights say what it may do: "Ask first" asks
-  before every change, "Edit freely" before commands, "Auto" never (Claude Code and Codex then check their commands themselves). The agent, its model and its thinking level
-  are chosen at the message, and the last choice is remembered for each agent. Slash commands, a message into the
-  running turn and a summary of the conversation work from the same input. Olivine uses the programs that are installed
-  on the computer. Settings that a vault brings along start nothing. Each agent is off until it is switched on in
-  Settings → Agents.
-- **Pictures for and from an agent.** A picture is pasted, dropped or picked into a message. Pictures that an agent
-  reads, makes or puts into its answer are drawn in the conversation; a click shows them large.
-- **Widgets.** Ask an agent for a small tool, such as a price watcher, a checklist or a form, and it writes one: a
-  `.widget` file in the vault, one HTML document that runs sealed off in a tab or in a note (`![[Trip.widget]]`). What
-  you enter is kept in a file beside it, and every version is kept too. Making a widget needs an agent; using one does
-  not. A widget reaches the internet only after you allow it, once for each widget, and Olivine fetches for it: without
-  your cookies and never from the local network.
-- **Widgets in the background, and alerts.** A widget can go on while no tab shows it, as long as the vault is open, and
-  tell you when something happens, for example a price that is reached. The bell at the top right counts the new alerts
-  and lists them. Six widgets run in the background; Olivine asks before it lets more run, and the number is a setting.
-- **Agents.** An agent or a script steers the running app through a local connection with `olivin-cli`, which
-  is also an MCP server. The user decides for each agent what it may do. The connection is off until it is
-  switched on in Settings → Agents. An agent can also read a page of the web viewer and act on it: click, fill
-  in, choose, scroll. Each rule for that can name the site it holds for. The skill in `skills/olivine/` teaches
-  an agent how to use it.
+- **TaskNotes maintenance.** Preview metadata changes, back up affected files and review a backup
+  before restoring it.
 
-Keys (Cmd on macOS, Ctrl elsewhere): N new note, Shift-N new whiteboard, W close tab, 1 to 9 and Alt-Left /
-Alt-Right switch tabs, G graph, Shift-G whole vault or open note in the graph, O quick switcher, P command
-palette, comma settings, Shift-F search, F find in the note, H replace in the note, Shift-L links panel, Shift-T
-theme, E Live Preview or Source mode, B bold, I italics, K link, L tick a task, / comment, Shift-K delete line,
-[ and ] back and forward, Q quit; Alt-Up and Alt-Down move a line; F2 renames the open file. Every key can be
-changed in the settings. On a whiteboard, Shift-1 fits the board and
-Shift-2 the selection; V select, L connect, S shape, M mind map, P pen, H highlighter, E eraser.
+### Reading, recording and collecting sources
 
-Not there yet: a sync service of its own, publishing notes as a website, recording audio, and plugins.
+- **PDF.** Search, select text and follow an outline. Add annotations, edit links, move or rotate pages
+  and extract pages to a new file. Olivine updates vault links when pages move.
+- **EPUB and search.** Read chapters, navigate the table of contents and search a book. Vault search can
+  also index text from PDF, Word and Excel files and recognize text in pictures with OCR models installed.
+- **Audio and video.** Choose **Record audio into the note** to capture a voice memo. Stop to save a WAV
+  attachment and insert a link at the cursor. Play local audio and Motion JPEG AVI files in tabs or notes.
+  Local MP4 playback requires `ffmpeg` on your PATH.
+- **Web viewer.** On macOS and Windows, open a page in a tab, switch to reader view or save a page
+  or selection to the vault.
+
+### Sync, Git and the terminal
+
+- **Folder sync.** Keep the vault available offline on each computer. The [sync guide](docs/features/sync.md)
+  covers iCloud Drive, Google Drive and conflicting edits. Olivine has no hosted sync service.
+- **Git.** Clone a repository or initialize one in the vault. Inspect diffs, stage files, review file history
+  and line authorship, work with branches and submodules, commit and sync.
+- **Terminal.** Open a shell in a tab with Cmd/Ctrl-Shift-Backtick.
+
+### AI and automation
+
+- **Writing assistant.** Enable the assistant in the editing toolbar settings and configure a model.
+  Review the selected text and context before sending a request. Preview suggested edits, note properties
+  and whiteboard cards before applying them.
+- **Agent window.** Run Claude Code, Codex or notagent-lite in a panel or tab. Each agent starts disabled.
+  Enable installed agents under **Settings → Agents**. Choose **Ask first**, **Edit freely** or **Auto** to
+  control approvals. Olivine remembers your agent, model and thinking level. Reopen a conversation from
+  local history, review file changes and undo a turn.
+- **Images.** Paste, drop or pick an image for a message. Click an image in a conversation to enlarge it.
+- **Widgets and alerts.** [Ask an agent to build a widget](#build-a-widget-with-ai) and use it in a tab or
+  inside a note. Olivine stores the widget's state in a JSON file beside it. A background widget can send
+  alerts to the bell while its vault is open, even when its tab is closed.
+- **Agent API.** The optional local API lets scripts and agents work with the running app. Use
+  `olivin-cli` from a shell or run it as an MCP server. Enable access under **Settings → Agents** and
+  choose which operations each profile may perform. The [agent guide](skills/olivine/SKILL.md) includes
+  setup instructions and examples.
+
+## Keyboard shortcuts
+
+Use **Cmd** on macOS and **Ctrl** on Windows or Linux for the shortcuts below. Change bindings in Settings.
+
+| Action | With Cmd or Ctrl |
+|---|---|
+| New note or whiteboard | N or Shift+N |
+| Quick switcher or command palette | O or P |
+| Search the vault | Shift+F |
+| Find or replace in a note | F or H |
+| Toggle Live Preview and Source mode | E |
+| Open graph or toggle local graph | G or Shift+G |
+| Toggle links panel | Shift+L |
+| Insert a link or toggle a task | K or L |
+| Open settings | Comma |
+
+In a whiteboard, press **V** to select, **L** to connect, **S** for a shape, **M** for a mind map,
+**P** for the pen, **H** for the highlighter or **E** for the eraser. **Shift+1** fits the board
+and **Shift+2** fits the selection.
+
+## Performance
 
 Measured on an Apple M-series laptop (120 Hz display, window 1200 × 800) with the development profile, on a
 generated vault of 10,000 notes and 44,000 links: the vault opens in 0.3 to 0.4 s once the files are in the
@@ -261,59 +309,62 @@ elements, the worst case, it takes 13 ms. Make such a vault with
 
 ## Install
 
-There is no download yet: Olivine is built from source. The [prerequisites](#prerequisites) are few, and the first
-build takes a while.
+Install the [prerequisites](#prerequisites) for your platform, then clone the repository.
 
 ```sh
 git clone https://github.com/notagentdev/olivine.git
 cd olivine
-packaging/macos/install.sh    # macOS
 ```
 
-On macOS the script builds `Olivine.app`, puts it into `/Applications`, links `olivin-cli` into `~/.local/bin` and
-copies the skill for agents into `~/.claude`, `~/.codex` and `~/.agents`, where these folders exist. The app is a
-development build and is not notarized. On Linux, build with `cargo build -p olivin -p olivin-cli`, copy the two
-programs from `target/debug/` into a folder of the PATH and run `packaging/linux/install.sh` for the icons, the
-desktop entry and the skill. On Windows, `cargo build -p olivin` makes `target\debug\olivin.exe`.
-`packaging/README.md` has the details.
+To try Olivine without installing it, [run it with Cargo](#build-and-run). For a desktop installation,
+choose the instructions for your system.
+
+- **macOS.** Run `packaging/macos/install.sh` to build and install `/Applications/Olivine.app` and link
+  `olivin-cli` into `~/.local/bin`. The script replaces any existing bundle at that path. This development
+  build is not notarized.
+- **Linux.** Run `cargo build -p olivin -p olivin-cli`, copy both binaries from `target/debug/` to a directory
+  on your PATH, then run `packaging/linux/install.sh` for the icons and desktop entry.
+- **Windows.** Run `cargo build -p olivin -p olivin-cli` and start `target\debug\olivin.exe`. The CLI is
+  `target\debug\olivin-cli.exe`.
+
+The macOS and Linux scripts also install the Olivine skill in existing `~/.claude`, `~/.codex` and
+`~/.agents` directories. See the [packaging guide](packaging/README.md) for details.
 
 ## Build and run
 
+From the repository root, run `cargo run -p olivin` to open the vault picker. To open a vault directly,
+replace the example path with your folder. The note path is relative to that folder.
+
 ```sh
-cargo run -p olivin                                  # the vault picker
-cargo run -p olivin -- <vault folder>                # open a vault
-cargo run -p olivin -- <vault folder> <note> --graph # … with a note and the graph open
+cargo run -p olivin -- "/path/to/vault"
+cargo run -p olivin -- "/path/to/vault" "Field journal.md" --graph
 ```
 
-The app icon is in `assets/app-icon/`. A program started with `cargo run` has no icon of its own on macOS and
-Linux: `packaging/macos/bundle.sh` makes `target/debug/Olivine.app`, and `packaging/linux/install.sh` installs a
-desktop entry; on Windows the build puts the icon into the program file.
+On macOS, `packaging/macos/bundle.sh` builds `target/debug/Olivine.app` with its Dock icon without installing it.
+For scripted checks, `OLIVIN_PERF=1` prints timing information to stderr and `OLIVIN_QUIT_AFTER=<seconds>`
+exits the app after the specified interval.
 
-`OLIVIN_PERF=1` prints load, graph and frame timings to stderr. `OLIVIN_QUIT_AFTER=<seconds>` makes the app
-quit by itself, for scripted checks.
+### Development checks
+
+Run a focused test while working on a change, for example `cargo test -p olivin-markdown`.
+The [CI workflow](.github/workflows/ci.yml) checks formatting, Clippy and tests on macOS, Windows and Linux.
 
 ```sh
-cargo fmt --all
+cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-Those three commands are the gates; none of them may report a warning.
-
 ## Prerequisites
 
-Rust is needed through [rustup](https://rustup.rs): `rust-toolchain.toml` pins the version, and rustup installs
-it on the first `cargo` command in this directory.
+Install Rust through [rustup](https://rustup.rs). The repository pins Rust 1.95.0 in
+[`rust-toolchain.toml`](rust-toolchain.toml).
 
-| Platform | What else |
+| Platform | Additional requirements |
 |---|---|
-| macOS | Xcode command line tools (`xcode-select --install`); gpui compiles its Metal shaders with `xcrun`. |
-| Linux | `pkg-config`, `libfreetype-dev`, `libxkbcommon-dev`, `libxkbcommon-x11-dev` (gpui's wayland and x11 features link `libxkbcommon` and `libxkbcommon-x11`, and probe `freetype2`). To run the app, a Vulkan driver such as `mesa-vulkan-drivers` or the vendor driver. |
-| Windows | Visual Studio C++ Build Tools with the Windows SDK; the MSVC linker and `rc.exe` are used. |
-
-`.github/workflows/ci.yml` builds and tests all three platforms on every push to `main` and every pull request.
-Since 2026-12-26 it passes on all three. These tests run without a visible window: so far Olivine is used by hand on
-macOS only.
+| macOS | Xcode command line tools (`xcode-select --install`) and the Metal shader compiler available through `xcrun`. |
+| Linux (Debian or Ubuntu) | `pkg-config`, `libfreetype-dev`, `libxkbcommon-dev`, `libxkbcommon-x11-dev` and `libasound2-dev`. A Vulkan driver such as `mesa-vulkan-drivers` is required at runtime. |
+| Windows | Visual Studio C++ Build Tools with the Windows SDK, including the MSVC linker and `rc.exe`. |
 
 ## Crates
 
@@ -339,15 +390,16 @@ macOS only.
 | `olivin-tasks` | Task lines (Tasks format) and task notes (TaskNotes format): model, codecs, recurrence, queries, capture, time. | no |
 | `olivin-task-view` | The task views: query results, task dialogs, task note board, calendars. | yes |
 | `olivin-pdf` | A PDF read for the viewer: pages, text, outline, links, fragments, selection, search, layout. | no |
-| `olivin-pdf-view` | The PDF reader view. | yes |
+| `olivin-pdf-edit` | PDF page operations, annotations, links and outline edits. | no |
+| `olivin-pdf-view` | PDF reader and editing controls. | yes |
 | `olivin-epub` | An EPUB book read for the reader: package, reading order, table of contents, chapters as Markdown, resources, find. | no |
 | `olivin-epub-view` | The EPUB reader view. | yes |
 | `olivin-terminal-view` | The terminal view: the grid, keys, mouse, selection. | yes |
 | `olivin-agents` | The agent window without its look: Claude Code, Codex and notagent-lite driven as processes, conversation, diff, history. | no |
 | `olivin-agent-view` | The agent window: messages, approvals, input. | yes |
 | `olivin-bases` | A `.base` file: the expression language, the file as data, the rows of a view. | no |
-| `olivin-base-view` | The base view: table, cards, list and Kanban. | yes |
-| `olivin-web-view` | A web page as a gpui element. | yes |
+| `olivin-base-view` | Table, card, list, Kanban and map views. | yes |
+| `olivin-web-view` | Web viewer and sandboxed widget frames. | yes |
 | `olivin` | The app: window, sidebar, tabs. | yes |
 
 `docs/contracts.md` has the public API of each crate, `docs/design.md` the look of every view, and `AGENTS.md`
@@ -361,7 +413,8 @@ the licence text and the source commit are in `crates/olivin-ui/assets/icons/`. 
 [pulldown-cmark](https://crates.io/crates/pulldown-cmark) (MIT). Code blocks get their colours from
 [syntect](https://crates.io/crates/syntect) (MIT) and the syntax definitions it ships. Formulas are typeset by
 [latex-rust](https://crates.io/crates/latex-rust) (MIT OR Apache-2.0) with the font STIX Two Math (SIL Open Font
-License 1.1). Diagrams are drawn by [mermaid-rs-renderer](https://crates.io/crates/mermaid-rs-renderer) (MIT).
+License 1.1). A bundled [MathJax renderer](crates/olivin-editor/src/math/mathjax/NOTICE) handles
+additional TeX expressions offline. Diagrams are drawn by [mermaid-rs-renderer](https://crates.io/crates/mermaid-rs-renderer) (MIT).
 The scripts that let an agent steer a web page come from NotMux (MIT), which ported them from
 [agent-browser](https://github.com/vercel-labs/agent-browser) by Vercel Labs (Apache-2.0); they were changed here.
 `packaging/THIRD-PARTY-NOTICES.md` has their notices. The app icon was painted for Olivine; its prompt and the
